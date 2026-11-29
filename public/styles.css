@@ -2322,11 +2322,11 @@ body.map-expanded {
   text-transform: uppercase;
 }
 
+/* Let the chips wrap inline with the labels instead of forming an atomic
+   block that is pushed onto its own line on narrow screens. */
 .search-operator-fields,
 .search-operator-codes {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: 3px 5px;
+  display: contents;
 }
 
 .search-operator-summary code {

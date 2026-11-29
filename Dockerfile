@@ -30,9 +30,10 @@ RUN npm ci --omit=dev && npm cache clean --force
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/public ./public
 
-# The app writes only its disposable search index, under /data/index. Mount a
-# volume there (or at /data) to keep it off the writable container layer; the
-# index is rebuilt at startup and does not need to survive container replacement.
+# The app writes its search index under /data/index. Mount a volume there (or
+# at /data) to keep it off the writable container layer and reuse the index
+# across container restarts; it is rebuilt only when the database or build
+# signature changes.
 RUN mkdir -p /data/index && chown -R node:node /data
 
 USER node

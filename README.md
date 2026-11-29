@@ -304,7 +304,7 @@ docker run --rm -p 3000:3000 \
 
 Open <http://localhost:3000>.
 
-The `/data` volume holds the disposable SQLite search index; the image sets
+The `/data` volume holds the persistent SQLite search index; the image sets
 `INDEX_DB_DIR=/data/index` and runs as the unprivileged `node` user. See
 [Index storage](#index-storage) for named volumes, host bind mounts, and the
 `:memory:` alternative.
@@ -333,18 +333,31 @@ Notes:
 
 ## Index storage
 
-The search index is a disposable SQLite database rebuilt from PostgreSQL at
-startup (and whenever the change fingerprint moves). It is written to
+The search index is a SQLite database built from PostgreSQL and written to
 `INDEX_DB_DIR`, which defaults to `$TMPDIR/happy-trails-index` (usually
-`/tmp/happy-trails-index`). Each build gets a unique file; after a successful
-build the new file is published and the old file is deleted. A startup sweep
-removes files left behind by a crash.
+`/tmp/happy-trails-index`). It is stored as a single stable file,
+`happy-trails-index.sqlite`, and is **reused on the next start** when it is
+complete and was built by the same code and configuration.
+
+On startup the server opens the persisted file, validates its schema version,
+build signature, and fingerprint, and starts serving it immediately. The normal
+change checker then runs once right away (and on the usual interval): if the
+`music` table changed while the server was down, the index is rebuilt in the
+background. The build signature covers the schema version, build-affecting
+configuration (folders, series lists, artist parsing, region tags, table
+names), and the server/shared source, so code changes and `.env` edits also
+trigger a rebuild instead of reusing stale results. Missing, partial, or
+incompatible files are rebuilt from scratch. With `INDEX_DB_DIR=:memory:` the
+index is rebuilt every start because it cannot be persisted.
 
 In file-backed mode the build runs in a **worker thread**: the main thread
 keeps serving the previous index (or `503` on the very first build) while the
-worker reads PostgreSQL and writes the new file. `:memory:` mode builds in the
-main thread because an in-memory SQLite database cannot be handed to another
-thread.
+worker reads PostgreSQL and writes a temporary file. A successful build is
+published by atomically renaming it over `happy-trails-index.sqlite`. On
+shutdown the connection is closed and the file is left in place; only stale
+temporary/build files are removed by the next startup sweep. `:memory:` mode
+builds in the main thread because an in-memory SQLite database cannot be
+handed to another thread.
 
 `INDEX_DB_DIR=:memory:` keeps the index in the Node process instead. That uses
 more memory and needs no writable directory; it is useful for development,
@@ -376,9 +389,9 @@ INDEX_DB_DIR=:memory: npm start
 ```
 
 The directory must be writable by the user running the server. The startup
-sweep deletes `happy-trails-index-*` files in that directory, so use a
-**dedicated directory per running instance**; do not point two live servers at
-the same directory.
+sweep deletes stale `happy-trails-index-*` build files but keeps the persistent
+`happy-trails-index.sqlite`, so use a **dedicated directory per running
+instance**; do not point two live servers at the same directory.
 
 ### Docker
 
@@ -396,7 +409,8 @@ docker run --rm -p 3000:3000 \
 
 A named volume is the least surprising option; Docker manages its ownership,
 and it can be removed with `docker volume rm` (Compose prefixes the volume name
-with the project). The index does not need to survive restarts.
+with the project). The index survives container restarts and is reused until
+the database, code, or configuration changes.
 
 To keep the file on a specific host directory (for example an SSD volume), use
 a bind mount. The host directory must be writable by UID 1000:
@@ -434,11 +448,14 @@ Notes:
   you want RAM instead of disk.
 - Keep the volume on a local disk. Avoid network-backed volume plugins and
   SMB/NFS bind mounts.
-- The index is ephemeral. Mounting a volume does not currently avoid the
-  startup rebuild; the server always rebuilds from PostgreSQL.
+- The index is **persistent**. Mounting a volume lets the server reuse
+  `happy-trails-index.sqlite` across restarts; it rebuilds from PostgreSQL only
+  when the change checker detects new data or the code/configuration signature
+  changes. Without a volume, the index is rebuilt after every container
+  replacement.
 - Use one running instance per index directory. The startup sweep removes
-  stale `happy-trails-index-*` files and would delete another live instance's
-  index.
+  stale `happy-trails-index-*` build files, and two live instances would share
+  and replace the same `happy-trails-index.sqlite`.
 
 On a 410k-track library the on-disk index measures ~373 MB, with a ~43–46 s
 total worker build, ~560–600 MB peak build RSS, and ~75 MB steady process RSS;
@@ -462,7 +479,7 @@ All variables are optional; see [`.env.example`](.env.example).
 | `MUSIC_SCHEMA` | `public` | Schema containing the tables. Must be a plain identifier. |
 | `MUSIC_TABLE` | `music` | Table to read. Must be a plain identifier. |
 | `TRACK_TABLE` | `track` | Table used to map a music path to an AudioStation cover id. |
-| `INDEX_DB_DIR` | `$TMPDIR/happy-trails-index` | Directory for the on-disk SQLite search index. Must be writable and on a local filesystem; use a dedicated directory per running instance. Set to `:memory:` to keep the index in RAM. See [Index storage](#index-storage). |
+| `INDEX_DB_DIR` | `$TMPDIR/happy-trails-index` | Directory for the on-disk SQLite search index. The index is stored as `happy-trails-index.sqlite` and reused across restarts while its fingerprint and build signature are current. Must be writable and on a local filesystem; use a dedicated directory per running instance. Set to `:memory:` to keep the index in RAM (rebuilt every start). See [Index storage](#index-storage). |
 | `DSM_URL` | — | Synology DSM base URL; required for user sign-in, native streaming, and album covers. Falls back to `DSADDR`. |
 | `NATIVE_PLAYBACK_ENABLED` | `true` | Expose `GET /api/stream/:id` for the native player. Requires `DSM_URL`. Set to `false` to use the Audio Station handoff only. |
 | `AUDIO_STATION_FALLBACK_ENABLED` | `true` | Keep the Audio Station handoff available as a fallback. Also requires a resolved `DSM_FRONTEND_URL` (or `DSM_URL`). |
@@ -474,7 +491,7 @@ All variables are optional; see [`.env.example`](.env.example).
 | `DSM_TIMEOUT_MS` | `10000` | Timeout for Synology requests. |
 | `COVER_CACHE_TTL_MS` | `86400000` | Server-side cover cache TTL. |
 | `COVER_CACHE_ENTRIES` | `500` | Maximum cached covers (LRU); `0` disables the cache. |
-| `LIBRARY_CHECK_MS` | `60000` | Delay before checking the `music` table for changes; a detected change triggers a silent rebuild. The next check is scheduled after the previous check and any rebuild finish, so a rebuild longer than this interval delays the next check rather than overlapping it. `LIBRARY_REFRESH_MS` is accepted as a legacy fallback. |
+| `LIBRARY_CHECK_MS` | `60000` | Delay between checks of the `music` table for changes; a detected change triggers a silent rebuild. When a persisted index is reused, the first check runs immediately at startup, then this interval applies. The next check is scheduled after the previous check and any rebuild finish, so a rebuild longer than this interval delays the next check rather than overlapping it. `LIBRARY_REFRESH_MS` is accepted as a legacy fallback. |
 | `PAGE_SIZE` | `48` | Results per page for the Albums and Tracks views, the default `limit` for API requests that omit it, and the visible Play all queue window. The client reads the effective value from `/api/status`. |
 | `MAX_PAGE_SIZE` | `200` | Upper bound for any API `limit`; `PAGE_SIZE` is clamped to it. |
 | `COVERFLOW_INTERVAL_MS` | `6000` | Time each album stays visible in the full-screen Cover Flow slideshow, in milliseconds (minimum 500). Exposed to the browser through `/api/status`. |
@@ -583,8 +600,10 @@ Caddy origin (for example `http://192.168.1.20:8080`) to
 The `mediaserver` database holds >400k tracks across >30k raw album titles (before merging
 multi-CD variants). Parsing the comma-separated `genre` column and grouping by
 album in SQL on every request is slow (multi-second queries on the production
-dataset), so the server aggregates the library at startup and rebuilds it
-silently when its periodic change check detects new data (see below):
+dataset), so the server aggregates the library into a persistent SQLite index
+and rebuilds it silently when its periodic change check detects new data (see
+below). The index is reused across restarts while its stored fingerprint and
+build signature are current:
 
 The aggregated rows are parsed and written to a SQLite database (on disk by
 default; see [Index storage](#index-storage)).
@@ -738,9 +757,12 @@ searches in a few milliseconds.
 
 Instead of rebuilding on a fixed interval, the server runs a cheap aggregate
 every `LIBRARY_CHECK_MS` (default 60s): row count, `MAX(date)`, `MAX(mdate)`,
-`SUM(filesize)`, and `MAX(id)` over `fs_online` rows. If it differs from the
-fingerprint stored with the current snapshot, the server rebuilds in the
+`SUM(filesize)`, and `MAX(id)` over `fs_online` rows. The fingerprint is stored
+in the SQLite index at build time and read back when a persisted index is
+reused. If it differs from the live fingerprint, the server rebuilds in the
 background, swaps the snapshot atomically, and increments `libraryVersion`.
+The first check runs immediately at startup, so a database that changed while
+the server was down is picked up without waiting for the first interval.
 `/api/status` exposes `libraryVersion`, `lastCheckedAt`, `refreshing`, and
 `checkIntervalMs`; `/api/albums` and `/api/genres` include the
 `libraryVersion` of the snapshot they served.
@@ -1440,6 +1462,7 @@ happy-trails/
 │   │   ├── db.ts         Pool and SQL queries
 │   │   ├── dsm.ts        Synology login, covers, FileStation, audio, and web-player client
 │   │   ├── index.ts      Startup and shutdown
+│   │   ├── indexMeta.ts  Build metadata and index reuse signature
 │   │   ├── library.ts    Index lifecycle, rebuilds, and change detection
 │   │   ├── playback.ts   Native stream proxy and Audio Station handoff
 │   │   ├── regions.ts    Country/region tag detection
@@ -1499,7 +1522,7 @@ license and third-party notices to `public/third-party-notices.txt`.
 ## Operational notes
 
 - The app only issues `SELECT` queries against PostgreSQL; it writes only its
-  disposable SQLite index.
+  SQLite search index, which is rebuilt from PostgreSQL and safe to delete.
 - The index contains every album and every track. The sum of the per-album
   track counts is checked against the inserted track rows at build time.
   Measured on a 410k-track library: about **373 MB on disk**, **~43–46 s total
@@ -1510,10 +1533,11 @@ license and third-party notices to `public/third-party-notices.txt`.
   the new one; on disk that means two files (~750 MB) and in memory two
   databases. Re-measure after schema or build-path changes.
 - In file-backed mode the build runs in a worker thread, so the HTTP event loop
-  stays responsive. The server listens immediately at startup; `/api/status`
-  reports `ready:false` and data endpoints return `503` until the first worker
-  build finishes. A change-triggered rebuild serves the old snapshot
-  throughout. `:memory:` mode builds in the main thread.
+  stays responsive. When a persisted index is reused, `/api/status` is ready
+  immediately; only the first-ever build (or a missing/incompatible file)
+  reports `ready:false` and returns `503` until the worker build finishes. A
+  change-triggered rebuild serves the old snapshot throughout. `:memory:` mode
+  builds in the main thread and is never reused.
 - Change checks are serial: the next check starts `LIBRARY_CHECK_MS` (default
   60s) after the previous check and any rebuild finish, not on a fixed wall
   clock, so a long rebuild delays the next check instead of overlapping it.

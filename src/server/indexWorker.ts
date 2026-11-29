@@ -1,5 +1,5 @@
 import { parentPort, workerData } from 'node:worker_threads';
-import { loadLibraryFingerprint, loadLibraryRows, pool } from './db.js';
+import { loadLibraryRows, pool } from './db.js';
 import type {
   IndexWorkerData,
   IndexWorkerMessage,
@@ -9,28 +9,23 @@ import { SqliteIndex } from './sqlite.js';
 /**
  * Build a file-backed index off the main thread. The worker owns its own
  * PostgreSQL pool and writes a new SQLite file; the main thread keeps serving
- * the previous index and opens the new file when this worker reports success.
+ * the previous index and publishes the new file when this worker succeeds.
  */
 async function main(): Promise<void> {
-  const { databasePath, version } = workerData as IndexWorkerData;
+  const { databasePath, version, buildSignature } =
+    workerData as IndexWorkerData;
   let message: IndexWorkerMessage | undefined;
 
   try {
-    const fingerprint = await loadLibraryFingerprint();
-    const { albums, tracks } = await loadLibraryRows();
+    const { albums, tracks, fingerprint } = await loadLibraryRows();
     const index = await SqliteIndex.build(
       albums,
       tracks,
       version,
       databasePath,
+      { fingerprint, buildSignature },
     );
-    message = {
-      ok: true,
-      fingerprint,
-      albumCount: index.albumCount,
-      trackCount: index.trackCount,
-      databaseBytes: index.databaseBytes,
-    };
+    message = { ok: true };
     // Keep the file for the main thread; close only this connection.
     index.persist();
   } catch (error) {

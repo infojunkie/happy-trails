@@ -16,7 +16,10 @@ import type {
 } from '../../src/server/dsm.js';
 import { DsmError } from '../../src/server/dsm.js';
 import { LoginRateLimiter } from '../../src/server/loginRateLimit.js';
-import { SqliteIndex } from '../../src/server/sqlite.js';
+import {
+  SqliteIndex,
+  type BuildOptions,
+} from '../../src/server/sqlite.js';
 import type { StatusResponse } from '../../src/shared/types.js';
 
 export const fixtureRows: AlbumRow[] = [
@@ -532,6 +535,8 @@ export interface FixtureOptions {
   trustProxy?: boolean | number | string;
   /** Build the fixture index at this path instead of `:memory:`. */
   indexDbPath?: string;
+  /** Build overrides, including the stored fingerprint and build signature. */
+  indexBuildOptions?: BuildOptions;
 }
 
 export interface FixtureContext {
@@ -586,6 +591,7 @@ export async function createFixtureContext(
     buildFixtureTrackRows(rows, options.trackSeries),
     1,
     options.indexDbPath,
+    options.indexBuildOptions,
   );
   const status: StatusResponse = {
     ready: options.ready ?? true,

@@ -12,6 +12,12 @@ import { parseArtists } from './artists.js';
 import { config } from './config.js';
 import { isPlayableAudioExtension } from './audio.js';
 import type { AlbumRow, TrackIndexRow } from './db.js';
+import {
+  indexMetaRows,
+  readIndexMeta,
+  SCHEMA_VERSION,
+  type IndexMeta,
+} from './indexMeta.js';
 import { isRegionTag } from './regions.js';
 import {
   albumKey,
@@ -56,10 +62,17 @@ export interface TracksQuery {
   limit: number;
 }
 
-/** Test/site overrides for build-time series detection. */
+/** Test/site overrides for build-time series detection and metadata. */
 export interface BuildOptions {
   seriesAllowlist?: readonly (string | SeriesAllowlistEntry)[];
   seriesDenylist?: readonly string[];
+  /**
+   * Fingerprint of the PostgreSQL snapshot this build came from. Stored in
+   * `meta` so the next start can decide whether the index is still current.
+   */
+  fingerprint?: string;
+  /** Signature of the code/configuration that produced the build. */
+  buildSignature?: string;
 }
 
 export interface TracksResult {
@@ -1017,7 +1030,10 @@ export class SqliteIndex {
   readonly trackCount: number;
   readonly version: number;
   readonly databaseBytes: number;
-  readonly refreshedAt = new Date();
+  readonly fingerprint: string;
+  readonly buildSignature: string;
+  /** When the build that produced this database finished. */
+  readonly refreshedAt: Date;
 
   /** Folded facet display names, used by bare-term matching in track mode. */
   private readonly genreSearchNames: SearchName[];
@@ -1027,16 +1043,21 @@ export class SqliteIndex {
 
   private constructor(
     private readonly db: DatabaseSync,
-    private readonly databasePath: string,
     albumCount: number,
     trackCount: number,
     version: number,
     databaseBytes: number,
+    fingerprint: string,
+    buildSignature: string,
+    builtAt: string,
   ) {
     this.albumCount = albumCount;
     this.trackCount = trackCount;
     this.version = version;
     this.databaseBytes = databaseBytes;
+    this.fingerprint = fingerprint;
+    this.buildSignature = buildSignature;
+    this.refreshedAt = new Date(builtAt);
     this.genreSearchNames = loadSearchNames(db, 'genres');
     this.regionSearchNames = loadSearchNames(db, 'regions');
     this.seriesSearchNames = loadSearchNames(db, 'series');
@@ -1464,18 +1485,25 @@ export class SqliteIndex {
         );
       }
 
-      insertMeta.run('version', String(version));
-      insertMeta.run('album_count', String(albumCount));
-      insertMeta.run('track_count', String(indexedTracks));
+      const meta: IndexMeta = {
+        schemaVersion: SCHEMA_VERSION,
+        buildSignature: options.buildSignature ?? '',
+        fingerprint: options.fingerprint ?? '',
+        version,
+        albumCount,
+        trackCount: indexedTracks,
+        builtAt: new Date().toISOString(),
+      };
+      for (const [key, value] of indexMetaRows(meta)) {
+        insertMeta.run(key, value);
+      }
       insertMeta.run('region_count', String(regionDisplayNames.size));
-      insertMeta.run('built_at', new Date().toISOString());
-      insertMeta.run('schema_version', '15');
 
       db.exec(TRIGGER_SQL);
       db.exec(`INSERT INTO album_search(album_search) VALUES ('rebuild')`);
       db.exec(`INSERT INTO track_search(track_search) VALUES ('rebuild')`);
       db.exec('COMMIT');
-      db.exec('PRAGMA user_version = 15');
+      db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
       db.exec('PRAGMA optimize');
 
       const pageCount = Number(
@@ -1491,11 +1519,13 @@ export class SqliteIndex {
 
       return new SqliteIndex(
         db,
-        databasePath,
         albumCount,
         indexedTracks,
         version,
         databaseBytes,
+        meta.fingerprint,
+        meta.buildSignature,
+        meta.builtAt,
       );
     } catch (error) {
       try {
@@ -1510,32 +1540,53 @@ export class SqliteIndex {
   }
 
   /**
-   * Open an already-built index file. Used by the main thread after the index
-   * builder worker has finished writing the file.
+   * Open an already-built index file. Returns null when the file is not a
+   * complete happy-trails index or was built with a different schema or
+   * signature; the caller then rebuilds. Used by the main thread both for the
+   * index builder worker's output and for the file persisted at startup.
    */
-  static open(
+  static openExisting(
     databasePath: string,
-    version: number,
-    albumCount: number,
-    trackCount: number,
-    databaseBytes: number,
-  ): SqliteIndex {
-    const db = new DatabaseSync(databasePath);
-    registerRandomRank(db);
-    return new SqliteIndex(
-      db,
-      databasePath,
-      albumCount,
-      trackCount,
-      version,
-      databaseBytes,
-    );
+    expectedBuildSignature?: string,
+  ): SqliteIndex | null {
+    let db: DatabaseSync | null = null;
+    try {
+      db = new DatabaseSync(databasePath);
+      const meta = readIndexMeta(db);
+      if (
+        !meta ||
+        meta.schemaVersion !== SCHEMA_VERSION ||
+        (expectedBuildSignature !== undefined &&
+          meta.buildSignature !== expectedBuildSignature)
+      ) {
+        db.close();
+        return null;
+      }
+      registerRandomRank(db);
+      return new SqliteIndex(
+        db,
+        meta.albumCount,
+        meta.trackCount,
+        meta.version,
+        fs.statSync(databasePath).size,
+        meta.fingerprint,
+        meta.buildSignature,
+        meta.builtAt,
+      );
+    } catch {
+      try {
+        db?.close();
+      } catch {
+        // The connection may already be closed.
+      }
+      return null;
+    }
   }
 
   /**
    * Close this connection but keep the file on disk. The builder worker uses
-   * this so the main thread can open the same file; the owner then deletes it
-   * through `close()`.
+   * this to hand the file to the main thread; the main thread uses it on
+   * shutdown so the next start can reuse the index.
    */
   persist(): void {
     if (this.closed) return;
@@ -1543,10 +1594,9 @@ export class SqliteIndex {
     this.db.close();
   }
 
+  /** Close the connection. The index file is deliberately kept for reuse. */
   close(): void {
-    if (this.closed) return;
     this.persist();
-    removeDatabaseFile(this.databasePath);
   }
 
   genres(): GenreFacet[] {

@@ -9,6 +9,7 @@ import type {
 } from '../shared/types.js';
 import { config } from './config.js';
 import { loadLibraryFingerprint, loadLibraryRows } from './db.js';
+import { indexBuildSignature } from './indexMeta.js';
 import type {
   IndexWorkerData,
   IndexWorkerMessage,
@@ -21,7 +22,14 @@ import {
   type TracksResult,
 } from './sqlite.js';
 
+/**
+ * Prefix for temporary build files and for files left by older versions. The
+ * persistent index deliberately does not match it (`happy-trails-index.sqlite`
+ * has a dot after "index", not a hyphen), so the startup sweep can remove
+ * stale builds without touching the reusable index.
+ */
 const INDEX_FILE_PREFIX = 'happy-trails-index-';
+const INDEX_FILE_NAME = 'happy-trails-index.sqlite';
 const INDEX_WORKER_URL = new URL(
   import.meta.url.endsWith('.ts') ? './indexWorker.ts' : './indexWorker.js',
   import.meta.url,
@@ -39,8 +47,10 @@ function describeError(error: unknown): string {
  * The raw `music` table has hundreds of thousands of rows, so it is aggregated
  * into a SQLite database instead of being queried on every request. The
  * database lives in `INDEX_DB_DIR` (or in memory when that is `:memory:`);
- * FTS5 and ordinary indexes provide search, facets, and sorting, and the
- * database is rebuilt off to the side and swapped in atomically.
+ * FTS5 and ordinary indexes provide search, facets, and sorting. A file-backed
+ * index is persisted, reused on the next start when its metadata still
+ * matches, and rebuilt off to the side and swapped in atomically when it does
+ * not.
  */
 export class Library {
   private index: SqliteIndex | null = null;
@@ -51,9 +61,20 @@ export class Library {
   private rebuilding = false;
   private timer: NodeJS.Timeout | null = null;
   private worker: Worker | null = null;
+  private buildSignature = '';
 
   async start(): Promise<void> {
     this.prepareIndexStorage();
+    this.buildSignature = indexBuildSignature();
+
+    // Reuse the persisted index when it was built by this code and
+    // configuration, and let the normal change checker decide whether the
+    // database moved while the app was down.
+    if (this.restoreIndex()) {
+      this.schedule(0);
+      return;
+    }
+
     await this.rebuild();
     this.lastCheckedAt = new Date();
     this.schedule(this.index ? config.checkIntervalMs : 15_000);
@@ -143,9 +164,9 @@ export class Library {
   }
 
   /**
-   * Create the index directory and remove leftovers from a previous process.
-   * The directory is treated as dedicated to this instance; a restart rebuilds
-   * the index from PostgreSQL, so none of the old files are needed.
+   * Create the index directory and remove stale build files from a previous
+   * process (and files left by older versions, which used unique names). The
+   * persistent index itself is kept so the next start can reuse it.
    */
   private prepareIndexStorage(): void {
     const dir = config.indexDbDir;
@@ -166,14 +187,53 @@ export class Library {
     }
   }
 
-  /** Unique file for one build, or `:memory:` when the index is in memory. */
-  private indexDatabasePath(version: number): string {
+  /**
+   * Adopt the persisted index when it was built by this code and
+   * configuration. Returns false when there is no usable file, in which case
+   * the caller performs a full build.
+   */
+  private restoreIndex(): boolean {
+    if (config.indexDbDir === null) return false;
+    const databasePath = this.indexDatabasePath();
+    if (!fs.existsSync(databasePath)) return false;
+
+    const index = SqliteIndex.openExisting(databasePath, this.buildSignature);
+    if (!index) {
+      console.warn(
+        `[library] existing index ${databasePath} is incomplete or incompatible; rebuilding`,
+      );
+      return false;
+    }
+
+    this.index = index;
+    this.fingerprint = index.fingerprint;
+    this.version = index.version;
+    const memory = process.memoryUsage();
+    console.log(
+      `[library] version ${index.version}: reused ${index.albumCount} albums ` +
+        `and ${index.trackCount} tracks built ${index.refreshedAt.toISOString()} ` +
+        `(SQLite ${Math.round(index.databaseBytes / 1024 / 1024)} MB, ` +
+        `RSS ${Math.round(memory.rss / 1024 / 1024)} MB)`,
+    );
+    return true;
+  }
+
+  /** Stable path of the persisted index, or `:memory:` in memory mode. */
+  private indexDatabasePath(): string {
+    const dir = config.indexDbDir;
+    if (dir === null) return ':memory:';
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    return path.join(dir, INDEX_FILE_NAME);
+  }
+
+  /** Unique temporary path for one build, published over the stable path. */
+  private buildDatabasePath(): string {
     const dir = config.indexDbDir;
     if (dir === null) return ':memory:';
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     return path.join(
       dir,
-      `${INDEX_FILE_PREFIX}${process.pid}-${version}-${randomUUID()}.sqlite`,
+      `${INDEX_FILE_PREFIX}build-${process.pid}-${randomUUID()}.sqlite`,
     );
   }
 
@@ -187,33 +247,37 @@ export class Library {
     builtInWorker: boolean;
   }> {
     if (config.indexDbDir === null) {
-      const fingerprint = await loadLibraryFingerprint();
-      const { albums, tracks } = await loadLibraryRows();
-      const index = await SqliteIndex.build(albums, tracks, version);
+      const { albums, tracks, fingerprint } = await loadLibraryRows();
+      const index = await SqliteIndex.build(
+        albums,
+        tracks,
+        version,
+        ':memory:',
+        { fingerprint, buildSignature: this.buildSignature },
+      );
       return { index, fingerprint, builtInWorker: false };
     }
 
-    const databasePath = this.indexDatabasePath(version);
+    const buildPath = this.buildDatabasePath();
+    let index: SqliteIndex | null = null;
     try {
-      const result = await this.buildInWorker(databasePath, version);
-      const index = SqliteIndex.open(
-        databasePath,
-        version,
-        result.albumCount,
-        result.trackCount,
-        result.databaseBytes,
-      );
-      return {
-        index,
-        fingerprint: result.fingerprint,
-        builtInWorker: true,
-      };
+      await this.buildInWorker(buildPath, version);
+      index = SqliteIndex.openExisting(buildPath, this.buildSignature);
+      if (!index) {
+        throw new Error('The built index failed validation');
+      }
+      // Publish atomically. The previous index keeps its open handle while
+      // the directory entry is replaced; its connection is closed after the
+      // swap in `rebuild()`.
+      fs.renameSync(buildPath, this.indexDatabasePath());
+      return { index, fingerprint: index.fingerprint, builtInWorker: true };
     } catch (error) {
+      index?.persist();
       try {
-        fs.rmSync(databasePath, { force: true });
+        fs.rmSync(buildPath, { force: true });
       } catch (cleanupError) {
         console.warn(
-          `[library] could not remove incomplete index ${databasePath}:`,
+          `[library] could not remove incomplete index ${buildPath}:`,
           cleanupError,
         );
       }
@@ -226,7 +290,11 @@ export class Library {
     version: number,
   ): Promise<Extract<IndexWorkerMessage, { ok: true }>> {
     const worker = new Worker(INDEX_WORKER_URL, {
-      workerData: { databasePath, version } satisfies IndexWorkerData,
+      workerData: {
+        databasePath,
+        version,
+        buildSignature: this.buildSignature,
+      } satisfies IndexWorkerData,
     });
     this.worker = worker;
 

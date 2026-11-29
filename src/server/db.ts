@@ -257,10 +257,22 @@ interface FingerprintRow {
   max_id: number;
 }
 
+function formatFingerprint(row: FingerprintRow | undefined): string {
+  if (!row) return '0|||0|0';
+  return [
+    row.tracks,
+    row.max_date,
+    row.max_mdate,
+    row.total_size,
+    row.max_id,
+  ].join('|');
+}
+
 /**
- * Load the album aggregates and every track row from one repeatable-read
- * snapshot. Two independent queries could otherwise straddle a library change
- * and produce an album index whose track counts disagree with its tracks.
+ * Load the album aggregates, every track row, and the change fingerprint from
+ * one repeatable-read snapshot. Independent queries could otherwise straddle a
+ * library change and produce an album index whose track counts disagree with
+ * its tracks, or store a fingerprint that does not describe the built rows.
  *
  * The track result is one row per `music` row (~400k in production), so it
  * dominates the build's peak memory.
@@ -268,6 +280,7 @@ interface FingerprintRow {
 export async function loadLibraryRows(): Promise<{
   albums: AlbumRow[];
   tracks: TrackIndexRow[];
+  fingerprint: string;
 }> {
   const client = await pool.connect();
   try {
@@ -277,6 +290,9 @@ export async function loadLibraryRows(): Promise<{
       config.ignoreFolders,
     ]);
     const tracks = await client.query<TrackIndexRow>(TRACK_INDEX_QUERY, [
+      config.ignoreFolders,
+    ]);
+    const fingerprint = await client.query<FingerprintRow>(FINGERPRINT_QUERY, [
       config.ignoreFolders,
     ]);
     await client.query('COMMIT');
@@ -290,7 +306,11 @@ export async function loadLibraryRows(): Promise<{
         ? { ...rest, track_series: trackSeries }
         : rest;
     });
-    return { albums: albums.rows, tracks: trackRows };
+    return {
+      albums: albums.rows,
+      tracks: trackRows,
+      fingerprint: formatFingerprint(fingerprint.rows[0]),
+    };
   } catch (error) {
     try {
       await client.query('ROLLBACK');
@@ -311,15 +331,7 @@ export async function loadLibraryFingerprint(): Promise<string> {
   const result = await pool.query<FingerprintRow>(FINGERPRINT_QUERY, [
     config.ignoreFolders,
   ]);
-  const row = result.rows[0];
-  if (!row) return '0|||0|0';
-  return [
-    row.tracks,
-    row.max_date,
-    row.max_mdate,
-    row.total_size,
-    row.max_id,
-  ].join('|');
+  return formatFingerprint(result.rows[0]);
 }
 
 /**

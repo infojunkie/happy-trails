@@ -3,14 +3,10 @@
 export interface IndexWorkerData {
   databasePath: string;
   version: number;
+  /** Signature of the code/configuration that produced this build. */
+  buildSignature: string;
 }
 
 export type IndexWorkerMessage =
-  | {
-      ok: true;
-      fingerprint: string;
-      albumCount: number;
-      trackCount: number;
-      databaseBytes: number;
-    }
+  | { ok: true }
   | { ok: false; error: string };

@@ -1,12 +1,16 @@
 # SQLite search index
 
 The album catalogue and every track row are aggregated from PostgreSQL and
-written to a SQLite database at startup (and whenever the change fingerprint
-moves). SQLite replaces the previous JavaScript arrays and `Map`s; query logic
-now lives in SQL. The API keeps its existing fields and adds a separate
-`regions` facet and album field, plus a track-level search mode.
+written to a SQLite database. The database is persisted and reused on the next
+start when its stored fingerprint and build signature still match; otherwise
+the change checker rebuilds it in the background. SQLite replaces the previous
+JavaScript arrays and `Map`s; query logic now lives in SQL. The API keeps its
+existing fields and adds a separate `regions` facet and album field, plus a
+track-level search mode.
 
 The implementation is in [`src/server/sqlite.ts`](../src/server/sqlite.ts);
+build metadata and the startup signature are in
+[`src/server/indexMeta.ts`](../src/server/indexMeta.ts);
 normalisation and album keys are in [`src/server/search.ts`](../src/server/search.ts);
 country/region detection is in [`src/server/regions.ts`](../src/server/regions.ts).
 
@@ -15,36 +19,52 @@ country/region detection is in [`src/server/regions.ts`](../src/server/regions.t
 `INDEX_DB_DIR` controls where the database lives:
 
 - A directory path (the default is `$TMPDIR/happy-trails-index`, usually
-  `/tmp/happy-trails-index`) builds a file-backed database.
+  `/tmp/happy-trails-index`) holds one stable file,
+  `happy-trails-index.sqlite`. The file is reused on the next start when it is
+  complete and current.
 - `:memory:` keeps the database in the Node process heap and skips all file
-  handling. Tests and fixtures use this mode by default via the `databasePath`
-  argument of `SqliteIndex.build()`.
+  handling. It cannot be persisted, so it is rebuilt on every start. Tests and
+  fixtures use this mode by default via the `databasePath` argument of
+  `SqliteIndex.build()`.
 
-`Library.indexDatabasePath()` names each build
-`happy-trails-index-<pid>-<version>-<uuid>.sqlite` and creates the directory
-with mode `0700` if needed. `prepareIndexStorage()` runs once at startup,
-logs the storage mode, and removes stale `happy-trails-index-*` files from a
-previous process. The directory is treated as dedicated to one live server; do
-not point two running instances at the same directory.
+`Library.prepareIndexStorage()` creates the directory with mode `0700` if
+needed, logs the storage mode, and removes stale `happy-trails-index-*` build
+files from a previous process. The persistent `happy-trails-index.sqlite` does
+not match that prefix, so it is kept. The directory is treated as dedicated to
+one live server; do not point two running instances at the same directory.
+
+Startup calls `SqliteIndex.openExisting()`, which reads the `meta` table and
+rejects the file when the schema version, build signature, or required
+metadata does not match. The build signature is a SHA-256 over the schema
+version, build-affecting configuration (folders, series lists, artist parsing,
+region tags, table names), and the `server`/`shared` source files, so code
+changes and `.env` edits also force a rebuild. A rejected or missing file is
+rebuilt from scratch. When the file is accepted, `Library` adopts its stored
+fingerprint, version, counts, and `built_at`, and the normal change checker
+runs immediately so changes made while the server was down are picked up in
+the background.
 
 In file-backed mode the build runs in a Node worker thread
 ([`src/server/indexWorker.ts`](../src/server/indexWorker.ts)); the main thread
 keeps serving the previous index throughout. The worker has its own PostgreSQL
-pool, writes a new SQLite file, closes its connection with `persist()`, and
-posts the fingerprint and counts back to `Library`. `Library` then opens the
-file with `SqliteIndex.open()` and swaps it in. `:memory:` mode cannot be
-handed between threads, so that mode builds in the main thread.
+pool, writes a temporary SQLite file, closes its connection with `persist()`,
+and reports success to `Library`. `Library` opens the temporary file with
+`SqliteIndex.openExisting()` to validate it, then atomically renames it over
+`happy-trails-index.sqlite` and swaps it in. The previous connection is closed
+after the swap. `:memory:` mode cannot be handed between threads, so that mode
+builds in the main thread.
 
-The build writes to a new file while the old index keeps answering requests.
-When the build succeeds, `Library` swaps the connection and calls `close()` on
-the previous index, which closes and deletes its file. A failed build closes
-and deletes the partial file and leaves the previous index in place. Because
-the file is disposable, the build uses `journal_mode = MEMORY` and
+A failed build closes and deletes the temporary file and leaves the previous
+index (and its file) in place. Because the database is built off to the side
+and published by rename, the build uses `journal_mode = MEMORY` and
 `synchronous = OFF`; no WAL or journal sidecar files are left behind.
+Shutdown calls `close()`, which only closes the connection; the file is
+deliberately kept for the next start.
 
 Use a local filesystem. SMB/NFS mounts do not provide the POSIX locking and
-file semantics SQLite expects. Mount the containing **directory**, not a
-single `.sqlite` file, because every rebuild creates a new file. See the
+file semantics SQLite expects, and the atomic rename requires the temporary
+file and the stable file to be on the same filesystem. Mount the containing
+**directory**, not a single `.sqlite` file. See the
 [Docker and non-Docker storage guidance](../README.md#index-storage) in the
 README for volume layout, permissions, and disk sizing.
 
@@ -213,7 +233,16 @@ CREATE VIRTUAL TABLE track_search USING fts5(
   content_rowid = 'id',
   tokenize = 'trigram'
 );
+
+CREATE TABLE meta (                    -- build metadata, read at startup
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+) STRICT;
 ```
+
+`meta` stores `schema_version`, `build_signature`, `fingerprint`, `version`,
+`album_count`, `track_count`, `region_count`, and `built_at`. `openExisting()`
+requires the first six and uses them to decide whether the file can be reused.
 
 `album_search` and `track_search` are external-content FTS5 tables: the text
 is stored once in the `albums`/`tracks` columns, and FTS5 maintains the
@@ -631,12 +660,13 @@ and the single-album lookup return each album's series names.
 artists, collecting composer tags, and assembling braced/allowlisted series),
 then:
 
-1. `loadLibraryRows()` runs the album aggregate and the per-track query in one
-   `REPEATABLE READ` transaction, so both views come from the same snapshot.
-   In file-backed mode the builder worker runs this step and the rest of the
-   sequence; `:memory:` runs it in the main thread.
-2. Creates a fresh database at the configured path (or `:memory:`) and the
-   schema.
+1. `loadLibraryRows()` runs the album aggregate, the per-track query, and the
+   change fingerprint in one `REPEATABLE READ` transaction, so the rows and
+   the stored fingerprint come from the same snapshot. In file-backed mode the
+   builder worker runs this step and the rest of the sequence; `:memory:` runs
+   it in the main thread.
+2. Creates a fresh database at the temporary build path (or `:memory:`) and
+   the schema.
 3. Inserts genres, regions, series, albums, parsed artists, source titles,
    comments, and the tag/series mappings in one transaction, yielding to the
    event loop between chunks. It retains an album-key → id/rank map.
@@ -645,21 +675,23 @@ then:
    verifies that the inserted track count equals the sum of the album track
    counts.
 5. Calculates ranks (including the track artist ranks) and stores build
-   metadata.
+   metadata: schema version, build signature, fingerprint, library version,
+   counts, and `built_at`.
 6. Creates the FTS triggers and rebuilds `album_search` and `track_search`.
    FTS5 `optimize` plus `VACUUM` was measured at ~15 MB saved for ~2 s of
    build time, so the build does not run them.
 7. In file-backed mode the worker calls `persist()` (closing without deleting
-   the file) and posts `{fingerprint, albumCount, trackCount, databaseBytes}`.
-   `Library` opens the file with `SqliteIndex.open()`, swaps it in, and closes
-   the previous index (deleting its file). In `:memory:` mode the returned
-   index is used directly.
+   the file) and reports success. `Library` validates the temporary file with
+   `SqliteIndex.openExisting()`, renames it over
+   `happy-trails-index.sqlite`, swaps it in, and closes the previous
+   connection. In `:memory:` mode the returned index is used directly.
 
 The old database stays readable throughout the rebuild, so requests are served
-without a gap. The HTTP server listens from startup; `/api/status` reports
-`ready:false` until the first build finishes, and data endpoints return `503`.
-A failed build leaves the previous index in place, deletes any partial file,
-and is reported through `/api/status`.
+without a gap. When a persisted index is reused, the server is ready
+immediately; only a first build (or a missing/incompatible file) makes
+`/api/status` report `ready:false` and data endpoints return `503`. A failed
+build leaves the previous index in place, deletes the temporary file, and is
+reported through `/api/status`.
 
 ## Current boundaries
 
@@ -669,19 +701,23 @@ and is reported through `/api/status`.
 - The database is rebuilt in full. Incremental updates would need to consume
   the change stream or a tighter fingerprint and apply upserts; the FTS
   triggers are already in place for row-level updates.
+- The persisted index is invalidated by a build signature over the schema
+  version, build-affecting configuration, and `server`/`shared` source.
+  Deleting `happy-trails-index.sqlite` or changing `INDEX_DB_DIR` also forces
+  a fresh build; `:memory:` is never persisted.
 - In file-backed mode the build runs in a worker thread; `:memory:` builds in
   the main thread. The worker holds the ~400k track rows while building.
   Measured on a 410k-track library: ~373 MB on disk, ~43–46 s total worker
   build, ~560–600 MB peak build RSS, and ~75 MB steady process RSS;
-  `:memory:` mode peaks around 920 MB. A change-triggered rebuild uses two
-  files (~750 MB) or two in-memory databases. Streaming and inserting track
-  rows in chunks would reduce the build peak; the FTS tables dominate the
-  steady database size.
+  `:memory:` mode peaks around 920 MB. A startup reuse skips the build
+  entirely. A change-triggered rebuild uses two files (~750 MB) or two
+  in-memory databases. Streaming and inserting track rows in chunks would
+  reduce the build peak; the FTS tables dominate the steady database size.
 - Track sorting offers the same `added`, `released`, `artist`, and `album`
   fields in both directions; there is no track-title sort and therefore no
   `title_rank`.
-- The expression parser supports `AND`, `OR`, implicit AND, parentheses, and
-  quoted phrases. `NOT`/negation is not implemented.
+- The expression parser supports `AND`, `OR`, `NOT`, implicit AND,
+  parentheses, and quoted phrases.
 - Region detection is exact-tag only. A future pass could split compound tags
   (`Jazz/Brazil`, `Classical+Spain`) and classify the location component, and
   could canonicalize multilingual country spellings into one facet.

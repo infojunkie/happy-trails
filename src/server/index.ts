@@ -5,11 +5,12 @@ import { library } from './library.js';
 import { listenOnFirstFreePort } from './listen.js';
 
 async function main(): Promise<void> {
-  // Listen before the first index is ready so /api/status and the static UI
-  // are available while the builder worker runs. Data endpoints return 503
-  // until `ready` is true. If the database is down, Library keeps retrying in
-  // the background and the UI shows the error. If PORT is taken, the next free
-  // port is used so a second local instance can start without editing .env.
+  // Listen before the index is ready so /api/status and the static UI are
+  // available while a first build runs (a persisted index is usually ready
+  // immediately). Data endpoints return 503 until `ready` is true. If the
+  // database is down, Library keeps retrying in the background and the UI
+  // shows the error. If PORT is taken, the next free port is used so a second
+  // local instance can start without editing .env.
   const { server, port } = await listenOnFirstFreePort(
     app,
     config.host,
@@ -43,8 +44,9 @@ async function main(): Promise<void> {
   try {
     await library.start();
   } catch (error) {
-    // prepareIndexStorage() failures are configuration errors; the rebuild
-    // itself reports failures through /api/status and retries.
+    // Index storage setup failures (directory creation or signature hashing)
+    // are configuration errors; build failures are reported through
+    // /api/status and retried.
     console.error('[server] failed to start the library:', error);
     server.close(() => process.exit(1));
     setTimeout(() => process.exit(1), 5000).unref();
