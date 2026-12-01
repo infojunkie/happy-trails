@@ -525,13 +525,13 @@ test('the screen wake lock feature flag disables the request', async ({
   page,
 }) => {
   await installWakeLockMock(page);
+  await signIn(page);
   const statusResponse = await page.request.get('/api/status');
   const status = (await statusResponse.json()) as Record<string, unknown>;
   await page.route('**/api/status', (route) =>
     route.fulfill({ json: { ...status, screenWakeLockEnabled: false } }),
   );
 
-  await signIn(page);
   await routeAudio(page);
   await page.goto(`/?q=${encodeURIComponent('album:"abbey road"')}`);
 
@@ -540,6 +540,154 @@ test('the screen wake lock feature flag disables the request', async ({
   await card.locator('.album-play').click();
   await expect.poll(() => audioPlaying(page)).toBe(true);
   expect((await wakeLockCalls(page)).requests).toBe(0);
+});
+
+test('a lost session cleans up the account UI without stopping playback or opening the dialog', async ({
+  page,
+}) => {
+  await signIn(page);
+  await routeAudio(page);
+  await page.goto(`/?q=${encodeURIComponent('album:"abbey road"')}`);
+  const card = albumCard(page, 'Abbey Road').first();
+  await expect(card).toBeVisible();
+  await card.locator('.album-play').click();
+  await expect(page.locator('#player-title')).toHaveText('Come Together');
+  await expect.poll(() => audioPlaying(page)).toBe(true);
+
+  // Invalidate the server session without touching the page state.
+  const logout = await page.request.post('/api/session/logout');
+  expect(logout.ok()).toBeTruthy();
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+
+  await expect(page.locator('#session-button')).toHaveText('Sign in');
+  await expect(page.locator('#login-dialog')).toBeHidden();
+  await expect.poll(() => audioPlaying(page)).toBe(true);
+
+  // Signing in again must not restart the stream that is already playing.
+  await page.locator('#session-button').click();
+  await expect(page.locator('#login-dialog')).toBeVisible();
+  await page.locator('#login-username').fill('alice');
+  await page.locator('#login-password').fill('secret');
+  await page.locator('#login-submit').click();
+  await expect(page.locator('#session-button')).toHaveText('alice');
+  await expect.poll(() => audioPlaying(page)).toBe(true);
+});
+
+test('a lost session while idle signs out silently', async ({ page }) => {
+  await signIn(page);
+  await page.goto(`/?q=${encodeURIComponent('album:"abbey road"')}`);
+  await expect(albumCard(page, 'Abbey Road').first()).toBeVisible();
+
+  const logout = await page.request.post('/api/session/logout');
+  expect(logout.ok()).toBeTruthy();
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+
+  await expect(page.locator('#session-button')).toHaveText('Sign in');
+  await expect(page.locator('#login-dialog')).toBeHidden();
+});
+
+test('a stream 401 opens sign-in instead of showing a format error', async ({
+  page,
+}) => {
+  await signIn(page);
+  await page.goto(`/?q=${encodeURIComponent('album:"abbey road"')}`);
+  const card = albumCard(page, 'Abbey Road').first();
+  await expect(card).toBeVisible();
+
+  // Keep the status watchdog from cleaning up first: this test is specifically
+  // about the opaque media 401 path.
+  const statusResponse = await page.request.get('/api/status');
+  const status = (await statusResponse.json()) as Record<string, unknown>;
+  await page.route('**/api/status', (route) =>
+    route.fulfill({
+      json: { ...status, authenticated: true, account: 'alice' },
+    }),
+  );
+
+  const logout = await page.request.post('/api/session/logout');
+  expect(logout.ok()).toBeTruthy();
+
+  // The page still believes it is signed in, so this starts a stream that the
+  // server rejects. The player must probe the session and show the dialog.
+  await card.locator('.album-play').click();
+  await expect(page.locator('#login-dialog')).toBeVisible();
+  await expect(page.locator('#session-button')).toHaveText('Sign in');
+  await expect(page.locator('#player-error')).toBeHidden();
+
+  await routeAudio(page);
+  await page.locator('#login-username').fill('alice');
+  await page.locator('#login-password').fill('secret');
+  await page.locator('#login-submit').click();
+  await expect(page.locator('#login-dialog')).toBeHidden();
+  await expect(page.locator('#player-title')).toHaveText('Come Together');
+  await expect.poll(() => audioPlaying(page)).toBe(true);
+});
+
+test('a session-requiring API call opens sign-in without stopping playback', async ({
+  page,
+}) => {
+  await signIn(page);
+  await routeAudio(page);
+  await page.goto(`/?q=${encodeURIComponent('album:"abbey road"')}`);
+  const card = albumCard(page, 'Abbey Road').first();
+  await expect(card).toBeVisible();
+  await card.locator('.album-play').click();
+  await expect.poll(() => audioPlaying(page)).toBe(true);
+
+  // Keep the status watchdog from cleaning up first: this exercises the JSON
+  // 401 path.
+  const statusResponse = await page.request.get('/api/status');
+  const status = (await statusResponse.json()) as Record<string, unknown>;
+  await page.route('**/api/status', (route) =>
+    route.fulfill({
+      json: { ...status, authenticated: true, account: 'alice' },
+    }),
+  );
+
+  const logout = await page.request.post('/api/session/logout');
+  expect(logout.ok()).toBeTruthy();
+
+  await page.locator('#mode-pins').click();
+  await expect(page.locator('#login-dialog')).toBeVisible();
+  await expect(page.locator('#session-button')).toHaveText('Sign in');
+  await expect.poll(() => audioPlaying(page)).toBe(true);
+});
+
+test('resuming after a pause rewinds two seconds', async ({ page }) => {
+  await signIn(page);
+  await routeAudio(page);
+  await page.goto(`/?q=${encodeURIComponent('album:"abbey road"')}`);
+  const card = albumCard(page, 'Abbey Road').first();
+  await expect(card).toBeVisible();
+  await card.locator('.album-play').click();
+  await expect(page.locator('#player-title')).toHaveText('Come Together');
+  await expect
+    .poll(async () => (await audioState(page)).currentTime ?? 0, {
+      timeout: 10_000,
+    })
+    .toBeGreaterThan(2.5);
+
+  const pausedAt = await page.evaluate(() => {
+    document.querySelector<HTMLButtonElement>('#player-toggle')?.click();
+    const audio = document.querySelector<HTMLAudioElement>(
+      '#player-audio audio[data-player-current]',
+    );
+    return audio?.currentTime ?? 0;
+  });
+  await expect(page.locator('#player-toggle')).toHaveAttribute(
+    'aria-label',
+    'Play',
+  );
+
+  const resumedAt = await page.evaluate(() => {
+    document.querySelector<HTMLButtonElement>('#player-toggle')?.click();
+    const audio = document.querySelector<HTMLAudioElement>(
+      '#player-audio audio[data-player-current]',
+    );
+    return audio?.currentTime ?? 0;
+  });
+  expect(resumedAt).toBeGreaterThanOrEqual(Math.max(0, pausedAt - 2.5));
+  expect(resumedAt).toBeLessThanOrEqual(Math.max(0, pausedAt - 1.5));
 });
 
 test('track Play queues the whole album and starts at that track', async ({

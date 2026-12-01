@@ -5,7 +5,7 @@ import { Worker } from 'node:worker_threads';
 import type {
   AlbumSummary,
   GenreFacet,
-  StatusResponse,
+  LibraryStatus,
 } from '../shared/types.js';
 import { config } from './config.js';
 import { loadLibraryFingerprint, loadLibraryRows } from './db.js';
@@ -90,7 +90,7 @@ export class Library {
     this.index = null;
   }
 
-  status(): StatusResponse {
+  status(): LibraryStatus {
     const index = this.index;
     return {
       ready: index !== null,

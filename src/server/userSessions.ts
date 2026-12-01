@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 import { config } from './config.js';
 import { DsmClient } from './dsm.js';
 
@@ -84,6 +84,24 @@ export class UserSessionStore {
     if (session.expiresAt <= Date.now()) {
       this.sessions.delete(sessionId);
       return null;
+    }
+    return session;
+  }
+
+  /**
+   * Sliding renewal for real user activity. The session expiry moves forward
+   * and the browser cookie is reissued, so an active page does not log out
+   * after the idle timeout. Status/session polls deliberately use get() and
+   * do not call this.
+   */
+  touch(req: Request, res: Response): UserSession | null {
+    const session = this.get(req);
+    if (!session) return null;
+
+    const sessionId = cookieValue(req, SESSION_COOKIE);
+    session.expiresAt = Date.now() + SESSION_TTL_MS;
+    if (sessionId) {
+      res.cookie(SESSION_COOKIE, sessionId, this.cookieOptions(req));
     }
     return session;
   }

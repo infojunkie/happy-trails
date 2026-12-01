@@ -16,6 +16,21 @@ import type {
   TracksResponse,
 } from '../shared/types.js';
 
+export type UnauthorizedHandler = (url: string) => void;
+
+let unauthorizedHandler: UnauthorizedHandler | null = null;
+
+/**
+ * Register the app-level reaction to a protected API request returning 401.
+ * Login failures are excluded because a 401 there means bad credentials, not
+ * an expired session.
+ */
+export function setUnauthorizedHandler(
+  handler: UnauthorizedHandler | null,
+): void {
+  unauthorizedHandler = handler;
+}
+
 export class ApiError extends Error {
   readonly status: number;
 
@@ -40,6 +55,16 @@ async function requestJson<T>(
     },
   });
   if (!response.ok) {
+    if (
+      response.status === 401 &&
+      !url.startsWith('/api/session/login')
+    ) {
+      try {
+        unauthorizedHandler?.(url);
+      } catch (error) {
+        console.error('[api] unauthorized handler failed:', error);
+      }
+    }
     let message = `Request failed (${response.status})`;
     try {
       const body = (await response.json()) as { error?: unknown };

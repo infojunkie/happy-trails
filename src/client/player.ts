@@ -67,6 +67,14 @@ interface PlayerConfig {
    * caller is expected to open the sign-in dialog and resume later.
    */
   ensureAuthenticated: () => boolean;
+  /**
+   * Ask the server whether the session is still valid. `false` means the
+   * request was rejected for lack of a session; `null` means the check itself
+   * failed, so media errors keep their normal treatment.
+   */
+  checkSession: () => Promise<boolean | null>;
+  /** A media error was caused by a lost session. */
+  onSessionExpired: () => void;
 }
 
 type PlaybackMode =
@@ -97,6 +105,8 @@ const MUTE_KEY = 'happy-trails.player-muted';
 const STORAGE_VERSION = 1;
 const SAVE_INTERVAL_MS = 5_000;
 const SKIP_DELAY_MS = 700;
+/** Resume slightly before the pause point, matching common media players. */
+const RESUME_REWIND_SECONDS = 2;
 
 function formatTime(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
@@ -221,6 +231,8 @@ class Player {
     fetchQueuePage: null,
     onQueueCleared: () => {},
     ensureAuthenticated: () => true,
+    checkSession: async () => true,
+    onSessionExpired: () => {},
   };
 
   constructor() {
@@ -321,6 +333,15 @@ class Player {
   configure(config: Partial<PlayerConfig>): void {
     this.config = { ...this.config, ...config };
     if (!this.config.nativeEnabled || !this.config.signedIn) {
+      // Keep the resume point before removing the source. If this is an
+      // ordinary signed-out page there is no source and this is a no-op.
+      if (this.config.nativeEnabled && this.currentItem) {
+        const audio = this.currentAudio;
+        if (audio.getAttribute('src')) {
+          this.restorePosition = this.positionSeconds();
+          this.save();
+        }
+      }
       this.cancelRefill();
       this.stopAudio();
       this.mode = 'paused';
@@ -330,6 +351,22 @@ class Player {
       return;
     }
     this.renderState();
+  }
+
+  /** True while the current element is playing or about to start playing. */
+  hasActivePlayback(): boolean {
+    return (
+      this.config.nativeEnabled &&
+      Boolean(this.currentAudio.getAttribute('src')) &&
+      (this.mode === 'playing' || this.mode === 'loading')
+    );
+  }
+
+  /** Re-arm the next-track preload after a session recovery. */
+  refreshPreload(): void {
+    if (!this.config.nativeEnabled || !this.config.signedIn) return;
+    this.clearStandby();
+    this.preloadNext();
   }
 
   /** Restore the last queue (paused) after a reload. */
@@ -405,6 +442,10 @@ class Player {
 
     const audio = this.currentAudio;
     if (!audio.getAttribute('src')) {
+      this.restorePosition = Math.max(
+        0,
+        this.restorePosition - RESUME_REWIND_SECONDS,
+      );
       this.startCurrent(this.restorePosition, true);
       return;
     }
@@ -412,6 +453,19 @@ class Player {
       this.mode = 'playing';
       this.renderState();
       return;
+    }
+
+    if (Number.isFinite(audio.currentTime) && audio.currentTime > 0) {
+      const resumeAt = Math.max(
+        0,
+        audio.currentTime - RESUME_REWIND_SECONDS,
+      );
+      this.restorePosition = resumeAt;
+      try {
+        audio.currentTime = resumeAt;
+      } catch {
+        // The metadata listener will apply the resume position.
+      }
     }
 
     this.mode = 'loading';
@@ -1000,13 +1054,39 @@ class Player {
 
   private handleError(): void {
     if (this.handlingError) return;
-    const item = this.currentItem;
+    this.handlingError = true;
     const errorCode = this.currentAudio.error?.code;
+    const generation = this.generation;
+
+    // A 401 on the stream is indistinguishable from a codec failure through
+    // HTMLMediaElement, so ask the server before showing the generic error.
+    void Promise.resolve()
+      .then(() => this.config.checkSession())
+      .catch(() => null)
+      .then((authenticated) => {
+        if (generation !== this.generation) {
+          this.handlingError = false;
+          return;
+        }
+        if (authenticated === false) {
+          this.handlingError = false;
+          this.buffering = false;
+          this.error = null;
+          this.mode = 'paused';
+          this.renderState();
+          this.config.onSessionExpired();
+          return;
+        }
+        this.handlePlaybackError(errorCode);
+      });
+  }
+
+  private handlePlaybackError(errorCode: number | undefined): void {
+    const item = this.currentItem;
     const canSkip =
       this.consecutiveErrors + 1 < this.queue.length &&
       this.currentIndex < this.queue.length - 1;
 
-    this.handlingError = true;
     this.buffering = false;
     this.consecutiveErrors += 1;
 

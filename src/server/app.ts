@@ -13,6 +13,7 @@ import {
   type GenresResponse,
   type PlaylistSummary,
   type SessionResponse,
+  type StatusResponse,
   type TrackSearchResponse,
   type TracksResponse,
 } from '../shared/types.js';
@@ -94,6 +95,7 @@ export interface AppDependencies {
     | 'cookieName'
     | 'get'
     | 'login'
+    | 'touch'
     | 'destroy'
     | 'cookieOptions'
     | 'clearCookieOptions'
@@ -318,8 +320,30 @@ export function createApp(
     next();
   });
 
-  app.get('/api/status', (_req, res) => {
-    res.json(dependencies.library.status());
+  // Renew the session on real API activity. Status and session probes are
+  // excluded so an unattended page cannot keep an idle session alive forever.
+  app.use('/api', (req, res, next) => {
+    const pathname = req.originalUrl.split('?')[0] ?? '';
+    if (
+      pathname === '/api/status' ||
+      pathname === '/api/session' ||
+      pathname.startsWith('/api/session/')
+    ) {
+      next();
+      return;
+    }
+    dependencies.userSessions.touch(req, res);
+    next();
+  });
+
+  app.get('/api/status', (req, res) => {
+    const session = dependencies.userSessions.get(req);
+    const body: StatusResponse = {
+      ...dependencies.library.status(),
+      authenticated: session !== null,
+      account: session?.account ?? null,
+    };
+    res.json(body);
   });
 
   app.get('/api/about', (_req, res) => {
@@ -1009,7 +1033,7 @@ export function createApp(
       return;
     }
 
-    const session = dependencies.userSessions.get(req);
+    const session = dependencies.userSessions.touch(req, res);
     if (!session) {
       if (!dependencies.playback.enabled || !frontendTarget) {
         res
@@ -1088,7 +1112,7 @@ export function createApp(
       return;
     }
 
-    const session = dependencies.userSessions.get(req);
+    const session = dependencies.userSessions.touch(req, res);
     if (!session) {
       if (!dependencies.playback.enabled || !frontendTarget) {
         res

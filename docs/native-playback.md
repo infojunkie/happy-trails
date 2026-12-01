@@ -106,7 +106,10 @@ happy-trails pipes the response back (and aborts upstream on disconnect)
   navigation, search, and dialogs cannot stop playback.
 - The stream URL is stable and same-origin; the browser sends the `mw_session`
   cookie automatically. A DSM token expiry is repaired by `DsmClient` with an
-  in-memory re-login; a happy-trails session expiry is handled in Stage 4.
+  in-memory re-login. A happy-trails session expiry is detected through
+  `/api/status`; user-specific UI is cleared, an already-playing stream is
+  allowed to finish, and the next session-requiring action or stream rejection
+  reopens sign-in.
 - A full page reload or server restart stops audio. The queue is restored
   paused after a reload in Stage 4.
 
@@ -232,6 +235,19 @@ Already included:
   and it cannot survive the user locking the phone or switching apps. It is a
   workaround for browsers refusing to start the next track while the page is
   hidden, not a substitute for a compliant foreground service.
+- Session expiry handling. The session has an 8-hour idle TTL renewed by
+  authenticated activity (status polling does not renew it). `/api/status`
+  reports `authenticated`/`account`, and the client clears personal playlists,
+  pins, and the session button immediately when the session disappears. If a
+  stream is already playing, its current track is left alone; new
+  session-requiring actions show the sign-in dialog. A rejected stream is
+  distinguished from a codec error by probing `/api/session`. Queue and
+  position are preserved. An interrupted current track resumes two seconds
+  before the saved position after sign-in; a track that failed before starting
+  begins at 0. A server restart also kills the in-flight stream, so that case
+  stops playback and resumes from the saved position after sign-in; if the
+  session probe cannot reach the restarted server, the next session-requiring
+  action opens the dialog.
 - Full-size cover lightbox from the album dialog cover and player-footer cover.
   It uses a native modal dialog with an X button, Escape, and backdrop-click
   dismissal; other cover clicks keep their existing album-opening behavior.
@@ -242,8 +258,6 @@ Already included:
 
 Remaining:
 
-- Sliding session expiry and re-authentication on stream `401`; resume after
-  sign-in.
 - Real Safari/iOS verification: the Playwright WebKit project now covers
   desktop WebKit, but it is not Apple Safari. Check autoplay after the async
   album fetch, two-element preload, and the iOS volume-slider behavior on real
@@ -256,7 +270,10 @@ Remaining:
 - A preload racing a queue replacement or deletion (use a generation token).
 - Track removed or renamed in the library (stream 404 → skip).
 - Album with no playable tracks.
-- Session expiry, server restart, sign-out (stop and clear).
+- Session expiry or server restart while a track is playing: keep the current
+  stream if the server is still up, otherwise preserve the position and resume
+  two seconds earlier after sign-in. A track that failed before starting
+  resumes from 0. Server restart and explicit sign-out still stop playback.
 - The screen wake lock is released when the page is hidden or the browser/system
   denies it; the underlying browser/Android background-media limitation remains,
   and a manually locked phone still stops the transition.

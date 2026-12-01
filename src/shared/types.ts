@@ -214,7 +214,7 @@ export interface TracksResponse {
   tracks: Track[];
 }
 
-export interface StatusResponse {
+export interface LibraryStatus {
   ready: boolean;
   albumCount: number;
   trackCount: number;
@@ -251,6 +251,12 @@ export interface StatusResponse {
    * browser may still deny or release the lock (visible pages only).
    */
   screenWakeLockEnabled: boolean;
+}
+
+export interface StatusResponse extends LibraryStatus {
+  /** True when the request carries a valid happy-trails session. */
+  authenticated: boolean;
+  account: string | null;
 }
 
 export interface SessionResponse {

@@ -37,7 +37,7 @@ import {
 } from '../shared/types.js';
 import { SEARCH_FIELDS } from '../shared/searchFields.js';
 import { artistSegments, foldSearch, regionKey } from '../shared/text.js';
-import { api } from './api.js';
+import { api, setUnauthorizedHandler } from './api.js';
 import { $, el } from './dom.js';
 import {
   parseSearchHistory,
@@ -358,6 +358,12 @@ let playlistHistoryPushed = false;
 let playlistsLoadedAt = 0;
 let pinsLoadedAt = 0;
 let liveRefreshTimer: number | undefined;
+/**
+ * Leave an already-playing stream alone after the session is lost. New
+ * session-requiring actions still ask for sign-in; the player itself is only
+ * signed out once playback stops or the stream fails.
+ */
+let deferPlayerSignOut = false;
 
 /* ------------------------------------------------------------------ */
 /* Helpers                                                             */
@@ -1085,6 +1091,7 @@ function updateRefreshControl(): void {
 async function pollStatus(): Promise<void> {
   if (document.hidden) return;
 
+  const sessionAtRequest = state.session;
   try {
     const status = await api.status();
     const previousVersion = state.serverVersion;
@@ -1097,6 +1104,13 @@ async function pollStatus(): Promise<void> {
     state.screenWakeLockEnabled = status.screenWakeLockEnabled === true;
     state.pageSize = status.pageSize;
     state.searchHistoryLimit = status.searchHistoryLimit;
+    // A status request that overlapped a sign-in/out carries stale auth state.
+    if (state.session === sessionAtRequest) {
+      applyServerSession(
+        status.authenticated === true,
+        status.account ?? null,
+      );
+    }
     syncPlayerConfig();
     if (status.ready) renderStats(status);
     updateRefreshControl();
@@ -1293,6 +1307,87 @@ function renderSession(): void {
   updatePlayAllButton();
 }
 
+/** Drop personal data and views without touching playback state. */
+function clearUserSessionUi(): void {
+  cancelPendingPlayAll();
+  state.pendingPlayAction = null;
+  state.pendingPlayerResume = false;
+  state.playlists = [];
+  state.selectedPlaylist = null;
+  state.selectedPlaylistId = null;
+  state.playlistTracks = [];
+  state.playlistTotal = 0;
+  state.pinnedPlaylists = [];
+  state.pins = [];
+  playlistHistoryPushed = false;
+
+  const wasPins = state.searchMode === 'pins';
+  renderSession();
+  if (wasPins) {
+    state.searchMode = 'albums';
+    syncUrl();
+    lastSyncedUrl = currentUrl();
+    renderSearchMode();
+    void loadResults(true);
+  } else if (state.searchMode === 'playlists') {
+    pushFilterState();
+    renderPlaylistSkeletons();
+    void loadPlaylists();
+  } else {
+    refreshAlbumCards();
+  }
+  hideError();
+}
+
+interface SessionLossOptions {
+  /** Open the sign-in dialog now. Status detection stays silent. */
+  dialog: boolean;
+  /** Leave an already-playing stream running. */
+  keepPlaying: boolean;
+  /** Resume the current item after sign-in. */
+  resume: boolean;
+}
+
+function handleSessionLost(options: SessionLossOptions): void {
+  const wasSignedIn = state.session.authenticated;
+  state.session = { authenticated: false, account: null };
+  deferPlayerSignOut = options.keepPlaying && player.hasActivePlayback();
+
+  // A repeated 401 while the user is already signing in must not wipe a
+  // pending play action or reset the login form.
+  if (wasSignedIn) clearUserSessionUi();
+  if (options.resume && !deferPlayerSignOut) {
+    state.pendingPlayerResume = true;
+  }
+  syncPlayerConfig();
+
+  if (options.dialog && !loginDialog.open) {
+    openLoginDialog('Your session expired. Sign in again.');
+  }
+}
+
+function applyServerSession(
+  authenticated: boolean,
+  account: string | null,
+): void {
+  if (authenticated) {
+    if (!state.session.authenticated || state.session.account !== account) {
+      state.session = { authenticated: true, account };
+      deferPlayerSignOut = false;
+      syncPlayerConfig();
+      renderSession();
+    }
+    return;
+  }
+  if (state.session.authenticated) {
+    handleSessionLost({
+      dialog: false,
+      keepPlaying: player.hasActivePlayback(),
+      resume: false,
+    });
+  }
+}
+
 async function loadSession(): Promise<void> {
   try {
     state.session = await api.session();
@@ -1385,20 +1480,39 @@ const fetchQueuePage: QueuePageFetcher = async (
 };
 
 function syncPlayerConfig(): void {
+  const keepPlaying =
+    deferPlayerSignOut && player.hasActivePlayback();
+  if (deferPlayerSignOut && !keepPlaying) deferPlayerSignOut = false;
   player.configure({
     nativeEnabled: state.nativePlaybackEnabled,
     fallbackEnabled: state.audioStationFallbackEnabled,
     screenWakeLockEnabled: state.screenWakeLockEnabled,
-    signedIn: state.session.authenticated,
+    signedIn: state.session.authenticated || keepPlaying,
     queueWindowSize: state.pageSize,
     queueRefillThreshold: QUEUE_REFILL_THRESHOLD,
     fetchQueuePage,
     onQueueCleared: cancelPendingPlayAll,
     ensureAuthenticated: ensurePlayerAuthenticated,
+    checkSession: checkPlayerSession,
+    onSessionExpired: () => {
+      handleSessionLost({
+        dialog: true,
+        keepPlaying: false,
+        resume: true,
+      });
+    },
   });
   if (!playerRestored && state.nativePlaybackEnabled) {
     playerRestored = true;
     player.restore();
+  }
+}
+
+async function checkPlayerSession(): Promise<boolean | null> {
+  try {
+    return (await api.session()).authenticated;
+  } catch {
+    return null;
   }
 }
 
@@ -1674,13 +1788,13 @@ function setLoginError(message: string | null): void {
   }
 }
 
-function openLoginDialog(): void {
+function openLoginDialog(message: string | null = null): void {
   if (!state.playbackEnabled) {
     showError('Synology sign-in is not configured.');
     return;
   }
 
-  setLoginError(null);
+  setLoginError(message);
   loginSubmit.disabled = false;
   loginSubmit.textContent = 'Sign in';
 
@@ -1715,7 +1829,9 @@ async function submitLogin(): Promise<void> {
   try {
     const response = await api.login(username, password);
     state.session = response;
+    deferPlayerSignOut = false;
     syncPlayerConfig();
+    if (player.hasActivePlayback()) player.refreshPreload();
     renderSession();
     loginPassword.value = '';
     try {
@@ -1764,36 +1880,10 @@ async function submitLogin(): Promise<void> {
 async function signOut(): Promise<void> {
   try {
     state.session = await api.logout();
-    cancelPendingPlayAll();
+    deferPlayerSignOut = false;
     player.clear();
     syncPlayerConfig();
-    state.pendingPlayAction = null;
-    state.pendingPlayerResume = false;
-    // Personal playlists must not linger in the DOM after signing out.
-    state.playlists = [];
-    state.selectedPlaylist = null;
-    state.selectedPlaylistId = null;
-    state.playlistTracks = [];
-    state.playlistTotal = 0;
-    state.pinnedPlaylists = [];
-    state.pins = [];
-    playlistHistoryPushed = false;
-    const wasPins = state.searchMode === 'pins';
-    renderSession();
-    if (wasPins) {
-      state.searchMode = 'albums';
-      syncUrl();
-      lastSyncedUrl = currentUrl();
-      renderSearchMode();
-      void loadResults(true);
-    } else if (state.searchMode === 'playlists') {
-      pushFilterState();
-      renderPlaylistSkeletons();
-      void loadPlaylists();
-    } else {
-      refreshAlbumCards();
-    }
-    hideError();
+    clearUserSessionUi();
   } catch (error) {
     showError(describe(error));
   }
@@ -2003,6 +2093,7 @@ async function loadLibrary(): Promise<void> {
   renderCurrentSkeletons();
   setSummary('Loading library…');
 
+  const sessionAtRequest = state.session;
   try {
     const status = await api.status();
     renderStats(status);
@@ -2011,6 +2102,12 @@ async function loadLibrary(): Promise<void> {
     state.audioStationFallbackEnabled =
       status.audioStationFallbackEnabled === true;
     state.screenWakeLockEnabled = status.screenWakeLockEnabled === true;
+    if (state.session === sessionAtRequest) {
+      applyServerSession(
+        status.authenticated === true,
+        status.account ?? null,
+      );
+    }
     syncPlayerConfig();
     state.serverVersion = status.libraryVersion;
     state.libraryReady = status.ready;
@@ -2822,7 +2919,7 @@ function renderPlaylists(): void {
             type: 'button',
             text: 'Sign in',
           });
-          signIn.addEventListener('click', openLoginDialog);
+          signIn.addEventListener('click', () => openLoginDialog());
           return el(
             'p',
             { class: 'playlist-guest-note' },
@@ -5670,6 +5767,14 @@ async function boot(): Promise<void> {
     void openAlbum(album, { recordHistory: false });
   }
 }
+
+setUnauthorizedHandler(() => {
+  handleSessionLost({
+    dialog: true,
+    keepPlaying: player.hasActivePlayback(),
+    resume: false,
+  });
+});
 
 renderViewSwitch();
 buildSortMenu();

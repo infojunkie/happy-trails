@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { Readable } from 'node:stream';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 import type { AppDependencies } from '../../src/server/app.js';
 import {
   comparePdfNames,
@@ -28,7 +28,7 @@ import {
   SqliteIndex,
   type BuildOptions,
 } from '../../src/server/sqlite.js';
-import type { StatusResponse } from '../../src/shared/types.js';
+import type { LibraryStatus } from '../../src/shared/types.js';
 
 export const fixtureRows: AlbumRow[] = [
   {
@@ -605,7 +605,7 @@ export async function createFixtureContext(
     options.indexDbPath,
     options.indexBuildOptions,
   );
-  const status: StatusResponse = {
+  const status: LibraryStatus = {
     ready: options.ready ?? true,
     albumCount: index.albumCount,
     trackCount: index.trackCount,
@@ -649,6 +649,20 @@ export async function createFixtureContext(
     get(req: Request) {
       const id = parseCookie(req, sessionCookie);
       return id ? (sessions.get(id) ?? null) : null;
+    },
+    touch(req: Request, res: Response) {
+      const id = parseCookie(req, sessionCookie);
+      const session = id ? (sessions.get(id) ?? null) : null;
+      if (!session || !id) return null;
+      session.expiresAt = Date.now() + 60_000;
+      res.cookie(sessionCookie, id, {
+        httpOnly: true,
+        sameSite: 'lax',
+        secure: false,
+        path: '/',
+        maxAge: 60_000,
+      });
+      return session;
     },
     destroy(req: Request) {
       const id = parseCookie(req, sessionCookie);

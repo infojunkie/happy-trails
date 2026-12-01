@@ -140,6 +140,8 @@ test('GET /api/status exposes library and playback state', async () => {
   assert.equal(body.nativePlaybackEnabled, true);
   assert.equal(body.audioStationFallbackEnabled, true);
   assert.equal(body.screenWakeLockEnabled, true);
+  assert.equal(body.authenticated, false);
+  assert.equal(body.account, null);
 });
 
 test('GET /api/about exposes package metadata', async () => {
@@ -225,6 +227,44 @@ test('session login validates input and creates a cookie session', async () => {
     { headers: { Cookie: cookie } },
   );
   assert.equal(afterLogout.body.authenticated, false);
+});
+
+test('session activity renews the cookie but status polling does not', async () => {
+  const login = await json<{ authenticated: boolean; account: string }>(
+    main.server.baseUrl,
+    '/api/session/login',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'alice', password: 'secret' }),
+    },
+  );
+  const cookie = cookieFrom(login.response);
+  assert.ok(cookie);
+
+  const status = await json<StatusResponse>(
+    main.server.baseUrl,
+    '/api/status',
+    { headers: { Cookie: cookie } },
+  );
+  assert.equal(status.body.authenticated, true);
+  assert.equal(status.body.account, 'alice');
+  // Status polling is not user activity and must not extend the session.
+  assert.equal(status.response.headers.get('set-cookie'), null);
+
+  const activity = await fetch(`${main.server.baseUrl}/api/genres`, {
+    headers: { Cookie: cookie },
+  });
+  assert.equal(activity.status, 200);
+  const renewed = activity.headers.get('set-cookie');
+  assert.ok(renewed);
+  assert.match(renewed, /^mw_session=/);
+  assert.match(renewed, /Max-Age=60/);
+
+  await fetch(`${main.server.baseUrl}/api/session/logout`, {
+    method: 'POST',
+    headers: { Cookie: cookie },
+  });
 });
 
 test('session login reports DSM credential errors', async () => {

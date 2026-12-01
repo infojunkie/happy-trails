@@ -805,7 +805,10 @@ the build and rebuilds again if it moved. The `rebuilding` guard is a second
 safety net against concurrent rebuilds.
 
 The frontend polls `/api/status` every 30s (paused while the tab is hidden).
-It compares the server's version with the version of the data it rendered.
+The same poll carries the session's `authenticated`/`account` state; if the
+session disappears, the client clears user-specific UI while leaving an active
+stream alone. The poll also compares the server's version with the version of
+the data it rendered.
 When they differ, the header Refresh button lights up with a dot; clicking it
 re-fetches genres and albums for the current search/filters (resetting
 pagination to the first page), clears the track cache, and updates the loaded
@@ -964,11 +967,17 @@ The Audio Station handoff below remains available as a fallback when
 Users sign in with their own DSM account from the app's header. The browser
 posts the username and password to `POST /api/session/login`; the server
 verifies them with `SYNO.API.Auth` and keeps a `DsmClient` for that user in an
-in-memory session (8 hour TTL), referenced by an HttpOnly `mw_session` cookie.
-Passwords are never written to disk or returned to the browser; the in-memory
-client retains them only so it can renew an expired DSM token. Signing out (or
-restarting the server) drops the session. Accounts with two-factor
-authentication are not supported.
+in-memory session (8-hour idle TTL), referenced by an HttpOnly `mw_session`
+cookie. Authenticated activity — playback stream requests, library queries,
+personal playlist/pin calls, and playback handoffs — renews both the server
+expiry and the cookie. Background `/api/status` polling deliberately does not
+renew it, so an unattended tab still expires. Passwords are never written to
+disk or returned to the browser; the in-memory client retains them only so it
+can renew an expired DSM token. Signing out (or restarting the server) drops
+the session. If the session disappears while the app is open, the client
+clears the signed-in UI; an already-playing stream is allowed to finish, and
+the next session-requiring action or stream rejection reopens sign-in. Accounts
+with two-factor authentication are not supported.
 
 Play links point at `GET /play/:key` in a new tab. The card Play chips and the
 dialog Play button are always rendered. Without a signed-in app session, the
@@ -1109,7 +1118,9 @@ window. `coverflowIntervalMs` is the full-screen Cover Flow album duration.
 `lastCheckedAt` and `refreshing` describe the change-detection loop. `playbackEnabled` is true when a DSM URL is
 configured, i.e. when users can sign in and use the Play links.
 `screenWakeLockEnabled` controls whether the native player may hold a screen
-wake lock while it is playing.
+wake lock while it is playing. `authenticated` and `account` report whether
+this request carries a valid session; the frontend uses them as its session
+watchdog. Status polling does not renew the session.
 
 ```json
 {
@@ -1127,7 +1138,9 @@ wake lock while it is playing.
   "playbackEnabled": true,
   "nativePlaybackEnabled": true,
   "audioStationFallbackEnabled": true,
-  "screenWakeLockEnabled": true
+  "screenWakeLockEnabled": true,
+  "authenticated": true,
+  "account": "alice"
 }
 ```
 
@@ -1694,11 +1707,11 @@ license and third-party notices to `public/third-party-notices.txt`.
   fail (the UI keeps its generated placeholders), the Artwork button stays
   hidden, the native player shows an error in the footer, and the Audio Station
   fallback shows an HTML error page; the rest of the app is unaffected.
-- Sign-in sessions live in server memory with an 8-hour TTL; restarting the
-  server signs everyone out. Passwords are kept in memory (inside the user's
-  DSM client) so expired tokens can be renewed, but are never written to disk,
-  logged, or returned to the browser. Two-factor-authenticated DSM accounts
-  are not supported.
+- Sign-in sessions live in server memory with an 8-hour idle TTL, renewed by
+  authenticated activity; restarting the server signs everyone out. Passwords
+  are kept in memory (inside the user's DSM client) so expired tokens can be
+  renewed, but are never written to disk, logged, or returned to the browser.
+  Two-factor-authenticated DSM accounts are not supported.
 - The sign-in form sends credentials to this Node server. It binds to
   `127.0.0.1` by default; if you expose it on a LAN, put it behind HTTPS (for
   example a reverse proxy) and do not send DSM passwords over plain HTTP.
