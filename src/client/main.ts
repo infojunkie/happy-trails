@@ -24,6 +24,9 @@ import {
   type AlbumSummary,
   type FilterMode,
   type GenreFacet,
+  type PinItem,
+  type PlaylistSummary,
+  type PlaylistTrack,
   type SessionResponse,
   type SortKey,
   type SortOrder,
@@ -58,8 +61,11 @@ import {
 const FACET_PREVIEW = 25;
 const SKELETON_COUNT = 8;
 const STATUS_POLL_MS = 30_000;
+/** Live playlist/pin views refresh in the background while visible. */
+const LIVE_REFRESH_MS = 60_000;
+const LIVE_REFRESH_CHECK_MS = 30_000;
 
-type SearchMode = 'albums' | 'tracks';
+type SearchMode = 'albums' | 'tracks' | 'playlists' | 'pins';
 type AlbumView = 'grid' | 'coverflow' | 'map';
 
 const ALBUM_VIEW_KEY = 'happy-trails.album-view';
@@ -119,6 +125,13 @@ interface State {
   total: number;
   tracks: TrackSummary[];
   trackTotal: number;
+  playlists: PlaylistSummary[];
+  pinnedPlaylists: PlaylistSummary[];
+  selectedPlaylistId: string | null;
+  selectedPlaylist: PlaylistSummary | null;
+  playlistTracks: PlaylistTrack[];
+  playlistTotal: number;
+  pins: PinItem[];
   /** Results per page and Play all queue window, from /api/status. */
   pageSize: number;
   /** Full-screen Cover Flow album duration, from /api/status. */
@@ -171,6 +184,13 @@ const state: State = {
   total: 0,
   tracks: [],
   trackTotal: 0,
+  playlists: [],
+  pinnedPlaylists: [],
+  selectedPlaylistId: null,
+  selectedPlaylist: null,
+  playlistTracks: [],
+  playlistTotal: 0,
+  pins: [],
   pageSize: 0,
   coverflowIntervalMs: 6_000,
   searchHistoryLimit: 50,
@@ -222,6 +242,8 @@ const sortOrderOptions = $('#sort-order-options');
 const sortOrderGroup = $('#sort-order-group');
 const modeAlbumsButton = $<HTMLButtonElement>('#mode-albums');
 const modeTracksButton = $<HTMLButtonElement>('#mode-tracks');
+const modePlaylistsButton = $<HTMLButtonElement>('#mode-playlists');
+const modePinsButton = $<HTMLButtonElement>('#mode-pins');
 const statsEl = $('#library-stats');
 const resultSummary = $('#result-summary');
 const playAllButton = $<HTMLButtonElement>('#play-all');
@@ -243,8 +265,13 @@ const mapUnplacedCount = $('#album-unplaced-count');
 const mapUnplacedList = $<HTMLUListElement>('#album-unplaced-list');
 const viewSwitch = $('#view-switch');
 const trackList = $<HTMLUListElement>('#track-list');
+const playlistView = $('#playlist-view');
+const pinsView = $('#pins-view');
+const layoutEl = $('.layout');
+const facetsPanel = $('.facets');
 const emptyState = $('#empty-state');
 const emptyTitle = $('#empty-title');
+const emptyText = $('#empty-text');
 const loadMoreButton = $<HTMLButtonElement>('#load-more');
 const activeFilters = $('#active-filters');
 const genreList = $('#genre-list');
@@ -316,6 +343,8 @@ let searchHistoryIndex = -1;
 let searchHistoryDraft = '';
 let albumAbort: AbortController | null = null;
 let trackAbort: AbortController | null = null;
+let playlistAbort: AbortController | null = null;
+let pinAbort: AbortController | null = null;
 let playerRestored = false;
 let resultsLoading = false;
 let playAllStarting = false;
@@ -324,6 +353,11 @@ let retryTimer: number | undefined;
 let statusPollTimer: number | undefined;
 let suppressDialogCloseHistory = false;
 let lastSyncedUrl = '';
+/** True when the open playlist detail added the current history entry. */
+let playlistHistoryPushed = false;
+let playlistsLoadedAt = 0;
+let pinsLoadedAt = 0;
+let liveRefreshTimer: number | undefined;
 
 /* ------------------------------------------------------------------ */
 /* Helpers                                                             */
@@ -598,11 +632,11 @@ function renderViewSwitch(): void {
 }
 
 function syncAlbumViewVisibility(): void {
-  const tracks = state.searchMode === 'tracks';
-  const flow = !tracks && state.albumView === 'coverflow';
-  const mapView = !tracks && state.albumView === 'map';
-  viewSwitch.hidden = tracks;
-  albumGrid.hidden = tracks || flow || mapView;
+  const albumsMode = state.searchMode === 'albums';
+  const flow = albumsMode && state.albumView === 'coverflow';
+  const mapView = albumsMode && state.albumView === 'map';
+  viewSwitch.hidden = !albumsMode;
+  albumGrid.hidden = !albumsMode || flow || mapView;
   coverflowEl.hidden = !flow;
   coverflowFullscreenButton.hidden = !flow;
   mapViewEl.hidden = !mapView;
@@ -749,14 +783,49 @@ function setAlbumView(view: AlbumView): void {
   renderAlbums();
 }
 
-/** Reflect the Albums/Tracks switch and the mode-specific result chrome. */
+/** Reflect the Albums/Tracks/Playlists/Pins switch and mode-specific chrome. */
 function renderSearchMode(): void {
   const tracks = state.searchMode === 'tracks';
-  modeAlbumsButton.setAttribute('aria-pressed', String(!tracks));
+  const playlistsMode = state.searchMode === 'playlists';
+  const pinsMode = state.searchMode === 'pins';
+  const singleColumn = playlistsMode || pinsMode;
+  modeAlbumsButton.setAttribute(
+    'aria-pressed',
+    String(!tracks && !playlistsMode && !pinsMode),
+  );
   modeTracksButton.setAttribute('aria-pressed', String(tracks));
+  modePlaylistsButton.setAttribute('aria-pressed', String(playlistsMode));
+  modePinsButton.hidden = !state.session.authenticated;
+  modePinsButton.setAttribute('aria-pressed', String(pinsMode));
   trackList.hidden = !tracks;
-  emptyTitle.textContent = tracks ? 'No tracks found' : 'No albums found';
-  loadMoreButton.textContent = tracks ? 'Load more tracks' : 'Load more albums';
+  playlistView.hidden = !playlistsMode;
+  pinsView.hidden = !pinsMode;
+  layoutEl.classList.toggle('is-playlists', playlistsMode);
+  layoutEl.classList.toggle('is-pins', pinsMode);
+  facetsPanel.hidden = singleColumn;
+  searchFieldWrap.hidden = singleColumn;
+  sortField.hidden = singleColumn;
+  if (singleColumn) activeFilters.hidden = true;
+  else resultSummary.hidden = false;
+  emptyTitle.textContent = pinsMode
+    ? 'No pins found'
+    : playlistsMode
+      ? 'No playlists found'
+      : tracks
+        ? 'No tracks found'
+        : 'No albums found';
+  emptyText.textContent = pinsMode
+    ? 'Pin albums, artists, or genres in Synology AudioStation to see them here.'
+    : playlistsMode
+      ? 'Sign in to see your personal playlists, or configure a DSM service account for shared playlists.'
+      : 'Try a different search or clear the filters.';
+  loadMoreButton.textContent = pinsMode
+    ? 'Load more pins'
+    : playlistsMode
+      ? 'Load more tracks'
+      : tracks
+        ? 'Load more tracks'
+        : 'Load more albums';
   searchInput.placeholder = tracks
     ? 'Search tracks…'
     : 'Search the mediatheque…';
@@ -788,10 +857,21 @@ function renderSearchOperatorSummary(): void {
 
 function setSearchMode(mode: SearchMode): void {
   if (state.searchMode === mode) return;
+  if (mode === 'pins' && !state.session.authenticated) return;
 
   state.searchMode = mode;
   albumAbort?.abort();
   trackAbort?.abort();
+  playlistAbort?.abort();
+  pinAbort?.abort();
+  playlistHistoryPushed = false;
+  if (mode === 'playlists') {
+    state.selectedPlaylist = null;
+    state.selectedPlaylistId = null;
+    state.playlistTracks = [];
+    state.playlistTotal = 0;
+  }
+  if (mode === 'pins') state.pins = [];
   renderSearchMode();
   renderFacets();
   renderRegions();
@@ -803,17 +883,40 @@ function setSearchMode(mode: SearchMode): void {
 
 /** Load one page for the active mode. */
 function loadResults(reset: boolean): Promise<number | null> {
+  if (state.searchMode === 'pins') return loadPins();
+  if (state.searchMode === 'playlists') {
+    return state.selectedPlaylistId
+      ? loadPlaylistTracks(reset)
+      : loadPlaylists();
+  }
   return state.searchMode === 'tracks'
     ? loadTrackResults(reset)
     : loadAlbums(reset);
 }
 
 function renderResults(): void {
+  if (state.searchMode === 'pins') {
+    renderPins();
+    return;
+  }
+  if (state.searchMode === 'playlists') {
+    if (state.selectedPlaylistId) renderPlaylistDetail();
+    else renderPlaylists();
+    return;
+  }
   if (state.searchMode === 'tracks') renderTrackResults();
   else renderAlbums();
 }
 
 function renderCurrentSkeletons(count = SKELETON_COUNT): void {
+  if (state.searchMode === 'pins') {
+    renderPinSkeletons(count);
+    return;
+  }
+  if (state.searchMode === 'playlists') {
+    renderPlaylistSkeletons(count);
+    return;
+  }
   if (state.searchMode === 'tracks') renderTrackSkeletons(count);
   else renderAlbumSkeletons(count);
 }
@@ -850,6 +953,10 @@ function applyFacetSelection(): void {
 
   state.q = query;
   searchInput.value = query;
+  if (state.searchMode === 'pins') {
+    setSearchMode('albums');
+    return;
+  }
   pushFilterState();
   renderFacets();
   renderRegions();
@@ -980,6 +1087,7 @@ async function pollStatus(): Promise<void> {
 
   try {
     const status = await api.status();
+    const previousVersion = state.serverVersion;
     state.libraryReady = status.ready;
     state.serverVersion = status.libraryVersion;
     state.libraryRefreshing = status.refreshing;
@@ -992,6 +1100,19 @@ async function pollStatus(): Promise<void> {
     syncPlayerConfig();
     if (status.ready) renderStats(status);
     updateRefreshControl();
+
+    // Album pins resolve against the index, so re-read them when it changes.
+    if (
+      previousVersion !== null &&
+      previousVersion !== status.libraryVersion &&
+      state.searchMode === 'pins' &&
+      state.session.authenticated &&
+      !pinAbort &&
+      !resultsLoading &&
+      !document.querySelector('dialog[open]')
+    ) {
+      void loadPins({ quiet: true });
+    }
   } catch {
     // Transient status failures are ignored; the next poll retries.
   }
@@ -1002,6 +1123,47 @@ function startStatusPolling(): void {
   statusPollTimer = window.setInterval(
     () => void pollStatus(),
     STATUS_POLL_MS,
+  );
+}
+
+/** Whether the active live view is due for a quiet background refresh. */
+function liveModeRefreshDue(): boolean {
+  if (document.hidden || document.querySelector('dialog[open]')) return false;
+  if (resultsLoading) return false;
+  const now = Date.now();
+  if (state.searchMode === 'playlists') {
+    return (
+      state.selectedPlaylistId === null &&
+      playlistAbort === null &&
+      now - playlistsLoadedAt >= LIVE_REFRESH_MS
+    );
+  }
+  if (state.searchMode === 'pins') {
+    return (
+      state.session.authenticated &&
+      pinAbort === null &&
+      now - pinsLoadedAt >= LIVE_REFRESH_MS
+    );
+  }
+  return false;
+}
+
+function refreshLiveModeIfDue(): void {
+  if (!liveModeRefreshDue()) return;
+  if (state.searchMode === 'playlists') {
+    void loadPlaylists({ quiet: true, refresh: true });
+  } else if (state.searchMode === 'pins') {
+    void loadPins({ quiet: true, refresh: true });
+  }
+}
+
+function startLiveModeRefresh(): void {
+  if (liveRefreshTimer !== undefined) {
+    window.clearInterval(liveRefreshTimer);
+  }
+  liveRefreshTimer = window.setInterval(
+    refreshLiveModeIfDue,
+    LIVE_REFRESH_CHECK_MS,
   );
 }
 
@@ -1106,6 +1268,7 @@ async function reloadLibrary(): Promise<void> {
 /* ------------------------------------------------------------------ */
 
 function renderSession(): void {
+  modePinsButton.hidden = !state.session.authenticated;
   if (!state.playbackEnabled) {
     sessionButton.hidden = true;
     return;
@@ -1136,12 +1299,33 @@ async function loadSession(): Promise<void> {
   } catch {
     state.session = { authenticated: false, account: null };
   }
+  if (!state.session.authenticated && state.searchMode === 'pins') {
+    state.searchMode = 'albums';
+    state.pins = [];
+    syncUrl();
+    lastSyncedUrl = currentUrl();
+    renderSearchMode();
+  }
   syncPlayerConfig();
   renderSession();
   refreshAlbumCards();
 }
 
-function refreshAlbumCards(): void {
+function refreshAlbumCards(forcePlaylists = false): void {
+  if (state.searchMode === 'pins') {
+    if (state.session.authenticated) void loadPins();
+    return;
+  }
+  if (state.searchMode === 'playlists') {
+    if (
+      forcePlaylists ||
+      state.playlists.length > 0 ||
+      state.selectedPlaylistId
+    ) {
+      void loadPlaylists();
+    }
+    return;
+  }
   if (state.searchMode === 'tracks') {
     if (state.tracks.length > 0) renderTrackResults();
   } else if (state.albums.length > 0) {
@@ -1173,6 +1357,22 @@ const fetchQueuePage: QueuePageFetcher = async (
   limit,
   signal,
 ) => {
+  if (descriptor.playlistId) {
+    const response = await api.playlistTracks(
+      descriptor.playlistId,
+      offset,
+      limit,
+      signal,
+    );
+    return {
+      tracks: response.tracks
+        .map((track) => playlistPlayerTrack(track))
+        .filter((track): track is PlayerTrack => track !== null),
+      total: response.total,
+      libraryVersion: state.serverVersion ?? 0,
+      sourceCount: response.tracks.length,
+    };
+  }
   const response = await api.playbackTracks(
     { ...descriptor, offset, limit },
     signal,
@@ -1258,6 +1458,20 @@ function playerTrackFromSummary(track: TrackSummary): PlayerTrack {
   };
 }
 
+/** Playlist tracks without an indexed `music.id` cannot stream natively. */
+function playlistPlayerTrack(track: PlaylistTrack): PlayerTrack | null {
+  if (track.musicId === null) return null;
+  return {
+    musicId: track.musicId,
+    title: track.title,
+    artist: track.artist,
+    album: track.album,
+    albumKey: track.albumKey,
+    duration: track.duration,
+    playable: track.playable,
+  };
+}
+
 function cancelPendingPlayAll(): void {
   playAllToken += 1;
   playAllStarting = false;
@@ -1265,6 +1479,10 @@ function cancelPendingPlayAll(): void {
 }
 
 function updatePlayAllButton(): void {
+  if (state.searchMode === 'playlists' || state.searchMode === 'pins') {
+    playAllButton.hidden = true;
+    return;
+  }
   const count =
     state.searchMode === 'tracks' ? state.trackTotal : state.total;
   const visible =
@@ -1294,6 +1512,7 @@ async function playAllSearchResults(): Promise<void> {
     openLoginDialog();
     return;
   }
+  if (state.searchMode === 'playlists' || state.searchMode === 'pins') return;
 
   const count =
     state.searchMode === 'tracks' ? state.trackTotal : state.total;
@@ -1517,13 +1736,13 @@ async function submitLogin(): Promise<void> {
       Promise.resolve(pendingAction()).catch((pendingError: unknown) => {
         showError(describe(pendingError));
       });
-      refreshAlbumCards();
+      refreshAlbumCards(true);
       syncUrl();
       return;
     }
     if (resumePlayer) {
       player.play();
-      refreshAlbumCards();
+      refreshAlbumCards(true);
       syncUrl();
       return;
     }
@@ -1531,7 +1750,7 @@ async function submitLogin(): Promise<void> {
       window.location.assign(target);
       return;
     }
-    refreshAlbumCards();
+    refreshAlbumCards(true);
     syncUrl();
   } catch (error) {
     loginPassword.value = '';
@@ -1550,8 +1769,30 @@ async function signOut(): Promise<void> {
     syncPlayerConfig();
     state.pendingPlayAction = null;
     state.pendingPlayerResume = false;
+    // Personal playlists must not linger in the DOM after signing out.
+    state.playlists = [];
+    state.selectedPlaylist = null;
+    state.selectedPlaylistId = null;
+    state.playlistTracks = [];
+    state.playlistTotal = 0;
+    state.pinnedPlaylists = [];
+    state.pins = [];
+    playlistHistoryPushed = false;
+    const wasPins = state.searchMode === 'pins';
     renderSession();
-    refreshAlbumCards();
+    if (wasPins) {
+      state.searchMode = 'albums';
+      syncUrl();
+      lastSyncedUrl = currentUrl();
+      renderSearchMode();
+      void loadResults(true);
+    } else if (state.searchMode === 'playlists') {
+      pushFilterState();
+      renderPlaylistSkeletons();
+      void loadPlaylists();
+    } else {
+      refreshAlbumCards();
+    }
     hideError();
   } catch (error) {
     showError(describe(error));
@@ -1595,7 +1836,21 @@ function applyFilterParams(
     Number.isSafeInteger(seed) && seed >= 0 && seed <= MAX_RANDOM_SEED
       ? seed
       : 0;
-  state.searchMode = params.get('view') === 'tracks' ? 'tracks' : 'albums';
+  const view = params.get('view');
+  state.searchMode =
+    view === 'tracks'
+      ? 'tracks'
+      : view === 'playlists'
+        ? 'playlists'
+        : view === 'pins'
+          ? 'pins'
+          : 'albums';
+  state.selectedPlaylistId =
+    state.searchMode === 'playlists'
+      ? params.get('playlist')?.trim() || null
+      : null;
+  state.selectedPlaylist = null;
+  playlistHistoryPushed = false;
   const layout = params.get('layout');
   state.albumView = isAlbumView(layout)
     ? layout
@@ -1670,7 +1925,16 @@ function buildFilterUrl(): string {
   } else if (state.order !== 'desc') {
     params.set('order', state.order);
   }
-  if (state.searchMode === 'tracks') params.set('view', 'tracks');
+  if (state.searchMode === 'tracks') {
+    params.set('view', 'tracks');
+  } else if (state.searchMode === 'playlists') {
+    params.set('view', 'playlists');
+    if (state.selectedPlaylistId) {
+      params.set('playlist', state.selectedPlaylistId);
+    }
+  } else if (state.searchMode === 'pins') {
+    params.set('view', 'pins');
+  }
   if (state.albumView !== 'grid') params.set('layout', state.albumView);
   const query = params.toString();
   return query ? `${location.pathname}?${query}` : location.pathname;
@@ -2398,6 +2662,26 @@ function updateSummary(): void {
     state.selectedRegions.length > 0 ||
     state.selectedSeries.length > 0;
 
+  if (state.searchMode === 'pins') {
+    resultSummary.hidden = false;
+    setSummary(`Showing ${formatCount(state.pins.length)} pins`);
+    updatePlayAllButton();
+    return;
+  }
+
+  if (state.searchMode === 'playlists') {
+    if (state.selectedPlaylistId) {
+      // The detail hero carries the shown/total track count instead.
+      resultSummary.hidden = true;
+    } else {
+      resultSummary.hidden = false;
+      setSummary(`Showing ${formatCount(state.playlists.length)} playlists`);
+    }
+    updatePlayAllButton();
+    return;
+  }
+
+  resultSummary.hidden = false;
   if (state.searchMode === 'tracks') {
     setSummary(
       filtered
@@ -2413,6 +2697,899 @@ function updateSummary(): void {
       : `Showing ${formatCount(state.albums.length)} / ${formatCount(state.totalAlbums)} albums`,
   );
   updatePlayAllButton();
+}
+
+/* ------------------------------------------------------------------ */
+/* Playlists                                                           */
+/* ------------------------------------------------------------------ */
+
+function playlistCoverStyle(id: string): string {
+  return `background: linear-gradient(135deg, ${coverAccent(id)}, ${coverAccent(`${id}~`)});`;
+}
+
+function playlistInitials(name: string): string {
+  const words = name
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .split(/\s+/)
+    .filter(Boolean);
+  if (words.length === 0) return '♪';
+  return words
+    .slice(0, 2)
+    .map((word) => [...word][0]?.toUpperCase() ?? '')
+    .join('');
+}
+
+function playlistPlayButton(playlist: PlaylistSummary): HTMLButtonElement {
+  const button = el(
+    'button',
+    {
+      class: 'playlist-play',
+      type: 'button',
+      title: `Play ${playlist.name}`,
+      'aria-label': `Play ${playlist.name}`,
+    },
+    playIcon(),
+    el('span', { text: 'Play' }),
+  );
+  button.addEventListener('click', () => {
+    void playPlaylistFromCard(playlist, button);
+  });
+  return button;
+}
+
+function playlistCard(playlist: PlaylistSummary): HTMLElement {
+  const open = el(
+    'button',
+    {
+      class: 'playlist-open',
+      type: 'button',
+      'aria-label': `Open ${playlist.name}`,
+    },
+    el(
+      'span',
+      {
+        class: 'playlist-cover',
+        style: playlistCoverStyle(playlist.id),
+        'aria-hidden': 'true',
+      },
+      playlistInitials(playlist.name),
+    ),
+    el(
+      'span',
+      { class: 'playlist-card-body' },
+      el('span', { class: 'playlist-card-name', text: playlist.name }),
+      el('span', {
+        class: 'playlist-card-meta',
+        text: playlist.library === 'personal' ? '🔒 Personal' : 'Shared',
+      }),
+    ),
+  );
+  open.addEventListener('click', () => openPlaylist(playlist));
+  return el(
+    'article',
+    { class: 'playlist-card' },
+    open,
+    ...(playbackActionsAvailable() && state.nativePlaybackEnabled
+      ? [playlistPlayButton(playlist)]
+      : []),
+  );
+}
+
+function playlistSection(
+  title: string,
+  playlists: readonly PlaylistSummary[],
+  note = '',
+): HTMLElement | null {
+  if (playlists.length === 0) return null;
+  return el(
+    'section',
+    { class: 'playlist-section' },
+    el(
+      'h2',
+      { class: 'playlist-section-title' },
+      title,
+      ...(note ? [el('span', { text: note })] : []),
+    ),
+    el('div', { class: 'playlist-grid' }, ...playlists.map(playlistCard)),
+  );
+}
+
+function renderPlaylists(): void {
+  const pinnedIds = new Set(
+    state.pinnedPlaylists.map((playlist) => playlist.id),
+  );
+  const personal = state.playlists.filter(
+    (playlist) =>
+      playlist.library === 'personal' && !pinnedIds.has(playlist.id),
+  );
+  const shared = state.playlists.filter(
+    (playlist) =>
+      playlist.library === 'shared' && !pinnedIds.has(playlist.id),
+  );
+  const sections = [
+    state.session.authenticated
+      ? playlistSection('Pinned', state.pinnedPlaylists, 'Only visible to you')
+      : null,
+    playlistSection('My playlists', personal, 'Only visible to you'),
+    playlistSection('Shared playlists', shared, 'Visible to everyone'),
+  ].filter((section): section is HTMLElement => section !== null);
+  const guestNote = state.session.authenticated
+    ? []
+    : [
+        (() => {
+          const signIn = el('button', {
+            class: 'link-button',
+            type: 'button',
+            text: 'Sign in',
+          });
+          signIn.addEventListener('click', openLoginDialog);
+          return el(
+            'p',
+            { class: 'playlist-guest-note' },
+            signIn,
+            ' to see your personal playlists.',
+          );
+        })(),
+      ];
+  playlistView.hidden = false;
+  playlistView.replaceChildren(...guestNote, ...sections);
+  emptyState.hidden = state.playlists.length > 0;
+  emptyTitle.textContent = 'No playlists found';
+  emptyText.textContent =
+    'Sign in to see your personal playlists, or configure a DSM service account for shared playlists.';
+  loadMoreButton.hidden = true;
+  activeFilters.hidden = true;
+  updateSummary();
+  updatePlayAllButton();
+}
+
+function renderPlaylistSkeletons(count = SKELETON_COUNT): void {
+  playlistView.hidden = false;
+  emptyState.hidden = true;
+  loadMoreButton.hidden = true;
+  if (count === 0) {
+    playlistView.replaceChildren();
+    return;
+  }
+  playlistView.replaceChildren(
+    el(
+      'div',
+      { class: 'playlist-grid', 'aria-hidden': 'true' },
+      ...Array.from({ length: count }, () =>
+        el(
+          'div',
+          { class: 'playlist-card skeleton-card' },
+          el('div', {
+            class: 'playlist-cover',
+            style: 'background: var(--surface-2);',
+          }),
+          el(
+            'div',
+            { class: 'playlist-card-body skeleton-lines' },
+            el('div', { class: 'skeleton-line skeleton-line-lg' }),
+            el('div', { class: 'skeleton-line skeleton-line-sm' }),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+function playlistSignature(
+  personal: readonly PlaylistSummary[],
+  shared: readonly PlaylistSummary[],
+  pinned: readonly PlaylistSummary[],
+): string {
+  const tuples = (items: readonly PlaylistSummary[]) =>
+    items.map((playlist) => [
+      playlist.id,
+      playlist.name,
+      playlist.library,
+      playlist.type,
+      playlist.query ?? '',
+    ]);
+  return JSON.stringify([
+    tuples(personal),
+    tuples(shared),
+    tuples(pinned),
+  ]);
+}
+
+async function loadPlaylists(
+  options: { quiet?: boolean; refresh?: boolean } = {},
+): Promise<number | null> {
+  const quiet = options.quiet === true;
+  if (quiet) {
+    if (
+      playlistAbort ||
+      resultsLoading ||
+      state.selectedPlaylistId
+    ) {
+      return null;
+    }
+  } else {
+    playlistAbort?.abort();
+  }
+  const controller = new AbortController();
+  playlistAbort = controller;
+  if (!quiet) {
+    resultsLoading = true;
+    updatePlayAllButton();
+    if (state.playlists.length === 0) renderPlaylistSkeletons();
+    else renderPlaylists();
+    setSummary('Loading playlists…');
+  }
+
+  try {
+    const response = await api.playlists(options.refresh === true);
+    if (controller.signal.aborted) return null;
+    const nextPinned = response.pinned ?? [];
+    const changed =
+      playlistSignature(
+        state.playlists.filter(
+          (playlist) => playlist.library === 'personal',
+        ),
+        state.playlists.filter(
+          (playlist) => playlist.library === 'shared',
+        ),
+        state.pinnedPlaylists,
+      ) !== playlistSignature(response.personal, response.shared, nextPinned);
+    state.playlists = [...response.personal, ...response.shared];
+    state.pinnedPlaylists = nextPinned;
+    playlistsLoadedAt = Date.now();
+    if (!quiet && state.selectedPlaylistId) {
+      const selected =
+        state.playlists.find(
+          (playlist) => playlist.id === state.selectedPlaylistId,
+        ) ?? null;
+      state.selectedPlaylist = selected;
+      if (selected) {
+        await loadPlaylistTracks(true);
+        return null;
+      }
+      state.selectedPlaylistId = null;
+      syncUrl();
+    }
+    if (!quiet || changed) {
+      const scrollY = window.scrollY;
+      renderPlaylists();
+      if (quiet) window.scrollTo({ top: scrollY });
+    }
+    if (!quiet) hideError();
+    return null;
+  } catch (error) {
+    if (!controller.signal.aborted) {
+      if (quiet) {
+        playlistsLoadedAt = Date.now();
+        console.warn('[playlists] auto-refresh failed:', describe(error));
+      } else {
+        const hadSelectedPlaylist = state.selectedPlaylistId !== null;
+        state.playlists = [];
+        state.pinnedPlaylists = [];
+        state.selectedPlaylist = null;
+        state.selectedPlaylistId = null;
+        if (hadSelectedPlaylist) syncUrl();
+        renderPlaylists();
+        showError(describe(error));
+      }
+    }
+    return null;
+  } finally {
+    if (playlistAbort === controller) playlistAbort = null;
+    if (!quiet) {
+      resultsLoading = false;
+      updatePlayAllButton();
+    }
+  }
+}
+
+function openPlaylist(playlist: PlaylistSummary): void {
+  state.selectedPlaylist = playlist;
+  state.selectedPlaylistId = playlist.id;
+  state.playlistTracks = [];
+  state.playlistTotal = 0;
+  playlistHistoryPushed = pushFilterState();
+  void loadPlaylistTracks(true);
+}
+
+function closePlaylistDetail(): void {
+  if (playlistHistoryPushed) {
+    // Let popstate restore the list without adding another entry.
+    playlistHistoryPushed = false;
+    history.back();
+    return;
+  }
+  state.selectedPlaylist = null;
+  state.selectedPlaylistId = null;
+  state.playlistTracks = [];
+  state.playlistTotal = 0;
+  pushFilterState();
+  renderPlaylists();
+}
+
+async function loadPlaylistTracks(
+  reset: boolean,
+): Promise<number | null> {
+  const id = state.selectedPlaylistId;
+  if (!id) return null;
+  playlistAbort?.abort();
+  const controller = new AbortController();
+  playlistAbort = controller;
+  resultsLoading = true;
+  updatePlayAllButton();
+  if (reset) {
+    state.playlistTracks = [];
+    state.playlistTotal = 0;
+    resultSummary.hidden = true;
+    renderPlaylistSkeletons(4);
+    setSummary('Loading playlist…');
+  } else {
+    loadMoreButton.disabled = true;
+    setSummary(`Loading more of ${formatCount(state.playlistTotal)}…`);
+  }
+
+  try {
+    const response = await api.playlistTracks(
+      id,
+      reset ? 0 : state.playlistTracks.length,
+      state.pageSize,
+      controller.signal,
+    );
+    if (controller.signal.aborted) return null;
+    state.selectedPlaylist = response.playlist;
+    state.selectedPlaylistId = response.playlist.id;
+    state.playlistTotal = response.total;
+    state.playlistTracks = reset
+      ? response.tracks
+      : [...state.playlistTracks, ...response.tracks];
+    renderPlaylistDetail();
+    hideError();
+    return null;
+  } catch (error) {
+    if (!controller.signal.aborted) {
+      showError(describe(error));
+      if (reset) {
+        state.selectedPlaylist = null;
+        state.selectedPlaylistId = null;
+        state.playlistTracks = [];
+        state.playlistTotal = 0;
+        renderPlaylists();
+      }
+    }
+    return null;
+  } finally {
+    if (playlistAbort === controller) playlistAbort = null;
+    resultsLoading = false;
+    updatePlayAllButton();
+    loadMoreButton.disabled = false;
+  }
+}
+
+function playlistTrackRow(
+  track: PlaylistTrack,
+  index: number,
+  playlist: PlaylistSummary,
+): HTMLElement {
+  const canPlay =
+    track.musicId !== null &&
+    playbackActionsAvailable() &&
+    state.nativePlaybackEnabled;
+  const titleRow = el('span', { class: 'track-title-row' });
+  if (canPlay) {
+    const play = el(
+      'button',
+      {
+        class: 'track-play',
+        type: 'button',
+        title: playLinkTitle(track.title),
+        'aria-label': playLinkTitle(track.title),
+      },
+      playIcon(),
+    );
+    play.addEventListener('click', () => playPlaylist(playlist, index));
+    titleRow.append(play);
+  }
+  titleRow.append(el('span', { class: 'track-title', text: track.title }));
+  if (!track.playable) titleRow.append(unsupportedFormatBadge());
+
+  const tags = el('span', { class: 'track-tags' });
+  for (const genre of track.genres) {
+    tags.append(el('span', { class: 'chip chip-small', text: genre }));
+  }
+  for (const region of track.regions) {
+    tags.append(
+      el('span', { class: 'chip chip-small chip-region', text: region }),
+    );
+  }
+  if (track.musicId === null) {
+    tags.append(
+      el('span', {
+        class: 'chip chip-small',
+        title: 'This file is not in the indexed library',
+        text: 'Not indexed',
+      }),
+    );
+  }
+  const hasTags = tags.childElementCount > 0;
+
+  return el(
+    'li',
+    { class: `track-row${hasTags ? ' has-tags' : ''}` },
+    el('span', { class: 'track-number', text: String(index + 1) }),
+    el(
+      'span',
+      { class: 'track-main' },
+      titleRow,
+      el('span', {
+        class: 'track-sub',
+        text: `${track.artist} · ${track.album}`,
+      }),
+    ),
+    ...(hasTags ? [tags] : []),
+    el('span', {
+      class: 'track-duration',
+      text: formatDuration(track.duration),
+    }),
+  );
+}
+
+function renderPlaylistDetail(): void {
+  const playlist = state.selectedPlaylist;
+  if (!playlist) {
+    renderPlaylists();
+    return;
+  }
+
+  const back = el('button', {
+    class: 'playlist-back',
+    type: 'button',
+    text: '← All playlists',
+  });
+  back.addEventListener('click', closePlaylistDetail);
+
+  const actions: HTMLElement[] = [];
+  if (
+    playbackActionsAvailable() &&
+    state.nativePlaybackEnabled &&
+    state.playlistTotal > 0
+  ) {
+    const play = el(
+      'button',
+      { class: 'play-all', type: 'button' },
+      el('span', { 'aria-hidden': 'true', text: '▶' }),
+      el('span', { text: 'Play' }),
+    );
+    play.addEventListener('click', () => playPlaylist(playlist, 0));
+    actions.push(play);
+  }
+
+  let queryControl: HTMLElement | null = null;
+  if (playlist.query) {
+    queryControl = el(
+      'button',
+      {
+        class: 'playlist-query',
+        type: 'button',
+        title: 'Search with this query',
+      },
+      el('span', { 'aria-hidden': 'true', text: '⌕' }),
+      el('span', {
+        class: 'playlist-query-text',
+        text: playlist.query,
+      }),
+    );
+    queryControl.addEventListener('click', () => {
+      state.selectedPlaylist = null;
+      state.selectedPlaylistId = null;
+      state.q = playlist.query ?? '';
+      searchInput.value = state.q;
+      rememberSearchQuery(state.q);
+      syncSelectionsFromQuery();
+      setSearchMode('tracks');
+    });
+  }
+
+  const hero = el(
+    'div',
+    { class: 'playlist-hero' },
+    el(
+      'span',
+      {
+        class: 'playlist-cover-large',
+        style: playlistCoverStyle(playlist.id),
+        'aria-hidden': 'true',
+      },
+      playlistInitials(playlist.name),
+    ),
+    el(
+      'div',
+      { class: 'playlist-main' },
+      el('h2', { class: 'playlist-title', text: playlist.name }),
+      el(
+        'div',
+        { class: 'playlist-badges' },
+        el('span', {
+          class: `playlist-badge${playlist.library === 'personal' ? ' personal' : ''}`,
+          text:
+            playlist.library === 'personal'
+              ? '🔒 Personal playlist'
+              : 'Shared playlist',
+        }),
+        el('span', {
+          class: 'playlist-meta',
+          text: `Showing ${formatCount(state.playlistTracks.length)} / ${formatCount(state.playlistTotal)} tracks${playlist.library === 'personal' ? ' · only visible to you' : ''}`,
+        }),
+      ),
+      ...(queryControl ? [queryControl] : []),
+      ...(actions.length > 0
+        ? [el('div', { class: 'playlist-actions' }, ...actions)]
+        : []),
+    ),
+  );
+
+  const list = el('ol', { class: 'track-list' });
+  state.playlistTracks.forEach((track, index) => {
+    list.append(playlistTrackRow(track, index, playlist));
+  });
+
+  playlistView.hidden = false;
+  playlistView.replaceChildren(
+    back,
+    hero,
+    ...(state.playlistTracks.length > 0
+      ? [list]
+      : [
+          el('p', {
+            class: 'dialog-status',
+            text: 'No tracks in this playlist.',
+          }),
+        ]),
+  );
+  emptyState.hidden = true;
+  activeFilters.hidden = true;
+  loadMoreButton.hidden =
+    state.playlistTracks.length === 0 ||
+    state.playlistTracks.length >= state.playlistTotal;
+  loadMoreButton.textContent = 'Load more tracks';
+  updateSummary();
+  updatePlayAllButton();
+}
+
+function playPlaylist(playlist: PlaylistSummary, startIndex: number): void {
+  if (!state.nativePlaybackEnabled) return;
+  if (!state.session.authenticated) {
+    state.pendingPlayAction = () => playPlaylist(playlist, startIndex);
+    openLoginDialog();
+    return;
+  }
+  const queue: PlayerTrack[] = [];
+  let queueStart = 0;
+  state.playlistTracks.forEach((track, index) => {
+    const item = playlistPlayerTrack(track);
+    if (!item) return;
+    if (index < startIndex) queueStart += 1;
+    queue.push(item);
+  });
+  if (queue.length === 0) {
+    showError('This playlist has no natively playable tracks.');
+    return;
+  }
+  cancelPendingPlayAll();
+  const descriptor = {
+    mode: 'tracks' as const,
+    q: '',
+    sort: 'added' as const,
+    order: 'desc' as const,
+    seed: 0,
+    playlistId: playlist.id,
+  };
+  const source = createQueueSource(descriptor, {
+    requested: state.playlistTracks.length,
+    received: state.playlistTracks.length,
+    total: state.playlistTotal,
+    libraryVersion: state.serverVersion ?? 0,
+  });
+  player.playAll(source, queue, Math.min(queueStart, queue.length - 1));
+}
+
+async function playPlaylistFromCard(
+  playlist: PlaylistSummary,
+  button: HTMLButtonElement,
+): Promise<void> {
+  if (!state.nativePlaybackEnabled) return;
+  if (!state.session.authenticated) {
+    state.pendingPlayAction = () => {
+      void playPlaylistFromCard(playlist, button);
+    };
+    openLoginDialog();
+    return;
+  }
+
+  button.disabled = true;
+  try {
+    const response = await api.playlistTracks(
+      playlist.id,
+      0,
+      state.pageSize,
+    );
+    const queue = response.tracks
+      .map((track) => playlistPlayerTrack(track))
+      .filter((track): track is PlayerTrack => track !== null);
+    if (queue.length === 0) {
+      showError('This playlist has no natively playable tracks.');
+      return;
+    }
+    const descriptor = {
+      mode: 'tracks' as const,
+      q: '',
+      sort: 'added' as const,
+      order: 'desc' as const,
+      seed: 0,
+      playlistId: playlist.id,
+    };
+    const source = createQueueSource(descriptor, {
+      requested: state.pageSize,
+      received: response.tracks.length,
+      total: response.total,
+      libraryVersion: state.serverVersion ?? 0,
+    });
+    cancelPendingPlayAll();
+    player.playAll(source, queue, 0);
+  } catch (error) {
+    showError(describe(error));
+  } finally {
+    button.disabled = false;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Pins                                                                */
+/* ------------------------------------------------------------------ */
+
+function renderPinSkeletons(count = SKELETON_COUNT): void {
+  pinsView.hidden = false;
+  emptyState.hidden = true;
+  loadMoreButton.hidden = true;
+  if (count === 0) {
+    pinsView.replaceChildren();
+    return;
+  }
+  pinsView.replaceChildren(
+    el(
+      'div',
+      { class: 'album-grid', 'aria-hidden': 'true' },
+      ...Array.from({ length: count }, () =>
+        el(
+          'div',
+          { class: 'album-card skeleton-card' },
+          el('div', { class: 'skeleton-cover' }),
+          el(
+            'div',
+            { class: 'skeleton-lines' },
+            el('div', { class: 'skeleton-line skeleton-line-lg' }),
+            el('div', { class: 'skeleton-line skeleton-line-sm' }),
+            el('div', { class: 'skeleton-line' }),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+function searchFromPin(query: string): void {
+  const value = query.trim();
+  if (!value) return;
+  state.q = value;
+  searchInput.value = value;
+  rememberSearchQuery(value);
+  syncSelectionsFromQuery();
+  setSearchMode('albums');
+}
+
+async function playPinQuery(
+  pin: PinItem,
+  button: HTMLButtonElement,
+): Promise<void> {
+  if (!state.nativePlaybackEnabled || !pin.query) return;
+  if (!state.session.authenticated) {
+    state.pendingPlayAction = () => {
+      void playPinQuery(pin, button);
+    };
+    openLoginDialog();
+    return;
+  }
+
+  button.disabled = true;
+  try {
+    const descriptor = {
+      mode: 'albums' as const,
+      q: pin.query,
+      sort: state.sort,
+      order: state.order,
+      seed: state.seed,
+    };
+    const response = await api.playbackTracks({
+      ...descriptor,
+      offset: 0,
+      limit: state.pageSize,
+    });
+    const tracks = response.tracks.map(playerTrackFromSummary);
+    if (tracks.length === 0) {
+      showError('No tracks were found for this pin.');
+      return;
+    }
+    const source = createQueueSource(descriptor, {
+      requested: state.pageSize,
+      received: tracks.length,
+      total: response.total,
+      libraryVersion: response.libraryVersion,
+    });
+    cancelPendingPlayAll();
+    player.playAll(source, tracks, 0);
+  } catch (error) {
+    showError(describe(error));
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function queryPinCard(pin: PinItem): HTMLElement {
+  const label =
+    pin.type === 'artist'
+      ? 'Artist'
+      : pin.type === 'genre'
+        ? 'Genre'
+        : 'Album';
+  const open = (): void => {
+    if (pin.query) searchFromPin(pin.query);
+  };
+
+  const cover = el('span', { class: 'cover' });
+  cover.style.setProperty('--cover-hue', String(hashString(pin.id) % 360));
+  cover.append(
+    el('span', { class: 'cover-initials', text: playlistInitials(pin.name) }),
+  );
+  const coverButton = el(
+    'button',
+    {
+      class: 'album-open',
+      type: 'button',
+      'aria-label': `Search for ${pin.name}`,
+    },
+    cover,
+  );
+  coverButton.addEventListener('click', open);
+
+  const title = el('button', {
+    class: 'album-title link-like',
+    type: 'button',
+    text: pin.name,
+    'aria-label': `Search for ${pin.name}`,
+  });
+  title.addEventListener('click', open);
+
+  const tags = el('div', { class: 'album-genres tag-list' });
+  if (playbackActionsAvailable() && state.nativePlaybackEnabled) {
+    const play = el(
+      'button',
+      {
+        class: 'chip album-play',
+        type: 'button',
+        title: `Play ${pin.name}`,
+        'aria-label': `Play ${pin.name}`,
+      },
+      playIcon(),
+      el('span', { text: 'Play' }),
+    );
+    play.addEventListener('click', () => {
+      void playPinQuery(pin, play);
+    });
+    tags.append(play);
+  }
+  const typePill = el('button', {
+    class: 'chip chip-small pin-type',
+    type: 'button',
+    text: label,
+    title: pin.query ? `Search for ${pin.name}` : label,
+    'aria-label': pin.query ? `Search for ${pin.name}` : label,
+  });
+  typePill.addEventListener('click', open);
+  tags.append(typePill);
+
+  return el(
+    'article',
+    { class: 'album-card pin-card' },
+    coverButton,
+    el('div', { class: 'album-info' }, title),
+    tags,
+  );
+}
+
+function pinCard(pin: PinItem): HTMLElement {
+  if (pin.type === 'album' && pin.album) {
+    const card = renderAlbumCard(pin.album);
+    card.classList.add('pin-card');
+    return card;
+  }
+  return queryPinCard(pin);
+}
+
+function renderPins(): void {
+  pinsView.hidden = false;
+  emptyState.hidden = state.pins.length > 0;
+  emptyTitle.textContent = 'No pins found';
+  emptyText.textContent =
+    'Pin albums, artists, or genres in Synology AudioStation to see them here.';
+  if (state.pins.length > 0) {
+    pinsView.replaceChildren(
+      el(
+        'div',
+        { class: 'album-grid pins-grid' },
+        ...state.pins.map(pinCard),
+      ),
+    );
+  } else {
+    pinsView.replaceChildren();
+  }
+  loadMoreButton.hidden = true;
+  activeFilters.hidden = true;
+  updateSummary();
+  updatePlayAllButton();
+}
+
+async function loadPins(
+  options: { quiet?: boolean; refresh?: boolean } = {},
+): Promise<number | null> {
+  if (!state.session.authenticated) return null;
+  const quiet = options.quiet === true;
+  if (quiet) {
+    if (pinAbort || resultsLoading) return null;
+  } else {
+    pinAbort?.abort();
+  }
+  const controller = new AbortController();
+  pinAbort = controller;
+  if (!quiet) {
+    resultsLoading = true;
+    updatePlayAllButton();
+    state.pins = [];
+    renderPinSkeletons();
+    setSummary('Loading pins…');
+  }
+
+  try {
+    const response = await api.pins(options.refresh === true);
+    if (controller.signal.aborted) return null;
+    const changed =
+      JSON.stringify(state.pins) !== JSON.stringify(response.pins);
+    state.pins = response.pins;
+    pinsLoadedAt = Date.now();
+    if (!quiet || changed) {
+      const scrollY = window.scrollY;
+      renderPins();
+      if (quiet) window.scrollTo({ top: scrollY });
+    }
+    if (!quiet) hideError();
+    return null;
+  } catch (error) {
+    if (!controller.signal.aborted) {
+      if (quiet) {
+        pinsLoadedAt = Date.now();
+        console.warn('[pins] auto-refresh failed:', describe(error));
+      } else {
+        state.pins = [];
+        renderPins();
+        showError(describe(error));
+      }
+    }
+    return null;
+  } finally {
+    if (pinAbort === controller) pinAbort = null;
+    if (!quiet) {
+      resultsLoading = false;
+      updatePlayAllButton();
+    }
+  }
 }
 
 function albumMeta(album: AlbumSummary): string {
@@ -2513,6 +3690,10 @@ function navigateToSearch(value: string): void {
   syncSelectionsFromQuery();
   searchInput.value = query;
   closeDialogWithoutHistory();
+  if (state.searchMode === 'pins') {
+    setSearchMode('albums');
+    return;
+  }
   pushFilterState();
   renderFacets();
   renderRegions();
@@ -3264,7 +4445,9 @@ async function openAlbum(
   // from history after a reload.
   const query =
     options.query ??
-    (state.searchMode === 'tracks' ? '' : state.q.trim());
+    (state.searchMode === 'tracks' || state.searchMode === 'pins'
+      ? ''
+      : state.q.trim());
   const cacheKey = `${album.key}\u0000${query}`;
   state.dialogShowAllTracks = query.length === 0;
 
@@ -4208,6 +5391,10 @@ function bindEvents(): void {
 
   modeAlbumsButton.addEventListener('click', () => setSearchMode('albums'));
   modeTracksButton.addEventListener('click', () => setSearchMode('tracks'));
+  modePlaylistsButton.addEventListener('click', () =>
+    setSearchMode('playlists'),
+  );
+  modePinsButton.addEventListener('click', () => setSearchMode('pins'));
   playAllButton.addEventListener('click', () => void playAllSearchResults());
 
   mapUnplacedToggle.addEventListener('click', () => {
@@ -4375,9 +5562,15 @@ function bindEvents(): void {
   refreshButton.addEventListener('click', () => void reloadLibrary());
 
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) void pollStatus();
+    if (!document.hidden) {
+      void pollStatus();
+      refreshLiveModeIfDue();
+    }
   });
-  window.addEventListener('focus', () => void pollStatus());
+  window.addEventListener('focus', () => {
+    void pollStatus();
+    refreshLiveModeIfDue();
+  });
 
   loginForm.addEventListener('submit', (event) => {
     event.preventDefault();
@@ -4467,6 +5660,7 @@ async function boot(): Promise<void> {
   await loadSession();
   await loadLibrary();
   startStatusPolling();
+  startLiveModeRefresh();
   handleLoginDeepLink();
 
   // A reload keeps history.state, so restore a dialog that was open when the

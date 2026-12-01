@@ -200,6 +200,11 @@ apply to the fallback redirect.
 - The source remembers the original `q`, `sort`, `order`, `seed`, and `mode`; changing the
   visible search does not change refills. Pressing Play all again, playing a
   track/album, clearing the queue, or signing out replaces/clears it.
+- A playlist's **Play** action uses the same cursor and window. Its descriptor
+  carries a `playlistId`; refills read `/api/playlists/:id/tracks` instead of
+  the search endpoint. Playlist rows whose path is not in the index cannot
+  stream natively, so the cursor tracks source rows consumed separately from
+  the queued track count.
 - Refill failures leave the queue and cursor intact and retry on a later
   trigger. Library version changes are handled best-effort.
 

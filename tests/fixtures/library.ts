@@ -8,13 +8,21 @@ import {
   pdfLabelFor,
 } from '../../src/server/artwork.js';
 import type { AlbumRow, TrackIndexRow, TrackRow } from '../../src/server/db.js';
-import { normalizeAlbumName } from '../../src/server/search.js';
+import { albumKey, normalizeAlbumName } from '../../src/server/search.js';
 import type {
   AudioStream,
   CoverImage,
   DsmClient,
+  DsmPin,
 } from '../../src/server/dsm.js';
+import type {
+  PlaylistSummary,
+  PlaylistTrack,
+  PlaylistTracksResponse,
+  PlaylistsResponse,
+} from '../../src/shared/types.js';
 import { DsmError } from '../../src/server/dsm.js';
+import { pinItem } from '../../src/server/pins.js';
 import { LoginRateLimiter } from '../../src/server/loginRateLimit.js';
 import {
   SqliteIndex,
@@ -526,6 +534,10 @@ export interface FixtureOptions {
   searchHistoryLimit?: number;
   /** Track-level series names keyed by album title. */
   trackSeries?: Map<string, string>;
+  /** Whether the fixture exposes the Playlists mode. */
+  playlistsEnabled?: boolean;
+  /** Raw AudioStation pins returned by the fake session. */
+  pinItems?: DsmPin[];
   extraRows?: AlbumRow[];
   /** Origins allowed to select an origin-based playback redirect target. */
   allowedFrontendOrigins?: string[];
@@ -677,7 +689,145 @@ export async function createFixtureContext(
       ? 'https://audio.example/?launchApp=SYNO.SDS.AudioStation.Application'
       : options.playbackUrl;
 
+  const fixturePlaylists = {
+    personal: [
+      {
+        id: 'playlist_personal_normal/fixme',
+        name: 'FIXME',
+        library: 'personal' as const,
+        type: 'normal' as const,
+      },
+      {
+        id: 'playlist_personal_smart/fixme-characters',
+        name: 'FIXME CHARACTERS',
+        library: 'personal' as const,
+        type: 'smart' as const,
+      },
+    ],
+    shared: [
+      {
+        id: 'playlist_shared_normal/boogie',
+        name: 'Boogie Nite',
+        library: 'shared' as const,
+        type: 'normal' as const,
+      },
+      {
+        id: 'playlist_shared_smart/bob',
+        name: 'Versions - Bob Dylan',
+        library: 'shared' as const,
+        type: 'smart' as const,
+        query: 'composer:"Bob Dylan" AND NOT(artist:"Bob Dylan")',
+      },
+    ],
+    pinned: [],
+  } satisfies PlaylistsResponse;
+
+  const playlistTracksFor = (playlist: PlaylistSummary): PlaylistTrack[] => {
+    const tracks = [
+      ['Come Together', 'The Beatles', 'Abbey Road', 200],
+      ['Something', 'The Beatles', 'Abbey Road', 210],
+      ['Come Together (Take 1)', 'The Beatles', 'Abbey Road // Bonus Tracks', 300],
+    ] as const;
+    return tracks.map(([title, artist, album, duration], position) => ({
+      id: `music_${playlist.id}_${position + 1}`,
+      musicId: position + 1,
+      title,
+      artist,
+      album,
+      albumArtist: artist,
+      albumKey: albumKey(normalizeAlbumName(album), artist),
+      composer: null,
+      genres: ['Rock'],
+      regions: [],
+      year: 1969,
+      track: position + 1,
+      disc: 1,
+      duration,
+      playable: true,
+    }));
+  };
+
+  const allFixturePlaylists = [
+    ...fixturePlaylists.personal,
+    ...fixturePlaylists.shared,
+  ];
+
+  const fixturePins: DsmPin[] = options.pinItems ?? [
+    {
+      id: 'pin-album-abbey',
+      name: 'Abbey Road',
+      type: 'album',
+      criteria: { album: 'Abbey Road', album_artist: 'The Beatles' },
+    },
+    {
+      id: 'pin-artist-beatles',
+      name: 'The Beatles',
+      type: 'artist',
+      criteria: { artist: 'The Beatles' },
+    },
+    {
+      id: 'pin-genre-rock-usa',
+      name: 'Rock, USA',
+      type: 'genre',
+      criteria: { genre: 'Rock, USA' },
+    },
+    {
+      id: 'pin-playlist-boogie',
+      name: 'Boogie Nite',
+      type: 'playlist',
+      criteria: {
+        path: '/volume1/music/playlists/Boogie Nite.m3u',
+        playlist: 'shared',
+      },
+    },
+    {
+      id: 'pin-folder-ignored',
+      name: 'Ignored folder',
+      type: 'folder',
+      criteria: { folder: 'shared', path: '/volume1/music/Ignored' },
+    },
+    {
+      id: 'pin-recent-ignored',
+      name: 'Recently added',
+      type: 'recently_added',
+      criteria: {},
+    },
+  ];
+
   const dependencies: AppDependencies = {
+    pins: {
+      async list() {
+        return fixturePins;
+      },
+      async items(_source, _cacheKey, albumFor) {
+        const pins = fixturePins
+          .map((pin) => pinItem(pin, albumFor))
+          .filter((pin) => pin !== null);
+        return { total: pins.length, pins };
+      },
+    },
+    playlists: {
+      enabled: options.playlistsEnabled ?? true,
+      async list(_source, _cacheKey, includePersonal) {
+        return {
+          personal: includePersonal ? fixturePlaylists.personal : [],
+          shared: fixturePlaylists.shared,
+          pinned: [],
+        };
+      },
+      async tracks(_source, _cacheKey, id, offset, limit) {
+        const playlist = allFixturePlaylists.find((entry) => entry.id === id);
+        if (!playlist) throw new DsmError('Playlist not found', 412);
+        const tracks = playlistTracksFor(playlist);
+        return {
+          playlist,
+          total: tracks.length,
+          offset,
+          limit,
+          tracks: tracks.slice(offset, offset + limit),
+        } satisfies PlaylistTracksResponse;
+      },
+    },
     library: {
       status: () => status,
       genres: () => index.genres(),

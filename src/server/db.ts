@@ -343,6 +343,35 @@ export async function loadCoverTrackId(filePath: string): Promise<number | null>
   return result.rows[0]?.id ?? null;
 }
 
+const MUSIC_IDS_BY_SHARE_PATH_QUERY = `
+  SELECT m.id, m.path
+  FROM ${musicTable} m
+  WHERE m.fs_online IS NOT FALSE
+    AND regexp_replace(m.path, '^/volume[0-9]+', '') = ANY($1::text[])
+`;
+
+/**
+ * Map AudioStation share paths (`/music/...`) to indexed `music.id` values.
+ * `music.path` uses `/volumeN/...`; the volume prefix is normalized away in
+ * the query. Playlist pages are small, so this scan is acceptable and the
+ * caller caches the result.
+ */
+export async function loadMusicIdsForSharePaths(
+  sharePaths: string[],
+): Promise<Map<string, number>> {
+  const ids = new Map<string, number>();
+  if (sharePaths.length === 0) return ids;
+  const result = await pool.query<{ id: number; path: string }>(
+    MUSIC_IDS_BY_SHARE_PATH_QUERY,
+    [sharePaths],
+  );
+  for (const row of result.rows) {
+    const sharePath = row.path.replace(/^\/volume[0-9]+/, '');
+    if (!ids.has(sharePath)) ids.set(sharePath, row.id);
+  }
+  return ids;
+}
+
 /** AudioStation song id for one `music` row. */
 export async function loadPlaybackTrackIdForMusicId(
   musicId: number,

@@ -36,11 +36,39 @@ design and current status.
 - Multi-CD albums whose titles differ only by a whitespace-separated
   ` // <disc label>` suffix are merged into one album; the original titles
   (including the labels) remain searchable.
-- An **Albums / Tracks** switch in the header changes the result list. Track
-  results are compact rows with album artwork, title and artist, album name,
-  the track's own genre/region pills, duration, and (when signed in) a
-  per-track Play control. The mode is stored in the URL (`view=tracks`) and in
-  browser history.
+- An **Albums / Tracks / Playlists / Pins** switch in the header changes the
+  result list; Pins is shown only while signed in. Track results are compact
+  rows with album artwork, title and artist, album name, the track's own
+  genre/region pills, duration, and (when signed in) a per-track Play control.
+  The mode is stored in the URL (`view=tracks`, `view=playlists`, `view=pins`)
+  and in browser history.
+- **Playlists** are read live from Synology AudioStation; they are not added
+  to the SQLite search index. Signed-in users see their personal playlists
+  first, then shared playlists; signed-out visitors see shared playlists
+  through the optional DSM service account. Cards show the name, ownership,
+  and a **Play** action that starts the playlist queue. Opening a playlist
+  shows its tracks in the regular album-style rows with a **Play** action, a
+  **Load more** pager, and a `Showing X / Y tracks` count beside the playlist
+  title. While the playlist list is visible, it quietly refreshes in the
+  background every minute and when the page becomes visible again; an open
+  playlist detail is left alone to avoid disrupting the track list. Shared
+  smart playlists also show their translated query
+  as a clickable control that fills the header search box and switches to
+  Tracks mode. Personal smart definitions are not exposed yet. AudioStation's
+  internal `__SYNO_AUDIO_SHARED_SONGS__` playlist is always hidden. Signed-in
+  users also get a top **Pinned** playlist section; pinned playlists are
+  removed from the My/Shared sections below it.
+- **Pins** is a signed-in-only result mode. It reads the user's AudioStation
+  pins and shows albums, artists, and genres in one album-card grid in pin
+  order. Album pins use the standard album card and open the album dialog.
+  Artist and genre pins run their translated search in Albums mode and have a
+  **Play** action that queues the matching albums. The visible Pins list
+  quietly refreshes every minute, when the page becomes visible again, and
+  when the library index version changes. Genre pins use the same
+  genre/region classification as the index. Folder, playlist, and
+  recently-added pins are not shown in Pins; playlist pins appear only in the
+  Playlists tab. Search pins are not
+  supported because AudioStation does not currently expose that pin type.
 - **Native playback** in a fixed footer player with play/pause, restart,
   previous/next, an interactive seek bar, elapsed/remaining time, cover and
   metadata, volume/mute, keyboard shortcuts, OS media-session controls
@@ -486,13 +514,14 @@ All variables are optional; see [`.env.example`](.env.example).
 | `SCREEN_WAKE_LOCK_ENABLED` | `true` | Keep the screen awake while the native player is playing. Uses the browser Screen Wake Lock API; best-effort and only while the page is visible. Set to `false` to disable. |
 | `DSM_FRONTEND_URL` | value of `DSM_URL` | Synology DSM frontend URL for playback redirection. A full http(s) URL is used verbatim; empty falls back to `DSM_URL` / `DSADDR`. Otherwise use `:port` to keep the host the browser used and change only the port (for example `:5001`); path rewriting is not supported. With `:port`, the host must match `DSM_FRONTEND_ALLOWED_ORIGINS`. |
 | `DSM_FRONTEND_ALLOWED_ORIGINS` | — | Comma-separated exact origins the app is served from (`scheme://host[:port]`, no path), for example `https://mediatheque.example:8443,https://nas-local:8443`. Required when `DSM_FRONTEND_URL` is `:port`. A request whose `Host` (or `X-Forwarded-Host`, for proxies that rewrite it) matches an entry uses that origin; any other host disables the redirect. The entry's scheme is also used for the redirect, so list the scheme DSM is served under (normally the same as the app). `Origin` and `Referer` are never trusted for this. |
-| `DSM_USER` / `DSM_PASS` | — | Optional service account used for album covers, full-resolution original covers, and artwork lookups. It needs read access to the music share. Falls back to `DSUSER` / `DSPASSWD`; playback uses each user's own sign-in. |
+| `DSM_USER` / `DSM_PASS` | — | Optional service account used for album covers, full-resolution original covers, artwork lookups, and shared playlists. It needs read access to the music share. Falls back to `DSUSER` / `DSPASSWD`; playback and personal playlists use each user's own sign-in. |
+| `SMART_PLAYLIST_FILE` | `/etc/mt-daapd.playlist` | AudioStation smart-playlist definitions. The file is read only to display a shared smart playlist's translated query; missing or unreadable files are ignored. |
 | `DSM_TLS_REJECT_UNAUTHORIZED` | `false` | Verify the NAS TLS certificate (the stock certificate is self-signed). |
 | `DSM_TIMEOUT_MS` | `10000` | Timeout for Synology requests. |
 | `COVER_CACHE_TTL_MS` | `86400000` | Server-side cover cache TTL. |
 | `COVER_CACHE_ENTRIES` | `500` | Maximum cached covers (LRU); `0` disables the cache. |
 | `LIBRARY_CHECK_MS` | `60000` | Delay between checks of the `music` table for changes; a detected change triggers a silent rebuild. When a persisted index is reused, the first check runs immediately at startup, then this interval applies. The next check is scheduled after the previous check and any rebuild finish, so a rebuild longer than this interval delays the next check rather than overlapping it. `LIBRARY_REFRESH_MS` is accepted as a legacy fallback. |
-| `PAGE_SIZE` | `48` | Results per page for the Albums and Tracks views, the default `limit` for API requests that omit it, and the visible Play all queue window. The client reads the effective value from `/api/status`. |
+| `PAGE_SIZE` | `48` | Results per page for the Albums and Tracks views and playlist track pages, the default `limit` for API requests that omit it, and the visible Play all queue window. The client reads the effective value from `/api/status`. |
 | `MAX_PAGE_SIZE` | `200` | Upper bound for any API `limit`; `PAGE_SIZE` is clamped to it. |
 | `COVERFLOW_INTERVAL_MS` | `6000` | Time each album stays visible in the full-screen Cover Flow slideshow, in milliseconds (minimum 500). Exposed to the browser through `/api/status`. |
 | `SEARCH_HISTORY_LIMIT` | `50` | Recent searches kept in the browser's localStorage. Set to `0` to disable search history; values above 200 are capped. |
@@ -1035,7 +1064,7 @@ check.
 - Stream tests cover native playback auth, `Range`/`HEAD` forwarding, MIME normalization, missing tracks, unsupported ranges, disabled playback, and DSM failure mapping.
 - Search tests cover bare and fielded terms, quoted phrases, `AND`/`OR`/`NOT`, parentheses, aliases, accent folding, composer search, genre/region modes, combinations, the album and track indexes, `track:`-in-Albums matching, and file-backed index creation/cleanup plus the worker handoff (`persist`/`open`).
 - Artwork tests cover the `/volumeN/share` to `/share` path conversion used by FileStation.
-- UI tests use a fixture server with expanded sample data, so facet counts, artist punctuation, composer links, Play controls and sign-in continuation, album PDF pill visibility, recent-search recall and limits, the Albums/Tracks switch, compact track rows, Back/Forward search/mode/dialog restoration, help popups, the full-screen Cover Flow slideshow (auto-advance, lazy page loading, looping, dialog pause/resume, and exit-stops), and the sticky error banner are checked against stable data. The player tests cover album and track-started album queues, transport controls, seeking, queue reorder/removal, volume/mute, keyboard shortcuts, unsupported-format warnings, reload persistence, playback continuing while album dialogs open, and Play all in both modes including page-size-based refills after the visible query changes.
+- UI tests use a fixture server with expanded sample data, so facet counts, artist punctuation, composer links, Play controls and sign-in continuation, album PDF pill visibility, recent-search recall and limits, the Albums/Tracks/Playlists/Pins switch, compact track rows, playlist lists/details/paging/Play, pinned playlist sections, Pins grid/album/artist/genre actions, and smart-query click-through, Back/Forward search/mode/dialog restoration, help popups, the full-screen Cover Flow slideshow (auto-advance, lazy page loading, looping, dialog pause/resume, and exit-stops), and the sticky error banner are checked against stable data. The player tests cover album and track-started album queues, transport controls, seeking, queue reorder/removal, volume/mute, keyboard shortcuts, unsupported-format warnings, reload persistence, playback continuing while album dialogs open, and Play all in both modes including page-size-based refills after the visible query changes.
 - Pure client tests cover the Play all window/cursor arithmetic in `src/client/queueSource.ts` and recent-search sanitizing, deduplication, and limits in `src/client/searchHistory.ts`; backend tests cover the album-mode flattening order and pagination.
 - Assertions use set relationships (unions/intersections), field membership, ordering, pagination slices, and UI-versus-API totals instead of fixed catalogue result counts.
 - Playwright is configured in `playwright.config.ts` with Chromium, Firefox, and WebKit projects; it starts `tests/fixtures/ui-server.ts` on port 4173 and builds the client before running. The player tests use a silent synthetic WAV, so local runs do not produce sound.
@@ -1311,6 +1340,115 @@ Albums mode. Unknown modes return `400`. The client uses this endpoint both for
 the first Play all page and for later lazy refills; it never materializes the
 full result set.
 
+### `GET /api/playlists`
+
+Lists AudioStation playlists without touching the SQLite index. Signed-in
+requests use the browser's DSM session and return personal playlists followed
+by shared playlists; anonymous requests use the service account and return
+shared playlists only.
+
+```json
+{
+  "personal": [
+    {
+      "id": "playlist_personal_normal/FIXME",
+      "name": "FIXME",
+      "library": "personal",
+      "type": "normal"
+    }
+  ],
+  "shared": [
+    {
+      "id": "playlist_shared_smart/bob",
+      "name": "Versions - Bob Dylan",
+      "library": "shared",
+      "type": "smart",
+      "query": "composer:\"Bob Dylan\" AND NOT(artist:\"Bob Dylan\")"
+    }
+  ],
+  "pinned": [
+    {
+      "id": "playlist_shared_normal/boogie",
+      "name": "Boogie Nite",
+      "library": "shared",
+      "type": "normal"
+    }
+  ]
+}
+```
+
+`query` is present only for shared smart playlists whose definition is found in
+`SMART_PLAYLIST_FILE`. It uses the regular search syntax and is intended for
+display and click-through. Genre values that the index classifies as
+countries/regions are translated to `region:` terms with the same detector.
+`pinned` contains the signed-in user's playlist pins in pin order; it is empty
+for anonymous requests. Pins are resolved against the returned playlists by
+AudioStation id or by their stored path/name. `refresh=1` bypasses the
+short-lived playlist and pin caches, which the browser uses for background
+refresh. Without a session or a configured service account the endpoint
+returns `503`.
+
+### `GET /api/playlists/:id/tracks`
+
+Returns one page of AudioStation playlist tracks, including a `playlist`
+summary, `total`, `offset`, `limit`, and `tracks`. Each track carries the
+AudioStation song `id`, the matching indexed `musicId` (or `null` when the file
+is not in the index), an opaque `albumKey` for the player cover, display
+metadata, per-track genres/regions, and the `playable` format flag. Tracks
+keep the order stored in the playlist. Playlist ids contain a slash, so they
+must be URL-encoded in the path (`playlist_shared_normal%2Fboogie`).
+
+| Parameter | Description |
+| --- | --- |
+| `offset` | Default `0`. |
+| `limit` | Default `PAGE_SIZE` (48), maximum `MAX_PAGE_SIZE` (200). |
+| `refresh` | `1` bypasses the short-lived page cache. |
+
+Personal playlist ids (`playlist_personal_*`) require a signed-in session and
+return `401` otherwise. Shared ids use the signed-in user's client when
+available, or the service account. Invalid ids return `400`; unknown playlists
+return `404`. These reads are live and cached in memory for a short TTL; no
+playlist data is written to the index.
+
+### `GET /api/pins`
+
+Returns the signed-in user's AudioStation pins for the Pins mode. Anonymous
+requests receive `401`.
+
+```json
+{
+  "total": 3,
+  "pins": [
+    {
+      "id": "753",
+      "type": "artist",
+      "name": "Riverdogs",
+      "query": "artist:\"Riverdogs\""
+    },
+    {
+      "id": "651",
+      "type": "album",
+      "name": "Kind Of Blue",
+      "album": { "key": "…", "album": "Kind Of Blue", "artist": "Miles Davis" }
+    },
+    {
+      "id": "660",
+      "type": "genre",
+      "name": "Rock, USA",
+      "query": "genre:\"Rock\" AND region:\"USA\""
+    }
+  ]
+}
+```
+
+Only `album`, `artist`, and `genre` pins are returned. Folder, playlist, and
+recently-added pins are ignored here; playlist pins are exposed through
+`/api/playlists` instead. Album pins include their resolved album summary when
+the album is in the index; otherwise they carry a fallback search query.
+Artist and genre pins carry a query. Genre pins use the same genre/region split
+as the index, so region tags become `region:` terms. `refresh=1` bypasses the
+pin-list cache.
+
 ### `GET /api/albums/:key/tracks`
 
 Returns the tracks of every raw album title merged into the album, ordered by
@@ -1465,6 +1603,8 @@ happy-trails/
 │   │   ├── indexMeta.ts  Build metadata and index reuse signature
 │   │   ├── library.ts    Index lifecycle, rebuilds, and change detection
 │   │   ├── playback.ts   Native stream proxy and Audio Station handoff
+│   │   ├── pins.ts       AudioStation pin normalization and playlist pin resolution
+│   │   ├── playlists.ts  AudioStation playlist listing, tracks, and smart-query translation
 │   │   ├── regions.ts    Country/region tag detection
 │   │   ├── search.ts     Folding, album keys, and title normalisation
 │   │   ├── searchQuery.ts  Fielded search expression parser

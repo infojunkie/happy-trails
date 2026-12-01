@@ -4,7 +4,10 @@ import type {
   AlbumSummary,
   AlbumsResponse,
   GenresResponse,
+  PinsResponse,
   PlaybackTrackMode,
+  PlaylistTracksResponse,
+  PlaylistsResponse,
   SessionResponse,
   SortKey,
   SortOrder,
@@ -84,6 +87,32 @@ export const api = {
     postJson<SessionResponse>('/api/session/logout', {}),
 
   genres: (): Promise<GenresResponse> => getJson<GenresResponse>('/api/genres'),
+
+  playlists: (refresh = false): Promise<PlaylistsResponse> =>
+    getJson<PlaylistsResponse>(
+      `/api/playlists${refresh ? '?refresh=1' : ''}`,
+    ),
+
+  pins: (refresh = false): Promise<PinsResponse> =>
+    getJson<PinsResponse>(`/api/pins${refresh ? '?refresh=1' : ''}`),
+
+  playlistTracks: (
+    id: string,
+    offset: number,
+    limit: number,
+    signal?: AbortSignal,
+    refresh = false,
+  ): Promise<PlaylistTracksResponse> => {
+    const params = new URLSearchParams({
+      offset: String(offset),
+      limit: String(limit),
+    });
+    if (refresh) params.set('refresh', '1');
+    return getJson<PlaylistTracksResponse>(
+      `/api/playlists/${encodeURIComponent(id)}/tracks?${params.toString()}`,
+      signal ? { signal } : {},
+    );
+  },
 
   albums: (
     request: AlbumRequest,

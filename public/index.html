@@ -53,6 +53,23 @@
           >
             Tracks
           </button>
+          <button
+            id="mode-playlists"
+            class="search-mode-option"
+            type="button"
+            aria-pressed="false"
+          >
+            Playlists
+          </button>
+          <button
+            id="mode-pins"
+            class="search-mode-option"
+            type="button"
+            aria-pressed="false"
+            hidden
+          >
+            Pins
+          </button>
         </div>
 
         <div class="search-field">
@@ -445,6 +462,8 @@
           </div>
         </div>
         <ul id="track-list" class="track-results" aria-label="Tracks" hidden></ul>
+        <div id="playlist-view" class="playlist-view" hidden></div>
+        <div id="pins-view" class="pins-view" hidden></div>
 
         <div id="empty-state" class="empty-state" hidden>
           <p id="empty-title" class="empty-title">No albums found</p>

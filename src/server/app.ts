@@ -11,12 +11,15 @@ import {
   MAX_RANDOM_SEED,
   type AlbumsResponse,
   type GenresResponse,
+  type PlaylistSummary,
   type SessionResponse,
   type TrackSearchResponse,
   type TracksResponse,
 } from '../shared/types.js';
 import { about } from './about.js';
 import { artwork, isPdfFilename } from './artwork.js';
+import { pins, resolvePinnedPlaylists } from './pins.js';
+import { playlists } from './playlists.js';
 import { isPlayableAudioExtension } from './audio.js';
 import { parseArtists, parseComposers } from './artists.js';
 import { createTrackMatcher, splitTrackTags } from './trackSearch.js';
@@ -95,6 +98,8 @@ export interface AppDependencies {
     | 'cookieOptions'
     | 'clearCookieOptions'
   >;
+  playlists: Pick<typeof playlists, 'enabled' | 'list' | 'tracks'>;
+  pins: Pick<typeof pins, 'list' | 'items'>;
   playback: Pick<
     typeof playback,
     | 'enabled'
@@ -121,6 +126,8 @@ const defaultDependencies: AppDependencies = {
   covers,
   artwork,
   userSessions,
+  playlists,
+  pins,
   playback,
   config,
   loginRateLimiter,
@@ -183,6 +190,11 @@ function integerParam(
   const parsed = raw === undefined ? Number.NaN : Number.parseInt(raw, 10);
   if (!Number.isFinite(parsed)) return fallback;
   return Math.min(max, Math.max(min, parsed));
+}
+
+/** `refresh=1` bypasses the short-lived AudioStation list/page caches. */
+function refreshRequested(value: unknown): boolean {
+  return stringParam(value) === '1';
 }
 
 function unavailable(res: Response, dependencies: AppDependencies): void {
@@ -389,6 +401,115 @@ export function createApp(
     );
     const result: SessionResponse = { authenticated: false, account: null };
     res.json(result);
+  });
+
+  app.get('/api/playlists', async (req, res) => {
+    const session = dependencies.userSessions.get(req);
+    if (!session && !dependencies.playlists.enabled) {
+      res.status(503).json({
+        error: 'Playlists require a DSM service account or a signed-in user',
+      });
+      return;
+    }
+    try {
+      const refresh = refreshRequested(req.query.refresh);
+      const body = await dependencies.playlists.list(
+        session?.client ?? null,
+        session?.account ?? 'service',
+        session !== null,
+        refresh,
+      );
+      let pinned: PlaylistSummary[] = [];
+      if (session) {
+        try {
+          const rawPins = await dependencies.pins.list(
+            session.client,
+            session.account,
+            refresh,
+          );
+          pinned = resolvePinnedPlaylists(rawPins, [
+            ...body.personal,
+            ...body.shared,
+          ]);
+        } catch (pinError) {
+          // Playlists remain usable when the pin lookup fails.
+          const message =
+            pinError instanceof Error ? pinError.message : String(pinError);
+          console.warn('[pins] could not list pinned playlists:', message);
+        }
+      }
+      res.json({ ...body, pinned });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error('[playlists] could not list playlists:', message);
+      res.status(502).json({ error: 'Could not load playlists.' });
+    }
+  });
+
+  app.get('/api/playlists/:id/tracks', async (req, res) => {
+    const id = req.params.id;
+    if (!/^playlist_(personal|shared)_(normal|smart)\/.+/.test(id)) {
+      res.status(400).json({ error: 'Invalid playlist id' });
+      return;
+    }
+    const session = dependencies.userSessions.get(req);
+    if (id.startsWith('playlist_personal_') && !session) {
+      res.status(401).json({ error: 'Sign in to open a personal playlist' });
+      return;
+    }
+    if (!session && !dependencies.playlists.enabled) {
+      res.status(503).json({
+        error: 'Playlists require a DSM service account or a signed-in user',
+      });
+      return;
+    }
+    const offset = integerParam(req.query.offset, 0, 0, MAX_OFFSET);
+    const limit = integerParam(
+      req.query.limit,
+      dependencies.config.defaultPageSize,
+      1,
+      dependencies.config.maxPageSize,
+    );
+    try {
+      const body = await dependencies.playlists.tracks(
+        session?.client ?? null,
+        session?.account ?? 'service',
+        id,
+        offset,
+        limit,
+        refreshRequested(req.query.refresh),
+      );
+      res.json(body);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error('[playlists] could not load playlist:', message);
+      if (error instanceof DsmError && error.code === 412) {
+        res.status(404).json({ error: 'Playlist not found' });
+        return;
+      }
+      res.status(502).json({ error: 'Could not load this playlist.' });
+    }
+  });
+
+  app.get('/api/pins', async (req, res) => {
+    const session = dependencies.userSessions.get(req);
+    if (!session) {
+      res.status(401).json({ error: 'Sign in to view pins' });
+      return;
+    }
+    try {
+      const body = await dependencies.pins.items(
+        session.client,
+        session.account,
+        (key) => dependencies.library.albumForKey(key),
+        refreshRequested(req.query.refresh),
+      );
+      res.json(body);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error('[pins] could not list pins:', message);
+      res.status(502).json({ error: 'Could not load pins.' });
+    }
   });
 
   app.get('/api/genres', (_req, res) => {

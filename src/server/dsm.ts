@@ -32,6 +32,59 @@ export interface FileEntry {
   isdir: boolean;
 }
 
+/** One AudioStation playlist as returned by the Playlist API. */
+export interface DsmPlaylist {
+  id: string;
+  name: string;
+  library: 'personal' | 'shared';
+  type: 'normal' | 'smart';
+  sharing_status?: string;
+  path?: string;
+}
+
+/** One song returned by `Playlist getinfo` with the song additions. */
+export interface DsmPlaylistSong {
+  id: string;
+  path: string;
+  title: string;
+  additional?: {
+    song_tag?: {
+      album?: string;
+      album_artist?: string;
+      artist?: string;
+      composer?: string;
+      disc?: number;
+      genre?: string;
+      track?: number;
+      year?: number;
+      comment?: string;
+    };
+    song_audio?: {
+      duration?: number;
+      bitrate?: number;
+      frequency?: number;
+      codec?: string;
+      container?: string;
+      channel?: number;
+      filesize?: number;
+    };
+  };
+}
+
+export interface DsmPlaylistTracks {
+  playlist: DsmPlaylist;
+  songs: DsmPlaylistSong[];
+  total: number;
+}
+
+/** One AudioStation Pin as returned by `SYNO.AudioStation.Pin list`. */
+export interface DsmPin {
+  id: string;
+  name: string;
+  type: string;
+  criteria: Record<string, unknown>;
+}
+
 /** A FileStation download, streamed so large PDFs are not buffered in memory. */
 export interface FileStream {
   stream: Readable;
@@ -169,6 +222,17 @@ interface FileListPayload extends ErrorPayload {
   data?: { files?: unknown; total?: unknown };
 }
 
+interface PlaylistListPayload extends ErrorPayload {
+  data?: { playlists?: unknown };
+}
+
+interface PinListPayload extends ErrorPayload {
+  data?: { items?: unknown; total?: unknown };
+}
+
+const PLAYLIST_ADDITIONS =
+  'songs_song_tag,songs_song_audio,songs_song_rating,sharing_info';
+
 function jsonBody(buffer: Buffer): unknown {
   try {
     return JSON.parse(buffer.toString('utf8')) as unknown;
@@ -200,6 +264,110 @@ function readSmallResponse(
 function errorCode(payload: unknown): number | undefined {
   const code = (payload as ErrorPayload | null)?.error?.code;
   return typeof code === 'number' ? code : undefined;
+}
+
+function optionalString(value: unknown): string | undefined {
+  return typeof value === 'string' ? value : undefined;
+}
+
+function optionalNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+function playlistFromPayload(value: unknown): DsmPlaylist | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const record = value as Record<string, unknown>;
+  const id = optionalString(record.id);
+  const name = optionalString(record.name);
+  if (!id || !name) return null;
+  const sharingStatus = optionalString(record.sharing_status);
+  const path = optionalString(record.path);
+  // The id prefix is authoritative; `library` is not always present.
+  const library = id.startsWith('playlist_personal_')
+    ? 'personal'
+    : id.startsWith('playlist_shared_')
+      ? 'shared'
+      : record.library === 'personal'
+        ? 'personal'
+        : 'shared';
+  const type = id.includes('_smart/')
+    ? 'smart'
+    : record.type === 'smart'
+      ? 'smart'
+      : 'normal';
+  return {
+    id,
+    name,
+    library,
+    type,
+    ...(sharingStatus === undefined ? {} : { sharing_status: sharingStatus }),
+    ...(path === undefined ? {} : { path }),
+  };
+}
+
+function pinFromPayload(value: unknown): DsmPin | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const record = value as Record<string, unknown>;
+  const id = optionalString(record.id);
+  const type = optionalString(record.type);
+  const name = optionalString(record.name) ?? '';
+  if (!id || !type) return null;
+  const criteria =
+    typeof record.criteria === 'object' &&
+    record.criteria !== null &&
+    !Array.isArray(record.criteria)
+      ? (record.criteria as Record<string, unknown>)
+      : {};
+  return { id, name, type, criteria };
+}
+
+function playlistSongFromPayload(value: unknown): DsmPlaylistSong | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const record = value as Record<string, unknown>;
+  const id = optionalString(record.id);
+  const path = optionalString(record.path);
+  const title = optionalString(record.title);
+  if (!id || !path || !title) return null;
+  const additional =
+    typeof record.additional === 'object' && record.additional !== null
+      ? (record.additional as Record<string, unknown>)
+      : {};
+  const tag =
+    typeof additional.song_tag === 'object' && additional.song_tag !== null
+      ? (additional.song_tag as Record<string, unknown>)
+      : {};
+  const audio =
+    typeof additional.song_audio === 'object' &&
+    additional.song_audio !== null
+      ? (additional.song_audio as Record<string, unknown>)
+      : {};
+  return {
+    id,
+    path,
+    title,
+    additional: {
+      song_tag: {
+        album: optionalString(tag.album),
+        album_artist: optionalString(tag.album_artist),
+        artist: optionalString(tag.artist),
+        composer: optionalString(tag.composer),
+        disc: optionalNumber(tag.disc),
+        genre: optionalString(tag.genre),
+        track: optionalNumber(tag.track),
+        year: optionalNumber(tag.year),
+        comment: optionalString(tag.comment),
+      },
+      song_audio: {
+        duration: optionalNumber(audio.duration),
+        bitrate: optionalNumber(audio.bitrate),
+        frequency: optionalNumber(audio.frequency),
+        codec: optionalString(audio.codec),
+        container: optionalString(audio.container),
+        channel: optionalNumber(audio.channel),
+        filesize: optionalNumber(audio.filesize),
+      },
+    },
+  };
 }
 
 /**
@@ -281,6 +449,158 @@ export class DsmClient {
       }
     }
     return [];
+  }
+
+  /** All playlists visible to this session (shared plus personal). */
+  async listPlaylists(): Promise<DsmPlaylist[]> {
+    const data = await this.playlistData('list', {
+      library: 'all',
+      offset: '0',
+      limit: '1000',
+    });
+    if (!Array.isArray(data.playlists)) return [];
+    return data.playlists
+      .map((entry) => playlistFromPayload(entry))
+      .filter((entry): entry is DsmPlaylist => entry !== null);
+  }
+
+  /**
+   * One playlist page. The Playlist API returns songs only when the matching
+   * `songs_*` additions are requested.
+   */
+  async getPlaylist(
+    id: string,
+    library: 'personal' | 'shared',
+    offset: number,
+    limit: number,
+  ): Promise<DsmPlaylistTracks> {
+    const data = await this.playlistData('getinfo', {
+      id,
+      library,
+      offset: String(offset),
+      limit: String(limit),
+      additional: PLAYLIST_ADDITIONS,
+    });
+    const entry = Array.isArray(data.playlists) ? data.playlists[0] : undefined;
+    if (!entry) throw new DsmError('Playlist not found');
+    const playlist = playlistFromPayload(entry);
+    if (!playlist) throw new DsmError('Playlist metadata is unavailable');
+    const rawSongs = entry.additional?.songs;
+    const songs = Array.isArray(rawSongs)
+      ? rawSongs
+          .map((song) => playlistSongFromPayload(song))
+          .filter((song): song is DsmPlaylistSong => song !== null)
+      : [];
+    const total = Number(entry.additional?.songs_total);
+    return {
+      playlist,
+      songs,
+      total: Number.isSafeInteger(total) && total >= 0 ? total : songs.length,
+    };
+  }
+
+  /** The signed-in user's AudioStation pins, in pin order. */
+  async listPins(): Promise<DsmPin[]> {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const session = await this.ensureSession();
+      const url = this.endpoint('/webapi/entry.cgi');
+      const body = new URLSearchParams({
+        api: 'SYNO.AudioStation.Pin',
+        version: '1',
+        method: 'list',
+        offset: '0',
+        limit: '-1',
+      }).toString();
+      const response = await this.request(
+        url,
+        {
+          Accept: 'application/json',
+          'X-SYNO-TOKEN': session.token,
+          'X-Requested-With': 'XMLHttpRequest',
+          ...(session.cookie ? { Cookie: session.cookie } : {}),
+        },
+        { method: 'POST', body },
+      );
+      const payload = jsonBody(response.body) as PinListPayload | null;
+      const code = errorCode(payload);
+      const authFailure =
+        response.status === 401 ||
+        response.status === 403 ||
+        (code !== undefined && AUTH_ERROR_CODES.has(code));
+      if (authFailure) {
+        this.session = null;
+        if (attempt === 0) continue;
+        throw new DsmError('DSM session rejected', code);
+      }
+      if (response.status < 200 || response.status >= 300) {
+        throw new DsmError(
+          `AudioStation pin request returned HTTP ${response.status}`,
+        );
+      }
+      if (payload?.success !== true) {
+        throw new DsmError(
+          `AudioStation pin request failed${code === undefined ? '' : ` (code ${code})`}`,
+          code,
+        );
+      }
+      const items = Array.isArray(payload.data?.items)
+        ? payload.data.items
+        : [];
+      return items
+        .map((item) => pinFromPayload(item))
+        .filter((item): item is DsmPin => item !== null);
+    }
+    throw new DsmError('AudioStation pin request failed');
+  }
+
+  private async playlistData(
+    method: 'list' | 'getinfo',
+    params: Record<string, string>,
+  ): Promise<{ playlists?: unknown }> {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const session = await this.ensureSession();
+      const url = this.endpoint('/webapi/AudioStation/playlist.cgi');
+      const body = new URLSearchParams({
+        api: 'SYNO.AudioStation.Playlist',
+        version: '3',
+        method,
+        ...params,
+      }).toString();
+      const response = await this.request(
+        url,
+        {
+          Accept: 'application/json',
+          'X-SYNO-TOKEN': session.token,
+          'X-Requested-With': 'XMLHttpRequest',
+          ...(session.cookie ? { Cookie: session.cookie } : {}),
+        },
+        { method: 'POST', body },
+      );
+      const payload = jsonBody(response.body) as PlaylistListPayload | null;
+      const code = errorCode(payload);
+      const authFailure =
+        response.status === 401 ||
+        response.status === 403 ||
+        (code !== undefined && AUTH_ERROR_CODES.has(code));
+      if (authFailure) {
+        this.session = null;
+        if (attempt === 0) continue;
+        throw new DsmError('DSM session rejected', code);
+      }
+      if (response.status < 200 || response.status >= 300) {
+        throw new DsmError(
+          `AudioStation playlist request returned HTTP ${response.status}`,
+        );
+      }
+      if (payload?.success !== true) {
+        throw new DsmError(
+          `AudioStation playlist request failed${code === undefined ? '' : ` (code ${code})`}`,
+          code,
+        );
+      }
+      return payload.data ?? {};
+    }
+    throw new DsmError('AudioStation playlist request failed');
   }
 
   /**

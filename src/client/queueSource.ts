@@ -20,6 +20,8 @@ export interface QueueSourceDescriptor {
   order: SortOrder;
   /** Random-sort seed; ignored by the other sort fields. */
   seed: number;
+  /** When set, refills read this playlist instead of the track search. */
+  playlistId?: string;
 }
 
 /** Serializable cursor for one Play all source. */
@@ -134,6 +136,12 @@ export function isStoredQueueSource(
   if (typeof descriptor.q !== 'string') return false;
   if (!isSortKey(descriptor.sort)) return false;
   if (!isSortOrder(descriptor.order)) return false;
+  if (
+    descriptor.playlistId !== undefined &&
+    (typeof descriptor.playlistId !== 'string' || !descriptor.playlistId)
+  ) {
+    return false;
+  }
   if (
     typeof descriptor.seed !== 'number' ||
     !Number.isSafeInteger(descriptor.seed) ||

@@ -110,6 +110,72 @@ export interface TrackSearchResponse {
   libraryVersion: number;
 }
 
+/** One AudioStation playlist in the Playlists mode. */
+export interface PlaylistSummary {
+  /** AudioStation playlist id, e.g. `playlist_shared_normal/346`. */
+  id: string;
+  name: string;
+  library: 'personal' | 'shared';
+  type: 'normal' | 'smart';
+  /** Translated query for shared smart playlists, when definitions are available. */
+  query?: string;
+}
+
+export interface PlaylistsResponse {
+  personal: PlaylistSummary[];
+  shared: PlaylistSummary[];
+  /** Playlist pins for the signed-in user, in pin order. */
+  pinned: PlaylistSummary[];
+}
+
+/** One supported AudioStation pin shown in the Pins mode. */
+export interface PinItem {
+  /** AudioStation pin id. */
+  id: string;
+  type: 'album' | 'artist' | 'genre';
+  name: string;
+  /** Resolved album for album pins. */
+  album?: AlbumSummary;
+  /** Search query for artist/genre pins and unresolved album pins. */
+  query?: string;
+}
+
+export interface PinsResponse {
+  total: number;
+  pins: PinItem[];
+}
+
+/** One track in a playlist page. */
+export interface PlaylistTrack {
+  /** AudioStation song id. */
+  id: string;
+  /** `music.id` for the native player, or null when the file is not indexed. */
+  musicId: number | null;
+  title: string;
+  artist: string;
+  album: string;
+  albumArtist: string;
+  /** Opaque album key for the player cover and album links. */
+  albumKey: string;
+  composer: string | null;
+  genres: string[];
+  regions: string[];
+  year: number | null;
+  track: number | null;
+  disc: number | null;
+  duration: number | null;
+  /** False when the browser cannot decode this track's format. */
+  playable: boolean;
+}
+
+export interface PlaylistTracksResponse {
+  playlist: PlaylistSummary;
+  total: number;
+  offset: number;
+  limit: number;
+  tracks: PlaylistTrack[];
+}
+
 export interface Track {
   id: number;
   title: string;

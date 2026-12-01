@@ -35,6 +35,12 @@ export interface QueuePage {
   tracks: PlayerTrack[];
   total: number;
   libraryVersion: number;
+  /**
+   * Source rows consumed by this page. Playlist pages can contain files that
+   * are not in the index and are therefore not queued; the cursor must still
+   * advance past them.
+   */
+  sourceCount?: number;
 }
 
 export type QueuePageFetcher = (
@@ -551,7 +557,7 @@ class Player {
         );
         this.source = commitPage(source, {
           requested,
-          received: page.tracks.length,
+          received: page.sourceCount ?? page.tracks.length,
           total: page.total,
           libraryVersion: page.libraryVersion,
         });

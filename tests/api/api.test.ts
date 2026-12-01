@@ -7,6 +7,9 @@ import type {
   AlbumSummary,
   AlbumsResponse,
   GenresResponse,
+  PinsResponse,
+  PlaylistTracksResponse,
+  PlaylistsResponse,
   StatusResponse,
   TrackSearchResponse,
   TracksResponse,
@@ -267,6 +270,176 @@ test('session login is unavailable when DSM is not configured', async () => {
     assert.equal(status.body.playbackEnabled, false);
     assert.equal(status.body.nativePlaybackEnabled, false);
     assert.equal(status.body.audioStationFallbackEnabled, false);
+  } finally {
+    await closeFixture(fixture);
+  }
+});
+
+test('GET /api/playlists lists shared lists anonymously and personal lists after sign-in', async () => {
+  const anonymous = await json<PlaylistsResponse>(
+    main.server.baseUrl,
+    '/api/playlists',
+  );
+  assert.equal(anonymous.response.status, 200);
+  assert.deepEqual(anonymous.body.personal, []);
+  assert.deepEqual(anonymous.body.pinned, []);
+  assert.deepEqual(
+    anonymous.body.shared.map((playlist) => playlist.name),
+    ['Boogie Nite', 'Versions - Bob Dylan'],
+  );
+  assert.equal(
+    anonymous.body.shared.find((playlist) => playlist.type === 'smart')?.query,
+    'composer:"Bob Dylan" AND NOT(artist:"Bob Dylan")',
+  );
+
+  const login = await json<{ account: string }>(
+    main.server.baseUrl,
+    '/api/session/login',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'alice', password: 'secret' }),
+    },
+  );
+  const cookie = cookieFrom(login.response);
+  assert.ok(cookie);
+
+  const signedIn = await json<PlaylistsResponse>(
+    main.server.baseUrl,
+    '/api/playlists',
+    { headers: { Cookie: cookie } },
+  );
+  assert.equal(signedIn.response.status, 200);
+  assert.deepEqual(
+    signedIn.body.personal.map((playlist) => playlist.name),
+    ['FIXME', 'FIXME CHARACTERS'],
+  );
+  assert.deepEqual(
+    signedIn.body.shared.map((playlist) => playlist.name),
+    ['Boogie Nite', 'Versions - Bob Dylan'],
+  );
+  assert.deepEqual(
+    signedIn.body.pinned.map((playlist) => playlist.name),
+    ['Boogie Nite'],
+  );
+  // Personal smart definitions are not exposed yet.
+  assert.equal(
+    signedIn.body.personal.find((playlist) => playlist.type === 'smart')
+      ?.query,
+    undefined,
+  );
+});
+
+test('GET /api/pins requires sign-in and returns supported pins', async () => {
+  const anonymous = await json<{ error: string }>(
+    main.server.baseUrl,
+    '/api/pins',
+  );
+  assert.equal(anonymous.response.status, 401);
+
+  const login = await json<{ account: string }>(
+    main.server.baseUrl,
+    '/api/session/login',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'alice', password: 'secret' }),
+    },
+  );
+  const cookie = cookieFrom(login.response);
+  assert.ok(cookie);
+
+  const { response, body } = await json<PinsResponse>(
+    main.server.baseUrl,
+    '/api/pins',
+    { headers: { Cookie: cookie } },
+  );
+  assert.equal(response.status, 200);
+  assert.equal(body.total, 3);
+  assert.deepEqual(
+    body.pins.map((pin) => pin.type),
+    ['album', 'artist', 'genre'],
+  );
+  assert.equal(body.pins[0]?.album?.album, 'Abbey Road');
+  assert.equal(body.pins[1]?.query, 'artist:"The Beatles"');
+  assert.equal(
+    body.pins[2]?.query,
+    'genre:"Rock" AND region:"USA"',
+  );
+});
+
+test('GET /api/playlists/:id/tracks paginates and protects personal lists', async () => {
+  const sharedId = encodeURIComponent('playlist_shared_normal/boogie');
+  const shared = await json<PlaylistTracksResponse>(
+    main.server.baseUrl,
+    `/api/playlists/${sharedId}/tracks?offset=1&limit=1`,
+  );
+  assert.equal(shared.response.status, 200);
+  assert.equal(shared.body.playlist.name, 'Boogie Nite');
+  assert.equal(shared.body.total, 3);
+  assert.equal(shared.body.offset, 1);
+  assert.equal(shared.body.limit, 1);
+  assert.deepEqual(
+    shared.body.tracks.map((track) => track.title),
+    ['Something'],
+  );
+  assert.equal(shared.body.tracks[0]?.musicId, 2);
+
+  const personalId = encodeURIComponent('playlist_personal_normal/fixme');
+  const anonymous = await json<{ error: string }>(
+    main.server.baseUrl,
+    `/api/playlists/${personalId}/tracks`,
+  );
+  assert.equal(anonymous.response.status, 401);
+
+  const login = await json<{ account: string }>(
+    main.server.baseUrl,
+    '/api/session/login',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'alice', password: 'secret' }),
+    },
+  );
+  const cookie = cookieFrom(login.response);
+  assert.ok(cookie);
+  const personal = await json<PlaylistTracksResponse>(
+    main.server.baseUrl,
+    `/api/playlists/${personalId}/tracks?limit=2`,
+    { headers: { Cookie: cookie } },
+  );
+  assert.equal(personal.response.status, 200);
+  assert.equal(personal.body.playlist.name, 'FIXME');
+  assert.equal(personal.body.total, 3);
+  assert.equal(personal.body.tracks.length, 2);
+
+  const invalid = await json<{ error: string }>(
+    main.server.baseUrl,
+    '/api/playlists/not-a-playlist/tracks',
+  );
+  assert.equal(invalid.response.status, 400);
+
+  const missing = await json<{ error: string }>(
+    main.server.baseUrl,
+    `/api/playlists/${encodeURIComponent('playlist_shared_normal/missing')}/tracks`,
+  );
+  assert.equal(missing.response.status, 404);
+});
+
+test('playlist endpoints report 503 without a service account or session', async () => {
+  const fixture = await runFixture({ playlistsEnabled: false });
+  try {
+    const list = await json<{ error: string }>(
+      fixture.server.baseUrl,
+      '/api/playlists',
+    );
+    assert.equal(list.response.status, 503);
+
+    const tracks = await json<{ error: string }>(
+      fixture.server.baseUrl,
+      `/api/playlists/${encodeURIComponent('playlist_shared_normal/boogie')}/tracks`,
+    );
+    assert.equal(tracks.response.status, 503);
   } finally {
     await closeFixture(fixture);
   }
