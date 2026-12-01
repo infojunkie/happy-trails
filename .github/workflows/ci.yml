@@ -37,10 +37,10 @@ jobs:
         run: npm run test:backend && npm run test:client
 
       - name: Install Playwright browsers
-        run: npx playwright install --with-deps chromium
+        run: npx playwright install --with-deps chromium firefox
 
       - name: UI tests
-        run: npm run test:ui:chromium
+        run: npm run test:ui:chromium && npm run test:ui:firefox
 
       - name: Upload Playwright diagnostics
         if: failure()
