@@ -661,24 +661,48 @@ test('resuming after a pause rewinds two seconds', async ({ page }) => {
   await expect(card).toBeVisible();
   await card.locator('.album-play').click();
   await expect(page.locator('#player-title')).toHaveText('Come Together');
+  await expect(page.locator('#player-toggle')).toHaveAttribute(
+    'aria-label',
+    'Pause',
+  );
+  await expect.poll(() => audioPlaying(page)).toBe(true);
+  // Pause while the track is still young; the test then sets a known position.
+  // This keeps it independent of queue order and long-running playback.
   await expect
-    .poll(async () => (await audioState(page)).currentTime ?? 0, {
-      timeout: 10_000,
-    })
-    .toBeGreaterThan(2.5);
+    .poll(async () => (await audioState(page)).currentTime ?? 0)
+    .toBeGreaterThan(0.5);
 
-  const pausedAt = await page.evaluate(() => {
-    document.querySelector<HTMLButtonElement>('#player-toggle')?.click();
-    const audio = document.querySelector<HTMLAudioElement>(
-      '#player-audio audio[data-player-current]',
-    );
-    return audio?.currentTime ?? 0;
+  await page.evaluate(() => {
+    for (const audio of document.querySelectorAll<HTMLAudioElement>(
+      '#player-audio audio',
+    )) {
+      audio.pause();
+    }
   });
   await expect(page.locator('#player-toggle')).toHaveAttribute(
     'aria-label',
     'Play',
   );
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        [...document.querySelectorAll<HTMLAudioElement>('#player-audio audio')].every(
+          (audio) => audio.paused,
+        ),
+      ),
+    )
+    .toBe(true);
 
+  const pausedAt = await page.evaluate(() => {
+    const audio = document.querySelector<HTMLAudioElement>(
+      '#player-audio audio[data-player-current]',
+    );
+    if (!audio) return 0;
+    audio.currentTime = 12;
+    return audio.currentTime;
+  });
+
+  // Resume through the player and read the clock before playback advances.
   const resumedAt = await page.evaluate(() => {
     document.querySelector<HTMLButtonElement>('#player-toggle')?.click();
     const audio = document.querySelector<HTMLAudioElement>(
@@ -686,6 +710,7 @@ test('resuming after a pause rewinds two seconds', async ({ page }) => {
     );
     return audio?.currentTime ?? 0;
   });
+  expect(pausedAt).toBeGreaterThanOrEqual(11);
   expect(resumedAt).toBeGreaterThanOrEqual(Math.max(0, pausedAt - 2.5));
   expect(resumedAt).toBeLessThanOrEqual(Math.max(0, pausedAt - 1.5));
 });
