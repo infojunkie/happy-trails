@@ -119,7 +119,8 @@ design and current status.
   album dialog. An album with several disjoint regions appears at each when no
   region filter is active; with a region filter, it is pinned only in the
   selected region(s). **Load more** appends the next page's pins. The map can
-  be made full-screen.
+  be made full-screen, where the rendered world scales to fill the larger
+  viewport and returns to its previous scale when full-screen is exited.
   If the map data fails to load, a Retry action reloads both the country
   lookup and the basemap. Albums without a resolved region appear in a collapsible
   **Not on the map** section beneath the filters in the left sidebar; unmapped

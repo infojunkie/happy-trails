@@ -21,7 +21,10 @@ const PLACES_URL = '/map/places.json';
 // Most albums are in the northern hemisphere, so keep the empty/world view
 // north of the equator and leave the south pole out of the initial frame.
 const WORLD_VIEW: L.LatLngExpression = [20, 0];
+const WORLD_CENTER: L.LatLngExpression = [0, 0];
 const WORLD_ZOOM = 2;
+/** Projected world height / width in the Equal Earth projection. */
+const WORLD_ASPECT = EQUAL_EARTH_Y_MAX / EQUAL_EARTH_X_MAX;
 
 /**
  * Leaflet does not ship Equal Earth, but it supports a custom CRS. The map is
@@ -166,6 +169,9 @@ export async function createAlbumMap(
     crs: EQUAL_EARTH_CRS,
     minZoom: 1,
     maxZoom: 5,
+    // Fractional zoom lets the map fit its current geographic bounds exactly
+    // when the viewport changes size (notably when entering full-screen).
+    zoomSnap: 0,
     worldCopyJump: false,
     zoomControl: true,
     zoomAnimation: !reduceMotion,
@@ -173,6 +179,32 @@ export async function createAlbumMap(
     markerZoomAnimation: !reduceMotion,
   });
   map.setView(WORLD_VIEW, WORLD_ZOOM);
+  // Leaflet does not automatically scale its content when the container
+  // grows. Track the old canvas size, then add the matching fractional zoom
+  // when the viewport changes, so full-screen actually expands the map
+  // instead of adding empty space around the same-sized rendering.
+  let lastSize = map.getSize();
+  const resizeObserver = new ResizeObserver(() => {
+    map.invalidateSize();
+    const size = map.getSize();
+    if (
+      lastSize.x > 0 &&
+      lastSize.y > 0 &&
+      size.x > 0 &&
+      size.y > 0 &&
+      (size.x !== lastSize.x || size.y !== lastSize.y)
+    ) {
+      const scale = Math.sqrt(
+        (size.x * size.y) / (lastSize.x * lastSize.y),
+      );
+      const delta = Math.log2(scale);
+      if (Number.isFinite(delta) && Math.abs(delta) > 0.01) {
+        map.setZoom(map.getZoom() + delta, { animate: false });
+      }
+      lastSize = size;
+    }
+  });
+  resizeObserver.observe(container);
   const countryLayer = L.geoJSON(world, {
     interactive: false,
     // No albums are in Antarctica; omitting it keeps the southern edge out of
@@ -421,8 +453,17 @@ export async function createAlbumMap(
   toolbar.append(worldButton, fullscreenButton);
   container.append(toolbar);
 
+  const worldZoom = (): number => {
+    const size = map.getSize();
+    if (size.x <= 0 || size.y <= 0) return WORLD_ZOOM;
+    // Leaflet renders one world at 256 * 2^zoom pixels wide. Fit the
+    // projected world to the smaller dimension, with a small safety margin
+    // for stroke and renderer padding.
+    const width = Math.min(size.x, size.y / WORLD_ASPECT) * 0.98;
+    return Math.log2(width / 256);
+  };
   const resetWorld = (): void => {
-    map.setView(WORLD_VIEW, WORLD_ZOOM);
+    map.setView(WORLD_CENTER, worldZoom(), { animate: false });
   };
   worldButton.addEventListener('click', resetWorld);
 
@@ -494,6 +535,7 @@ export async function createAlbumMap(
       if (expanded) setExpanded(false);
     },
     destroy(): void {
+      resizeObserver.disconnect();
       document.removeEventListener('fullscreenchange', onFullscreenChange);
       document.removeEventListener('keydown', onKeyDown);
       worldButton.removeEventListener('click', resetWorld);

@@ -1,4 +1,40 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
+
+async function mapWorldSize(page: Page): Promise<{
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  width: number;
+  height: number;
+}> {
+  return page.evaluate(() => {
+    const boxes = [
+      ...document.querySelectorAll<SVGPathElement>(
+        '#album-map .leaflet-overlay-pane path',
+      ),
+    ]
+      .map((path) => path.getBoundingClientRect())
+      .filter((rect) => rect.width > 0 && rect.height > 0);
+    const union = boxes.reduce(
+      (result, rect) => ({
+        left: Math.min(result.left, rect.left),
+        top: Math.min(result.top, rect.top),
+        right: Math.max(result.right, rect.right),
+        bottom: Math.max(result.bottom, rect.bottom),
+      }),
+      { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity },
+    );
+    return {
+      left: union.left,
+      top: union.top,
+      right: union.right,
+      bottom: union.bottom,
+      width: union.right - union.left,
+      height: union.bottom - union.top,
+    };
+  });
+}
 
 test('world map view loads lazily and persists', async ({ page }) => {
   await page.goto('/');
@@ -161,6 +197,57 @@ test('map full-screen control enters and leaves full-screen', async ({ page }) =
       }),
     )
     .toBe(true);
+});
+
+test('full-screen expands the rendered world map', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('#view-switch button[data-view="map"]').click();
+  await expect(page.locator('.map-pin-group').first()).toBeVisible();
+  const before = await mapWorldSize(page);
+  expect(before.height).toBeGreaterThan(0);
+
+  await page.locator('.map-toolbar-button', { hasText: 'Full screen' }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(() => document.fullscreenElement?.id === 'album-map-view'),
+    )
+    .toBe(true);
+  await expect
+    .poll(async () => (await mapWorldSize(page)).height)
+    .toBeGreaterThan(before.height * 1.2);
+
+  await page.locator('.map-toolbar-button', { hasText: 'Exit full screen' }).click();
+  await expect
+    .poll(() => page.evaluate(() => document.fullscreenElement === null))
+    .toBe(true);
+  await expect
+    .poll(async () => Math.abs((await mapWorldSize(page)).height - before.height))
+    .toBeLessThan(before.height * 0.05);
+});
+
+test('World view stays at full-screen scale', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('#view-switch button[data-view="map"]').click();
+  await expect(page.locator('.map-pin-group').first()).toBeVisible();
+  const before = await mapWorldSize(page);
+
+  await page.locator('.map-toolbar-button', { hasText: 'Full screen' }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(() => document.fullscreenElement?.id === 'album-map-view'),
+    )
+    .toBe(true);
+  await page.locator('.map-toolbar-button', { hasText: 'World view' }).click();
+  const mapBox = await page.locator('#album-map').boundingBox();
+  expect(mapBox).not.toBeNull();
+  await expect
+    .poll(async () => (await mapWorldSize(page)).width)
+    .toBeGreaterThan(before.width * 1.05);
+  const world = await mapWorldSize(page);
+  expect(world.left).toBeGreaterThanOrEqual(mapBox?.x ?? 0);
+  expect(world.right).toBeLessThanOrEqual(
+    (mapBox?.x ?? 0) + (mapBox?.width ?? 0),
+  );
 });
 
 test('unplaced albums are listed, collapsible, and open the dialog', async ({
