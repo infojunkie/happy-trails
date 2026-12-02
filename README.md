@@ -127,7 +127,8 @@ design and current status.
   without an extra label.
 - Long genre/region lists end in a clickable **+N more** pill in album cards,
   the album dialog, and track rows. It expands the list to every tag and
-  switches to **Show less** to collapse it again.
+  switches to **Show less** to collapse it again. Album cards also show their
+  series/label pills; clicking one searches `serie:"<name>"`.
 - Genre facet with facet search and multi-select. Counts follow the result
   mode: number of albums in Albums mode, number of tracks in Tracks mode. Each
   selection adds a `genre:"<name>"` term to the search bar.

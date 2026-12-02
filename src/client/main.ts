@@ -3891,6 +3891,9 @@ function renderAlbumCard(album: AlbumSummary): HTMLElement {
     tags.append(playLink);
   }
 
+  for (const name of album.series ?? []) {
+    tags.append(createSerieChip(name));
+  }
   appendTagChips(tags, album.genres, album.regions, {
     genres: 3,
     regions: 2,
@@ -3926,8 +3929,8 @@ function createGenreChip(name: string): HTMLElement {
   return chip;
 }
 
-/** Track-only series chip from a TRACKS_FOLDERS entry. */
-function createTrackSerieChip(name: string): HTMLElement {
+/** Series/label chip shared by album cards and track rows. */
+function createSerieChip(name: string): HTMLElement {
   const query = facetTerm('serie', name);
   const chip = el(
     'button',
@@ -4074,7 +4077,7 @@ function renderTrackResult(track: TrackSummary): HTMLElement {
 
   const tags = el('div', { class: 'track-result-tags tag-list' });
   for (const name of track.series ?? []) {
-    tags.append(createTrackSerieChip(name));
+    tags.append(createSerieChip(name));
   }
   appendTagChips(tags, track.genres, track.regions, {
     genres: 2,

@@ -152,6 +152,31 @@ test('album dialog shows merged tracks, composer lines, and artist punctuation',
   await expectSummaryFor(page, { q: 'composer:"John Lennon"' });
 });
 
+test('album cards show series pills and search the serie field', async ({
+  page,
+}) => {
+  await page.goto(`/?q=${encodeURIComponent('album:"Blue Train"')}`);
+  const card = page.locator('.album-card').filter({
+    has: page.locator('.album-title', { hasText: 'Blue Train' }),
+  });
+  await expect(card).toBeVisible();
+
+  const pill = card.locator('.album-genres .chip-serie', {
+    hasText: 'Blue Note',
+  });
+  await expect(pill).toBeVisible();
+  await pill.click();
+  await expect(page.locator('#search')).toHaveValue('serie:"Blue Note"');
+  await expectSummaryFor(page, { q: 'serie:"Blue Note"' });
+
+  await page.goto(`/?q=${encodeURIComponent('album:"abbey road"')}`);
+  const abbey = page.locator('.album-card').filter({
+    has: page.locator('.album-title', { hasText: /^Abbey Road$/ }),
+  });
+  await expect(abbey).toBeVisible();
+  await expect(abbey.locator('.chip-serie')).toHaveCount(0);
+});
+
 test('album dialog shows series pills and searches the serie field', async ({
   page,
 }) => {
