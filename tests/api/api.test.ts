@@ -362,11 +362,10 @@ test('GET /api/playlists lists shared lists anonymously and personal lists after
     signedIn.body.pinned.map((playlist) => playlist.name),
     ['Boogie Nite'],
   );
-  // Personal smart definitions are not exposed yet.
   assert.equal(
     signedIn.body.personal.find((playlist) => playlist.type === 'smart')
       ?.query,
-    undefined,
+    'track:"FIXME"',
   );
 });
 

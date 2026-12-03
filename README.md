@@ -51,11 +51,13 @@ design and current status.
   **Load more** pager, and a `Showing X / Y tracks` count beside the playlist
   title. While the playlist list is visible, it quietly refreshes in the
   background every minute and when the page becomes visible again; an open
-  playlist detail is left alone to avoid disrupting the track list. Shared
-  smart playlists also show their translated query
-  as a clickable control that fills the header search box and switches to
-  Tracks mode. Personal smart definitions are not exposed yet. AudioStation's
-  internal `__SYNO_AUDIO_SHARED_SONGS__` playlist is always hidden. Signed-in
+  playlist detail is left alone to avoid disrupting the track list. Smart
+  playlists show their translated query as a clickable control that fills the
+  header search box and switches to Tracks mode. Shared definitions come from
+  `mt-daapd.playlist`; personal definitions come from
+  `AudioStation/<user_id>/playlists/smart.playlist` under
+  `SMART_PLAYLIST_FOLDER`. AudioStation's internal
+  `__SYNO_AUDIO_SHARED_SONGS__` playlist is always hidden. Signed-in
   users also get a top **Pinned** playlist section; pinned playlists are
   removed from the My/Shared sections below it.
 - **Pins** is a signed-in-only result mode. It reads the user's AudioStation
@@ -517,7 +519,7 @@ All variables are optional; see [`.env.example`](.env.example).
 | `DSM_FRONTEND_URL` | value of `DSM_URL` | Synology DSM frontend URL for playback redirection. A full http(s) URL is used verbatim; empty falls back to `DSM_URL` / `DSADDR`. Otherwise use `:port` to keep the host the browser used and change only the port (for example `:5001`); path rewriting is not supported. With `:port`, the host must match `DSM_FRONTEND_ALLOWED_ORIGINS`. |
 | `DSM_FRONTEND_ALLOWED_ORIGINS` | — | Comma-separated exact origins the app is served from (`scheme://host[:port]`, no path), for example `https://mediatheque.example:8443,https://nas-local:8443`. Required when `DSM_FRONTEND_URL` is `:port`. A request whose `Host` (or `X-Forwarded-Host`, for proxies that rewrite it) matches an entry uses that origin; any other host disables the redirect. The entry's scheme is also used for the redirect, so list the scheme DSM is served under (normally the same as the app). `Origin` and `Referer` are never trusted for this. |
 | `DSM_USER` / `DSM_PASS` | — | Optional service account used for album covers, full-resolution original covers, artwork lookups, and shared playlists. It needs read access to the music share. Falls back to `DSUSER` / `DSPASSWD`; playback and personal playlists use each user's own sign-in. |
-| `SMART_PLAYLIST_FILE` | `/etc/mt-daapd.playlist` | AudioStation smart-playlist definitions. The file is read only to display a shared smart playlist's translated query; missing or unreadable files are ignored. |
+| `SMART_PLAYLIST_FOLDER` | `/etc` | Root containing `mt-daapd.playlist` for shared smart playlists and `AudioStation/<user_id>/playlists/smart.playlist` for personal ones. Used only to display translated queries; missing files or folders are ignored. The signed-in user's folder is selected by matching their personal smart-playlist names, and conflicting definitions are omitted. |
 | `DSM_TLS_REJECT_UNAUTHORIZED` | `false` | Verify the NAS TLS certificate (the stock certificate is self-signed). |
 | `DSM_TIMEOUT_MS` | `10000` | Timeout for Synology requests. |
 | `COVER_CACHE_TTL_MS` | `86400000` | Server-side cover cache TTL. |
@@ -1392,10 +1394,14 @@ shared playlists only.
 }
 ```
 
-`query` is present only for shared smart playlists whose definition is found in
-`SMART_PLAYLIST_FILE`. It uses the regular search syntax and is intended for
-display and click-through. Genre values that the index classifies as
-countries/regions are translated to `region:` terms with the same detector.
+`query` is present for smart playlists when a definition is found under
+`SMART_PLAYLIST_FOLDER`: shared definitions in `mt-daapd.playlist`, personal
+definitions in `AudioStation/<user_id>/playlists/smart.playlist`. It uses the
+regular search syntax and is intended for display and click-through. Genre
+values that the index classifies as countries/regions are translated to
+`region:` terms with the same detector. `path` has no index field, so
+`path includes "x"` is translated to
+`(track:"x" OR album:"x")`.
 `pinned` contains the signed-in user's playlist pins in pin order; it is empty
 for anonymous requests. Pins are resolved against the returned playlists by
 AudioStation id or by their stored path/name. `refresh=1` bypasses the
@@ -1421,9 +1427,11 @@ must be URL-encoded in the path (`playlist_shared_normal%2Fboogie`).
 
 Personal playlist ids (`playlist_personal_*`) require a signed-in session and
 return `401` otherwise. Shared ids use the signed-in user's client when
-available, or the service account. Invalid ids return `400`; unknown playlists
-return `404`. These reads are live and cached in memory for a short TTL; no
-playlist data is written to the index.
+available, or the service account. Personal smart playlists are requested from
+AudioStation's shared library internally, which is how its API resolves them;
+they are still reported as personal in the response. Invalid ids return `400`;
+unknown playlists return `404`. These reads are live and cached in memory for a
+short TTL; no playlist data is written to the index.
 
 ### `GET /api/pins`
 

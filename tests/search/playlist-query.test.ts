@@ -43,6 +43,27 @@ test('translates genre tags that the index classifies as regions', () => {
   );
 });
 
+test('translates path terms to track-or-album searches', () => {
+  assert.equal(
+    translateDaapExpression('path includes "’"'),
+    '(track:"’" OR album:"’")',
+  );
+  assert.equal(
+    translateDaapExpression('path not includes "backup"'),
+    'NOT((track:"backup" OR album:"backup"))',
+  );
+  assert.equal(
+    translateDaapExpression('path includes "\\"'),
+    '(track:"\\\\" OR album:"\\\\")',
+  );
+  assert.equal(
+    translateDaapExpression(
+      'path includes "a" || path includes "b"',
+    ),
+    '(track:"a" OR album:"a") OR (track:"b" OR album:"b")',
+  );
+});
+
 test('preserves parentheses and escapes query values', () => {
   assert.equal(
     translateDaapExpression(

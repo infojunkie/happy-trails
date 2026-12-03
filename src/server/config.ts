@@ -468,9 +468,12 @@ export const config = {
   seriesDenylist: seriesDenylist(),
   /** Additional series names matched anywhere in a title without {...}. */
   seriesAllowlist: seriesAllowlist(),
-  /** mt-daapd smart playlist definitions, used only to display smart queries. */
-  smartPlaylistFile:
-    process.env.SMART_PLAYLIST_FILE?.trim() || '/etc/mt-daapd.playlist',
+  /**
+   * Root containing `mt-daapd.playlist` and
+   * `AudioStation/<user_id>/playlists/smart.playlist`.
+   */
+  smartPlaylistFolder:
+    process.env.SMART_PLAYLIST_FOLDER?.trim() || '/etc',
   /**
    * Folders whose tracks keep their album metadata but do not create entries
    * in the Albums view. Each track also gets the folder's series name.

@@ -110,7 +110,7 @@ test('shared smart playlists expose a clickable translated query', async ({
   await expect(page.locator('.playlist-view')).toBeHidden();
 });
 
-test('signed-in users see personal playlists first and shared smart queries', async ({
+test('signed-in users see personal playlists first and smart queries', async ({
   page,
 }) => {
   await signIn(page);
@@ -130,9 +130,10 @@ test('signed-in users see personal playlists first and shared smart queries', as
   );
   await expect(page.locator('#mode-pins')).toBeVisible();
 
-  // Personal smart definitions are not exposed yet.
   await openPlaylist(page, 'FIXME CHARACTERS');
-  await expect(page.locator('.playlist-query')).toHaveCount(0);
+  await expect(page.locator('.playlist-query-text')).toHaveText(
+    'track:"FIXME"',
+  );
   await expect(page.locator('.playlist-view .track-row')).toHaveCount(3);
 
   await page.locator('.playlist-back').click();

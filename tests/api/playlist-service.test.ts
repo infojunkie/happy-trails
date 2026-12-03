@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import {
   DsmError,
@@ -51,6 +54,104 @@ test('the AudioStation shared-songs playlist cannot be opened directly', async (
     (error: unknown) =>
       error instanceof DsmError && error.code === 412,
   );
+});
+
+test('reads shared and personal smart definitions from the folder hierarchy', async () => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'ht-smart-'));
+  try {
+    fs.writeFileSync(
+      path.join(folder, 'mt-daapd.playlist'),
+      '"Shared Smart" { composer includes "Bob Dylan" }',
+    );
+    const userFolder = path.join(folder, 'AudioStation', '1026', 'playlists');
+    fs.mkdirSync(userFolder, { recursive: true });
+    fs.writeFileSync(
+      path.join(userFolder, 'smart.playlist'),
+      '"Personal Smart" { genre includes "Brazil" }',
+    );
+
+    const personal: DsmPlaylist = {
+      id: 'playlist_personal_smart/Personal Smart',
+      name: 'Personal Smart',
+      library: 'personal',
+      type: 'smart',
+    };
+    const shared: DsmPlaylist = {
+      id: 'playlist_shared_smart/Shared Smart',
+      name: 'Shared Smart',
+      library: 'shared',
+      type: 'smart',
+    };
+    const smartSource: PlaylistSource = {
+      async listPlaylists() {
+        return [personal, shared];
+      },
+      async getPlaylist(id): Promise<DsmPlaylistTracks> {
+        return {
+          playlist: id === personal.id ? personal : shared,
+          songs: [],
+          total: 0,
+        };
+      },
+    };
+
+    const service = new PlaylistService(folder);
+    const list = await service.list(smartSource, 'smart-folder', true);
+    assert.equal(list.personal[0]?.query, 'region:"Brazil"');
+    assert.equal(
+      list.shared[0]?.query,
+      'composer:"Bob Dylan"',
+    );
+
+    const page = await service.tracks(
+      smartSource,
+      'smart-folder-tracks',
+      personal.id,
+      0,
+      48,
+    );
+    assert.equal(page.playlist.query, 'region:"Brazil"');
+  } finally {
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test('personal smart playlists are fetched from the shared AudioStation library', async () => {
+  const requested: Array<{ id: string; library: string }> = [];
+  const smart: DsmPlaylist = {
+    id: 'playlist_personal_smart/smart',
+    name: 'Smart',
+    library: 'personal',
+    type: 'smart',
+  };
+  const normal: DsmPlaylist = {
+    id: 'playlist_personal_normal/normal',
+    name: 'Normal',
+    library: 'personal',
+    type: 'normal',
+  };
+  const source: PlaylistSource = {
+    async listPlaylists() {
+      return [smart, normal];
+    },
+    async getPlaylist(id, library): Promise<DsmPlaylistTracks> {
+      requested.push({ id, library });
+      return {
+        playlist: id === smart.id ? smart : normal,
+        songs: [],
+        total: 0,
+      };
+    },
+  };
+  const service = new PlaylistService('/nonexistent-smart-folder');
+
+  await service.tracks(source, 'smart-library', smart.id, 0, 48);
+  await service.tracks(source, 'normal-library', normal.id, 0, 48);
+
+  assert.deepEqual(requested, [
+    { id: smart.id, library: 'shared' },
+    { id: normal.id, library: 'personal' },
+  ]);
 });
 
 test('refresh bypasses the playlist list and page caches', async () => {

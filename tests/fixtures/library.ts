@@ -716,6 +716,7 @@ export async function createFixtureContext(
         name: 'FIXME CHARACTERS',
         library: 'personal' as const,
         type: 'smart' as const,
+        query: 'track:"FIXME"',
       },
     ],
     shared: [

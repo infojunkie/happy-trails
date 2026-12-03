@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import type {
   PlaylistSummary,
   PlaylistTrack,
@@ -52,10 +53,11 @@ interface CacheEntry<T> {
   expiresAt: number;
 }
 
-interface SmartQueryCache {
-  mtimeMs: number | null;
+interface SmartPlaylistSnapshot {
   loadedAt: number;
-  queries: Map<string, string>;
+  shared: Map<string, string>;
+  /** Per-user query maps keyed by the AudioStation user-id folder name. */
+  personal: Map<string, Map<string, string>>;
 }
 
 /** Translate one mt-daapd expression into our search syntax. */
@@ -64,10 +66,15 @@ export function translateDaapExpression(expression: string): string {
     .replace(/&&/g, ' AND ')
     .replace(/\|\|/g, ' OR ')
     .replace(
-      /([A-Za-z_][A-Za-z0-9_]*)\s+(not\s+)?includes\s+"((?:[^"\\]|\\.)*)"/gi,
+      /([A-Za-z_][A-Za-z0-9_]*)\s+(not\s+)?includes\s+"((?:\\"|[^"])*)"/gi,
       (_match, rawField: string, negated: string | undefined, value: string) => {
         const field = daapField(rawField);
         const queryValue = unescapeDaapValue(value);
+        if (field === 'path') {
+          const escaped = escapeQueryValue(queryValue);
+          const term = `(track:"${escaped}" OR album:"${escaped}")`;
+          return negated ? `NOT(${term})` : term;
+        }
         // The index classifies country/region tags out of `genre`, so a
         // translated genre term must target the same field the index used.
         const targetField =
@@ -126,9 +133,95 @@ export function parseSmartPlaylistFile(text: string): Map<string, string> {
   return queries;
 }
 
+function readSmartFile(file: string): Map<string, string> {
+  try {
+    return parseSmartPlaylistFile(fs.readFileSync(file, 'utf8'));
+  } catch {
+    // Smart playlist files are optional.
+    return new Map();
+  }
+}
+
+/** Read the shared file and every AudioStation/<user>/playlists/smart.playlist. */
+function readSmartSnapshot(folder: string): SmartPlaylistSnapshot {
+  const shared = readSmartFile(path.join(folder, 'mt-daapd.playlist'));
+  const personal = new Map<string, Map<string, string>>();
+  const usersRoot = path.join(folder, 'AudioStation');
+  let entries: fs.Dirent[] = [];
+  try {
+    entries = fs.readdirSync(usersRoot, { withFileTypes: true });
+  } catch {
+    // The per-user hierarchy is optional.
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+    const queries = readSmartFile(
+      path.join(usersRoot, entry.name, 'playlists', 'smart.playlist'),
+    );
+    if (queries.size > 0) personal.set(entry.name, queries);
+  }
+  return { loadedAt: Date.now(), shared, personal };
+}
+
+/**
+ * Without an account-to-user-id mapping in the client, resolve a personal
+ * query by its playlist name. Conflicting definitions from different users
+ * are deliberately ignored.
+ */
+function personalQueryByName(
+  snapshot: SmartPlaylistSnapshot,
+  name: string,
+): string | undefined {
+  const queries = new Set<string>();
+  for (const map of snapshot.personal.values()) {
+    const query = map.get(name);
+    if (query) queries.add(query);
+  }
+  return queries.size === 1 ? [...queries][0] : undefined;
+}
+
+/**
+ * Pick the user's smart-file by matching their personal smart-playlist names.
+ * A unique best match is used; ties fall back to the per-name resolver.
+ */
+function selectPersonalQueries(
+  snapshot: SmartPlaylistSnapshot,
+  playlists: readonly DsmPlaylist[],
+): ReadonlyMap<string, string> | undefined {
+  const names = new Set(
+    playlists
+      .filter(
+        (playlist) =>
+          playlist.library === 'personal' && playlist.type === 'smart',
+      )
+      .map((playlist) => playlist.name),
+  );
+  if (names.size === 0) return undefined;
+
+  let bestScore = 0;
+  let best: Map<string, string> | undefined;
+  let tied = false;
+  for (const map of snapshot.personal.values()) {
+    let score = 0;
+    for (const name of names) {
+      if (map.has(name)) score += 1;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      best = map;
+      tied = false;
+    } else if (score === bestScore && score > 0) {
+      tied = true;
+    }
+  }
+  return bestScore > 0 && !tied ? best : undefined;
+}
+
 function playlistSummary(
   playlist: DsmPlaylist,
-  smartQueries: ReadonlyMap<string, string>,
+  snapshot: SmartPlaylistSnapshot,
+  personalQueries?: ReadonlyMap<string, string>,
+  allowUniquePersonal = false,
 ): PlaylistSummary {
   const summary: PlaylistSummary = {
     id: playlist.id,
@@ -136,8 +229,14 @@ function playlistSummary(
     library: playlist.library,
     type: playlist.type,
   };
-  if (playlist.library === 'shared' && playlist.type === 'smart') {
-    const query = smartQueries.get(playlist.name);
+  if (playlist.type === 'smart') {
+    const query =
+      playlist.library === 'shared'
+        ? snapshot.shared.get(playlist.name)
+        : (personalQueries?.get(playlist.name) ??
+          (allowUniquePersonal
+            ? personalQueryByName(snapshot, playlist.name)
+            : undefined));
     if (query) summary.query = query;
   }
   return summary;
@@ -195,13 +294,15 @@ export class PlaylistService {
   private readonly serviceClient: DsmClient | null;
   private readonly listCache = new Map<string, CacheEntry<PlaylistsResponse>>();
   private readonly pageCache = new Map<string, CacheEntry<PlaylistTracksResponse>>();
-  private smartCache: SmartQueryCache = {
-    mtimeMs: null,
+  private smartCache: SmartPlaylistSnapshot = {
     loadedAt: 0,
-    queries: new Map(),
+    shared: new Map(),
+    personal: new Map(),
   };
 
-  constructor() {
+  constructor(
+    private readonly smartFolder = config.smartPlaylistFolder,
+  ) {
     this.serviceClient = config.dsm ? new DsmClient(config.dsm) : null;
     console.log(
       this.serviceClient
@@ -231,14 +332,20 @@ export class PlaylistService {
     const cached = refresh ? null : this.cached(this.listCache, key);
     if (cached) return cached;
 
-    const smartQueries = this.smartQueries();
+    const smartSnapshot = this.smartSnapshot();
     const raw = await client.listPlaylists();
+    const personalQueries = selectPersonalQueries(smartSnapshot, raw);
     const personal: PlaylistSummary[] = [];
     const shared: PlaylistSummary[] = [];
     for (const playlist of raw) {
       if (isHiddenPlaylist(playlist)) continue;
       if (playlist.library === 'personal' && !includePersonal) continue;
-      const summary = playlistSummary(playlist, smartQueries);
+      const summary = playlistSummary(
+        playlist,
+        smartSnapshot,
+        personalQueries,
+        true,
+      );
       if (summary.library === 'personal') personal.push(summary);
       else shared.push(summary);
     }
@@ -271,16 +378,20 @@ export class PlaylistService {
     const cached = refresh ? null : this.cached(this.pageCache, key);
     if (cached) return cached;
 
-    const page = await client.getPlaylist(id, library, offset, limit);
+    // AudioStation resolves personal smart playlists through its shared
+    // library; the response still identifies the playlist as personal.
+    const apiLibrary =
+      library === 'personal' && id.includes('_smart/') ? 'shared' : library;
+    const page = await client.getPlaylist(id, apiLibrary, offset, limit);
     if (isHiddenPlaylist(page.playlist)) {
       throw new DsmError('Playlist not found', 412);
     }
     const musicIds = await loadMusicIdsForSharePaths(
       page.songs.map((song) => song.path),
     );
-    const smartQueries = this.smartQueries();
+    const smartSnapshot = this.smartSnapshot();
     const value: PlaylistTracksResponse = {
-      playlist: playlistSummary(page.playlist, smartQueries),
+      playlist: playlistSummary(page.playlist, smartSnapshot, undefined, true),
       total: page.total,
       offset,
       limit,
@@ -290,42 +401,12 @@ export class PlaylistService {
     return value;
   }
 
-  private smartQueries(): ReadonlyMap<string, string> {
-    const now = Date.now();
-    let mtimeMs: number | null = null;
-    try {
-      mtimeMs = fs.statSync(config.smartPlaylistFile).mtimeMs;
-    } catch {
-      // The definitions file is optional; smart playlists still list and play.
+  private smartSnapshot(): SmartPlaylistSnapshot {
+    if (Date.now() - this.smartCache.loadedAt < SMART_FILE_TTL_MS) {
+      return this.smartCache;
     }
-
-    const cache = this.smartCache;
-    if (
-      mtimeMs !== null &&
-      cache.mtimeMs === mtimeMs &&
-      now - cache.loadedAt < SMART_FILE_TTL_MS
-    ) {
-      return cache.queries;
-    }
-    if (mtimeMs === null && now - cache.loadedAt < SMART_FILE_TTL_MS) {
-      return cache.queries;
-    }
-
-    let queries = new Map<string, string>();
-    if (mtimeMs !== null) {
-      try {
-        queries = parseSmartPlaylistFile(
-          fs.readFileSync(config.smartPlaylistFile, 'utf8'),
-        );
-      } catch (error) {
-        console.warn(
-          `[playlists] could not read ${config.smartPlaylistFile}:`,
-          error,
-        );
-      }
-    }
-    this.smartCache = { mtimeMs, loadedAt: now, queries };
-    return queries;
+    this.smartCache = readSmartSnapshot(this.smartFolder);
+    return this.smartCache;
   }
 
   private cached<T>(
