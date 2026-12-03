@@ -2,7 +2,6 @@ import { test, expect } from '@playwright/test';
 import type {
   AlbumsResponse,
   GenresResponse,
-  StatusResponse,
 } from '../../src/shared/types.js';
 import {
   expandFacet,
@@ -38,6 +37,7 @@ test('header and initial library controls are present', async ({ page }) => {
   await expect(page.locator('#library-stats')).toHaveText(
     /^[\d,]+ albums · [\d,]+ tracks$/,
   );
+  await expect(page.locator('a.brand')).toHaveAttribute('href', '/');
   await expect(page.locator('#search-trigger')).toBeVisible();
   await expect(page.locator('#search-help-button')).toBeVisible();
   await expect(page.locator('#sort-button')).toBeVisible();
@@ -382,12 +382,8 @@ test('fielded, quoted, and boolean search expressions work', async ({
     q: 'album:"abbey road"',
   });
   await expectFirstApiAlbum(page, phrase);
-  // Filtered album results show shown / matching / library totals.
-  const statusResponse = await page.request.get('/api/status');
-  expect(statusResponse.ok()).toBeTruthy();
-  const status = (await statusResponse.json()) as StatusResponse;
   await expect(page.locator('#result-summary')).toHaveText(
-    `Showing ${Math.min(phrase.total, 48).toLocaleString()} / ${phrase.total.toLocaleString()} of ${status.albumCount.toLocaleString()} albums`,
+    `Showing ${Math.min(phrase.total, 48).toLocaleString()} of ${phrase.total.toLocaleString()} albums`,
   );
 
   await submitSearch(page, 'album:road OR artist:beatles');
@@ -460,7 +456,9 @@ test('help dialog lists shortcuts and search fields and runs examples', async ({
   await sections.nth(2).locator('summary').click();
   await expect(sections.nth(2)).toHaveAttribute('open');
   await expect(page.locator('#about-name')).toHaveText('happy-trails');
-  await expect(page.locator('#about-version')).toHaveText(/\d+\.\d+\.\d+/);
+  await expect(page.locator('#about-version')).toHaveText(
+    /^\d+\.\d+\.\d+ · schema \d+$/,
+  );
   await expect(page.locator('#about-description')).toContainText(
     'Browse the Synology mediaserver music library.',
   );
@@ -536,6 +534,47 @@ test('Back and Forward restore search and sort states', async ({ page }) => {
     'Added on · Descending',
   );
   await expectSummaryFor(page, { q: 'beatles' });
+});
+
+test('the header brand resets search, mode, and sort', async ({ page }) => {
+  await page.goto(
+    `/?q=${encodeURIComponent('genre:"Jazz"')}&view=tracks&sort=artist&order=asc`,
+  );
+  await expect(page.locator('.track-result').first()).toBeVisible();
+  await expect(page.locator('#mode-tracks')).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await expect(page.locator('#sort-button-text')).toHaveText(
+    'Artist name · Ascending',
+  );
+  await expect(page.locator('#search')).toHaveValue('genre:"Jazz"');
+  await expect(page.locator('#active-filters')).toBeVisible();
+
+  await page.locator('a.brand').click();
+
+  await expect(page.locator('#mode-albums')).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await expect(page.locator('#search')).toHaveValue('');
+  await expect(page.locator('#sort-button-text')).toHaveText(
+    'Added on · Descending',
+  );
+  await expect(page.locator('#active-filters')).toBeHidden();
+  await expect(page.locator('.album-card').first()).toBeVisible();
+  await expect
+    .poll(() => page.evaluate(() => location.pathname + location.search))
+    .toBe('/');
+
+  // The reset is a navigation step, so Back restores the previous view.
+  await page.goBack();
+  await expect(page.locator('#mode-tracks')).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await expect(page.locator('#search')).toHaveValue('genre:"Jazz"');
+  await expect(page.locator('.track-result').first()).toBeVisible();
 });
 
 test('sort and URL state survive navigation', async ({ page }) => {

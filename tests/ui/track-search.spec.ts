@@ -30,7 +30,7 @@ test('Tracks mode switches results and records the URL', async ({ page }) => {
   await expect(row.locator('.track-result-album')).toBeVisible();
   await expect(row.locator('.track-result-duration')).toBeVisible();
 
-  // The summary separates the loaded rows from the library total, and Load
+  // The summary shows the loaded rows against the matching total, and Load
   // more updates the shown count.
   const tracksResponse = await page.request.get('/api/tracks?limit=1');
   expect(tracksResponse.ok()).toBeTruthy();
@@ -40,12 +40,12 @@ test('Tracks mode switches results and records the URL', async ({ page }) => {
   const firstPage = Math.min(48, trackTotal);
   const secondPage = Math.min(firstPage + 48, trackTotal);
   await expect(page.locator('#result-summary')).toHaveText(
-    `Showing ${firstPage.toLocaleString()} / ${trackTotal.toLocaleString()} tracks`,
+    `Showing ${firstPage.toLocaleString()} of ${trackTotal.toLocaleString()} tracks`,
   );
   if (firstPage < trackTotal) {
     await page.locator('#load-more').click();
     await expect(page.locator('#result-summary')).toHaveText(
-      `Showing ${secondPage.toLocaleString()} / ${trackTotal.toLocaleString()} tracks`,
+      `Showing ${secondPage.toLocaleString()} of ${trackTotal.toLocaleString()} tracks`,
     );
   }
 });
@@ -61,13 +61,8 @@ test('track search filters rows and facet counts switch to tracks', async ({
   await submitSearch(page, 'track:"so what"');
 
   await expect(page.locator('.track-result')).toHaveCount(1);
-  const statusResponse = await page.request.get('/api/status');
-  expect(statusResponse.ok()).toBeTruthy();
-  const { trackCount } = (await statusResponse.json()) as {
-    trackCount: number;
-  };
   await expect(page.locator('#result-summary')).toHaveText(
-    `Showing 1 / 1 of ${trackCount.toLocaleString()} tracks`,
+    'Showing 1 of 1 tracks',
   );
   const row = page.locator('.track-result').first();
   await expect(row.locator('.track-result-title')).toHaveText('So What');

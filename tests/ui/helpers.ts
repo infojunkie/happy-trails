@@ -82,9 +82,9 @@ export async function selectSortOrder(
 
 export async function summaryTotal(page: Page): Promise<number> {
   const text = await page.locator('#result-summary').innerText();
-  // "Showing 48 / 320 of 410,761 tracks" or "Showing 48 / 410,761 tracks":
-  // the first number is the shown count, the second is the matching total.
-  const match = /^Showing [\d,]+ \/ ([\d,]+)/.exec(text);
+  // "Showing 48 of 410,761 tracks": the first number is the shown count and
+  // the second is the matching total.
+  const match = /^Showing [\d,]+ of ([\d,]+)/.exec(text);
   // A transient "Loading…" summary should make expect.poll retry, not fail.
   return match?.[1] ? Number(match[1].replaceAll(',', '')) : Number.NaN;
 }

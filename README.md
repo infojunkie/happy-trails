@@ -42,6 +42,11 @@ design and current status.
   genre/region pills, duration, and (when signed in) a per-track Play control.
   The mode is stored in the URL (`view=tracks`, `view=playlists`, `view=pins`)
   and in browser history.
+- Clicking the header title or icon returns to the default Albums listing:
+  the query and facet selections are cleared, the mode switches back to
+  Albums, and the sort resets to Added on + Descending. The saved
+  grid/Cover Flow/map preference is kept, and the reset is a history entry so
+  Back returns to the previous view.
 - **Playlists** are read live from Synology AudioStation; they are not added
   to the SQLite search index. Signed-in users see their personal playlists
   first, then shared playlists; signed-out visitors see shared playlists
@@ -168,7 +173,10 @@ design and current status.
   the backdrop, or the close button discard an unsubmitted draft. The dialog is
   full-width on phones and spans from the brand to the search box over the
   header row on desktop, with a footer summarizing the recognized fields and
-  operators.
+  operators. The field names there are clickable: clicking one inserts
+  `field:` before the first plain term (outside any quotes, ignoring
+  parentheses and operators), or appends it to the end with the caret ready
+  when every term is already fielded.
 - Fielded search syntax: `album:"abbey road" artist:beatles`,
   `track:"come together"`, `genre:"Jazz" region:"Brazil"`, `composer:jobim`,
   `serie:"Rock Candy"`, `source:"Bonus Tracks"`, combined with `AND`, `OR`,
@@ -179,7 +187,9 @@ design and current status.
   `AND` to combine independent words. The `?` button beside the search control
   opens a collapsible **Help** dialog with **Keyboard shortcuts**, **Search
   syntax**, and **About Happy Trails** sections, including clickable examples,
-  package author/contributor links, and a bug/feedback link.
+  the package version with the index schema version (for example
+  `4.19.0 · schema 17`), package author/contributor links, and a
+  bug/feedback link.
 - Recent searches: the search dialog remembers the last
   `SEARCH_HISTORY_LIMIT` explicit searches (default 50) in the browser's
   localStorage. `↑` recalls older entries and `↓` moves newer; `↓` past the
@@ -1125,15 +1135,16 @@ and the `/play` endpoints redirect to DSM or render a small HTML error page.
 ### `GET /api/about`
 
 Package metadata for Help → **About Happy Trails**, read from the repository's
-`package.json` and normalized for the browser: `name`, `version`, `description`,
-`author` and `contributors` (each with a name and an optional http(s) URL),
-`issuesUrl` from `bugs.url`, and `homepageUrl`. Only `http:`/`https:` links are
-accepted.
+`package.json` and normalized for the browser: `name`, `version`,
+`schemaVersion` (the SQLite search-index schema), `description`, `author` and
+`contributors` (each with a name and an optional http(s) URL), `issuesUrl` from
+`bugs.url`, and `homepageUrl`. Only `http:`/`https:` links are accepted.
 
 ```json
 {
   "name": "happy-trails",
   "version": "4.4.0",
+  "schemaVersion": 17,
   "description": "Browse the Synology mediaserver music library.",
   "author": { "name": "Karim Ratib", "url": "https://karimratib.me/" },
   "contributors": [
@@ -1278,15 +1289,15 @@ quoted value is matched as a contiguous phrase rather than as separate words.
 
 | Field | Matches |
 | --- | --- |
-| `album` | Merged album title and all raw source titles. Quoted values use the punctuation-preserving exact album field. |
+| `album` | Merged album title and all raw source titles. |
 | `artist` | Effective album artist, parsed artists, and track-level artists in Albums mode; the track artist or album artist in Tracks mode. |
-| `track` | Track titles. In Albums mode, returns albums that contain a matching track. Quoted values use the punctuation-preserving exact track field. |
+| `track` | Track titles. In Albums mode, returns albums that contain a matching track. |
 | `genre` | Genre tags, excluding country/region tags, matched exactly (`genres` is an alias). |
 | `region` | Country/region tags from the genre column, matched exactly (`regions` is an alias). |
 | `serie` | Series/label names from `{...}` groups split on `/`, the first matching `SERIES_ALLOWLIST` entry for a title without braces, and (in Tracks mode) a track's `TRACKS_FOLDERS` series. Matched exactly. Albums whose title contains a `SERIES_DENYLIST` entry are omitted entirely. `label` is an alias. |
 | `composer` | Composer tag values from the FLAC/ID3 metadata (`composers` is an alias). |
 | `source` | Raw source titles only, such as multi-CD labels (`disc` is an alias). In Tracks mode, this track's raw source title. |
-| `all` / `any` | All indexed fields, equivalent to a bare term. A quoted bare/all term searches the exact track and album title fields only. |
+| `all` / `any` | All indexed fields, equivalent to a bare term. |
 
 In Tracks mode, terms are evaluated per track. `genre:` and `region:` match
 each track's own tags, while `serie:` matches the album's series or the
@@ -1302,12 +1313,9 @@ adjacent terms are implicitly ANDed. Operators are case-insensitive; `AND`
 binds more tightly than `OR`; parentheses group expressions. `NOT(...)`
 excludes everything matching the parenthesized expression; the parentheses are
 required so a literal word `NOT` stays searchable. `NOT` can be nested and
-combined like any other primary. Matching is case-, accent-, and
-ligature-insensitive. Unquoted terms are punctuation-insensitive. Quoted
-`track:` and `album:` values use punctuation-preserving exact fields, so
-`track:"Cathy‘s Clown"` preserves the curly apostrophe. A quoted bare term
-searches only those exact track and album fields; quoted values in other fields
-remain punctuation-insensitive. Spaces remain word separators.
+combined like any other primary. Matching is case-, accent-, ligature-, and
+punctuation-insensitive, including quoted phrases. Spaces remain word
+separators.
 
 ```text
 album:"abbey road"

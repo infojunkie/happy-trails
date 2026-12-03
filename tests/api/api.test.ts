@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test, { after, before } from 'node:test';
 import { createApp } from '../../src/server/app.js';
 import { DsmError } from '../../src/server/dsm.js';
+import { SCHEMA_VERSION } from '../../src/server/indexMeta.js';
 import type {
   AboutResponse,
   AlbumSummary,
@@ -150,6 +151,7 @@ test('GET /api/about exposes package metadata', async () => {
   const body = (await response.json()) as AboutResponse;
   assert.equal(body.name, 'happy-trails');
   assert.match(body.version, /^\d+\.\d+\.\d+/);
+  assert.equal(body.schemaVersion, SCHEMA_VERSION);
   assert.equal(
     body.description,
     'Browse the Synology mediaserver music library.',

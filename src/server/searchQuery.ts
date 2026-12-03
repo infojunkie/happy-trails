@@ -18,7 +18,10 @@
  * word "NOT" stays searchable.
  */
 
-import type { SearchField } from '../shared/searchFields.js';
+import {
+  SEARCH_FIELD_ALIASES,
+  type SearchField,
+} from '../shared/searchFields.js';
 
 export { SEARCH_FIELDS, type SearchField } from '../shared/searchFields.js';
 
@@ -67,23 +70,9 @@ export const SEARCH_FIELD_COLUMNS: Readonly<
   composer: 'search_composer',
 };
 
-const FIELD_ALIASES = new Map<string, SearchField>([
-  ['all', 'all'],
-  ['any', 'all'],
-  ['album', 'album'],
-  ['artist', 'artist'],
-  ['track', 'track'],
-  ['genre', 'genre'],
-  ['genres', 'genre'],
-  ['region', 'region'],
-  ['regions', 'region'],
-  ['serie', 'serie'],
-  ['label', 'serie'],
-  ['source', 'source'],
-  ['disc', 'source'],
-  ['composer', 'composer'],
-  ['composers', 'composer'],
-]);
+const FIELD_ALIASES = new Map<string, SearchField>(
+  Object.entries(SEARCH_FIELD_ALIASES),
+);
 
 type Token =
   | {
@@ -321,14 +310,7 @@ export function parseSearchQuery(input: string): SearchNode | null {
     keywords.push(token.value);
   }
   if (keywordOnly) {
-    // The joined value keeps phrase semantics, but `quoted` only marks
-    // explicitly quoted input so punctuation-sensitive matching stays opt-in.
-    return {
-      kind: 'term',
-      field: 'all',
-      value: keywords.join(' '),
-      quoted: false,
-    };
+    return { kind: 'term', field: 'all', value: keywords.join(' '), quoted: true };
   }
 
   return new Parser(tokens).parse();

@@ -68,7 +68,7 @@ async function buildIndex(): Promise<SqliteIndex> {
   return SqliteIndex.build(rows, tracks, 1);
 }
 
-test('quoted track and album terms preserve punctuation', async () => {
+test('punctuation is ignored for search but entries stay separate', async () => {
   const index = await buildIndex();
   const list = {
     q: '',
@@ -81,21 +81,21 @@ test('quoted track and album terms preserve punctuation', async () => {
   try {
     const byPunctuation = index.queryAlbums({ ...list, q: 'album:"-M-"' });
     const byPlain = index.queryAlbums({ ...list, q: 'album:"M"' });
+    const expected = ['-M-', 'M'];
     assert.deepEqual(
       byPunctuation.albums.map((entry) => entry.album).sort(),
-      ['-M-'],
+      expected,
     );
     assert.deepEqual(
       byPlain.albums.map((entry) => entry.album).sort(),
-      ['-M-', 'M'],
+      expected,
     );
-    // Unquoted matching remains punctuation-insensitive.
-    assert.deepEqual(
+    // 1A: matching is punctuation-insensitive, but the two entries remain.
+    assert.equal(
       index
-        .queryAlbums({ ...list, q: 'album:-M-' })
-        .albums.map((entry) => entry.album)
-        .sort(),
-      ['-M-', 'M'],
+        .queryAlbums(list)
+        .albums.filter((entry) => expected.includes(entry.album)).length,
+      2,
     );
 
     const titles = (q: string) =>
@@ -103,50 +103,8 @@ test('quoted track and album terms preserve punctuation', async () => {
         .queryTracks({ ...list, q })
         .tracks.map((entry) => entry.title)
         .sort();
-    assert.deepEqual(titles('track:"Therapy?"'), ['Therapy?']);
+    assert.deepEqual(titles('track:"Therapy?"'), ['Therapy', 'Therapy?']);
     assert.deepEqual(titles('track:"Therapy"'), ['Therapy', 'Therapy?']);
-    assert.deepEqual(titles('"Therapy?"'), ['Therapy?']);
-
-    // A general quoted term searches exact track titles and album titles.
-    assert.deepEqual(
-      index
-        .queryAlbums({ ...list, q: '"Therapy?"' })
-        .albums.map((entry) => entry.album)
-        .sort(),
-      ['Singles'],
-    );
-  } finally {
-    index.close();
-  }
-});
-
-test('quoted punctuation matches the exact punctuation variant', async () => {
-  const rows = [album('Cathy‘s Album', 'Cathy')];
-  const tracks = [track(1, 'Cathy‘s Clown', 'Cathy‘s Album', 'Cathy', 1)];
-  const index = await SqliteIndex.build(rows, tracks, 1);
-  const list = {
-    q: '',
-    sort: 'added' as const,
-    order: 'desc' as const,
-    seed: 0,
-    offset: 0,
-    limit: 100,
-  };
-  try {
-    const titles = (q: string) =>
-      index
-        .queryTracks({ ...list, q })
-        .tracks.map((entry) => entry.title);
-    assert.deepEqual(titles('track:"‘"'), ['Cathy‘s Clown']);
-    assert.deepEqual(titles('track:"’"'), []);
-    assert.deepEqual(titles('"‘"'), ['Cathy‘s Clown']);
-
-    const albums = (q: string) =>
-      index
-        .queryAlbums({ ...list, q })
-        .albums.map((entry) => entry.album);
-    assert.deepEqual(albums('album:"‘"'), ['Cathy‘s Album']);
-    assert.deepEqual(albums('"‘"'), ['Cathy‘s Album']);
   } finally {
     index.close();
   }

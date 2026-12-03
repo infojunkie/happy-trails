@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AboutPerson, AboutResponse } from '../shared/types.js';
+import { SCHEMA_VERSION } from './indexMeta.js';
 
 interface RawPerson {
   name?: unknown;
@@ -77,6 +78,7 @@ function loadAbout(): AboutResponse {
   return {
     name: typeof pkg.name === 'string' ? pkg.name : 'happy-trails',
     version: typeof pkg.version === 'string' ? pkg.version : '',
+    schemaVersion: SCHEMA_VERSION,
     description: typeof pkg.description === 'string' ? pkg.description : '',
     author: person(pkg.author),
     contributors: people(pkg.contributors),

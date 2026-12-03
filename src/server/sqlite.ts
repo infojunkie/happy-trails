@@ -130,7 +130,6 @@ const SCHEMA_SQL = `
     track_only    INTEGER NOT NULL,
     search_text TEXT NOT NULL,
     search_album TEXT NOT NULL,
-    search_album_exact TEXT NOT NULL,
     search_artist TEXT NOT NULL,
     search_source TEXT NOT NULL,
     search_composer TEXT NOT NULL,
@@ -225,7 +224,6 @@ const SCHEMA_SQL = `
     track_series_names TEXT NOT NULL,
     track_series_keys  TEXT NOT NULL,
     search_title    TEXT NOT NULL,
-    search_title_exact TEXT NOT NULL,
     search_artist   TEXT NOT NULL,
     search_source   TEXT NOT NULL,
     search_composer TEXT NOT NULL,
@@ -714,38 +712,6 @@ function buildAlbumFilter(q: string): AlbumFilter {
       )`;
     }
 
-    // A quoted track/album term uses the punctuation-preserving columns.
-    if (
-      term.quoted &&
-      (term.field === 'track' ||
-        term.field === 'album' ||
-        term.field === 'all')
-    ) {
-      const exact = foldSearch(term.value).trim();
-      if (!exact || CONTROL_CHARS.test(exact)) return '0';
-
-      if (term.field === 'album') {
-        params.push(exact);
-        return `instr(a.search_album_exact, ?) > 0`;
-      }
-
-      const name = `exact_track_${ctes.length}`;
-      ctes.push(
-        `${name} AS MATERIALIZED (
-           SELECT album_id FROM tracks
-            WHERE instr(search_title_exact, ?) > 0
-         )`,
-      );
-      cteParams.push(exact);
-      const trackMatch = `EXISTS (
-        SELECT 1 FROM ${name} WHERE ${name}.album_id = a.id
-      )`;
-      if (term.field === 'track') return trackMatch;
-
-      params.push(exact);
-      return `(instr(a.search_album_exact, ?) > 0 OR ${trackMatch})`;
-    }
-
     // `track:` matches albums that contain a matching track title. The
     // track index is separate, so this uses its own FTS materialization.
     if (term.field === 'track') {
@@ -1225,10 +1191,9 @@ export class SqliteIndex {
       const insertAlbum = db.prepare(`
         INSERT INTO albums(
           key, album, artist, year, track_count, duration, latest, cover_path,
-          track_only, search_text, search_album, search_album_exact,
-          search_artist, search_source, search_composer,
-          album_rank, artist_rank, key_rank
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          track_only, search_text, search_album, search_artist, search_source,
+          search_composer, album_rank, artist_rank, key_rank
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       const insertTrack = db.prepare(`
         INSERT INTO tracks(
@@ -1236,10 +1201,9 @@ export class SqliteIndex {
           year, disc, track, duration, playable, date,
           genre_names, region_names, genre_keys, region_keys,
           track_series_names, track_series_keys,
-          search_title, search_title_exact,
-          search_artist, search_source, search_composer,
+          search_title, search_artist, search_source, search_composer,
           artist_rank, album_rank
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       const insertAlbumArtist = db.prepare(
         'INSERT INTO album_artists(album_id, position, artist) VALUES (?, ?, ?)',
@@ -1379,9 +1343,6 @@ export class SqliteIndex {
         const searchAlbum = foldAlnum(
           [acc.album, ...sourceAlbums].join(' '),
         );
-        const searchAlbumExact = foldSearch(
-          [acc.album, ...sourceAlbums].join(' '),
-        ).trim();
         const searchArtist = foldAlnum(
           [acc.artist, ...displayArtists, ...trackArtists].join(' '),
         );
@@ -1401,7 +1362,6 @@ export class SqliteIndex {
           acc.noAlbum ? 1 : 0,
           searchText,
           searchAlbum,
-          searchAlbumExact,
           searchArtist,
           searchSource,
           searchComposer,
@@ -1546,7 +1506,6 @@ export class SqliteIndex {
           JSON.stringify(trackSerieNames),
           JSON.stringify(trackSerieKeys),
           foldAlnum(row.title),
-          foldSearch(row.title).trim(),
           searchArtist,
           foldAlnum(sourceAlbum),
           foldAlnum(row.composer?.trim() ?? ''),
@@ -2035,32 +1994,6 @@ export class SqliteIndex {
              WHERE tag.value = ?
           )
         )`;
-      }
-
-      if (
-        term.quoted &&
-        (term.field === 'track' ||
-          term.field === 'album' ||
-          term.field === 'all')
-      ) {
-        const exact = foldSearch(term.value).trim();
-        if (!exact || CONTROL_CHARS.test(exact)) return '0';
-
-        const albumExact = `EXISTS (
-          SELECT 1 FROM albums al
-           WHERE al.id = t.album_id
-             AND instr(al.search_album_exact, ?) > 0
-        )`;
-        if (term.field === 'album') {
-          params.push(exact);
-          return albumExact;
-        }
-        if (term.field === 'track') {
-          params.push(exact);
-          return `instr(t.search_title_exact, ?) > 0`;
-        }
-        params.push(exact, exact);
-        return `(instr(t.search_title_exact, ?) > 0 OR ${albumExact})`;
       }
 
       const phrase = foldAlnum(term.value).trim();

@@ -10,10 +10,7 @@ import {
   type SearchNode,
 } from './searchQuery.js';
 
-type TrackFields = Record<SearchField, string> & {
-  trackExact: string;
-  albumExact: string;
-};
+type TrackFields = Record<SearchField, string>;
 
 // eslint-disable-next-line no-control-regex -- control characters are the point
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
@@ -91,10 +88,8 @@ function trackFields(
       ].join(' '),
     ),
     album: foldAlnum(albumText),
-    albumExact: foldSearch(albumText).trim(),
     artist: foldAlnum(allArtists),
     track: foldAlnum(track.title),
-    trackExact: foldSearch(track.title).trim(),
     genre:
       genreTags.length > 0 ? `\u0000${genreTags.join('\u0000')}\u0000` : '',
     region:
@@ -108,22 +103,6 @@ function trackFields(
 function matchesNode(node: SearchNode, fields: TrackFields): boolean {
   switch (node.kind) {
     case 'term': {
-      if (
-        node.quoted &&
-        (node.field === 'track' ||
-          node.field === 'album' ||
-          node.field === 'all')
-      ) {
-        const value = foldSearch(node.value).trim();
-        if (!value || CONTROL_CHARS.test(value)) return false;
-        if (node.field === 'track') return fields.trackExact.includes(value);
-        if (node.field === 'album') return fields.albumExact.includes(value);
-        return (
-          fields.trackExact.includes(value) ||
-          fields.albumExact.includes(value)
-        );
-      }
-
       if (
         node.field === 'genre' ||
         node.field === 'region' ||

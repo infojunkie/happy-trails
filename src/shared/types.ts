@@ -273,6 +273,8 @@ export interface AboutPerson {
 export interface AboutResponse {
   name: string;
   version: string;
+  /** Version of the SQLite search-index schema built by this release. */
+  schemaVersion: number;
   description: string;
   author: AboutPerson | null;
   contributors: AboutPerson[];

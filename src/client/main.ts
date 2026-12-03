@@ -35,7 +35,11 @@ import {
   type TrackSummary,
   type TracksResponse,
 } from '../shared/types.js';
-import { SEARCH_FIELDS } from '../shared/searchFields.js';
+import {
+  SEARCH_FIELD_ALIASES,
+  SEARCH_FIELDS,
+  type SearchField,
+} from '../shared/searchFields.js';
 import { artistSegments, foldSearch, regionKey } from '../shared/text.js';
 import { api, setUnauthorizedHandler } from './api.js';
 import { $, el } from './dom.js';
@@ -231,7 +235,7 @@ const searchDialogClose = $<HTMLButtonElement>('#search-dialog-close');
 const searchOperatorFields = $('#search-operator-fields');
 const searchHistoryHint = $('#search-history-hint');
 const searchFieldWrap = $('.search-field');
-const brand = $('.brand');
+const brand = $<HTMLAnchorElement>('.brand');
 const siteHeader = $('.site-header');
 const sortField = $('.sort-field');
 const sortButton = $<HTMLButtonElement>('#sort-button');
@@ -857,8 +861,124 @@ function renderSearchTrigger(): void {
 /** Render the compact operator legend from the parser's shared field list. */
 function renderSearchOperatorSummary(): void {
   searchOperatorFields.replaceChildren(
-    ...SEARCH_FIELDS.map((field) => el('code', { text: `${field}:` })),
+    ...SEARCH_FIELDS.map((field) => {
+      const button = el('button', {
+        class: 'search-operator-field',
+        type: 'button',
+        title: `Insert ${field}:`,
+        'aria-label': `Insert ${field}: in the search`,
+        text: `${field}:`,
+      });
+      button.addEventListener('click', () => insertSearchField(field));
+      return button;
+    }),
   );
+}
+
+/** Field prefixes accepted by the parser, so aliases count as fielded. */
+const SEARCH_FIELD_PREFIXES = new Set(Object.keys(SEARCH_FIELD_ALIASES));
+
+function nextNonSpaceIsOpenParen(query: string, from: number): boolean {
+  for (let cursor = from; cursor < query.length; cursor += 1) {
+    const character = query[cursor];
+    if (character === undefined) return false;
+    if (!/\s/.test(character)) return character === '(';
+  }
+  return false;
+}
+
+/** Index just past a quoted value, honoring backslash escapes. */
+function skipQuotedValue(query: string, index: number): number {
+  let cursor = index + 1;
+  while (cursor < query.length) {
+    const character = query[cursor];
+    if (character === '\\' && cursor + 1 < query.length) {
+      cursor += 2;
+      continue;
+    }
+    if (character === '"') return cursor + 1;
+    cursor += 1;
+  }
+  return cursor;
+}
+
+/**
+ * Start of the first term without a `field:` prefix, or null when every term
+ * is fielded. Parentheses and operators are skipped; a quoted phrase is one
+ * term, and its prefix is inserted outside the opening quote.
+ */
+function firstPlainTermStart(query: string): number | null {
+  let index = 0;
+  while (index < query.length) {
+    const character = query[index] ?? '';
+    if (/\s/.test(character) || character === '(' || character === ')') {
+      index += 1;
+      continue;
+    }
+
+    const termStart = index;
+    let cursor = index;
+    while (cursor < query.length && /[A-Za-z0-9_-]/.test(query[cursor] ?? '')) {
+      cursor += 1;
+    }
+    const fielded =
+      cursor > index &&
+      query[cursor] === ':' &&
+      SEARCH_FIELD_PREFIXES.has(query.slice(index, cursor).toLowerCase());
+    if (fielded) index = cursor + 1;
+
+    const valueStart = index;
+    if (query[index] === '"') {
+      index = skipQuotedValue(query, index);
+    } else {
+      while (
+        index < query.length &&
+        !/\s/.test(query[index] ?? '') &&
+        query[index] !== '(' &&
+        query[index] !== ')'
+      ) {
+        index += 1;
+      }
+    }
+
+    if (fielded) continue;
+
+    if (query[valueStart] !== '"') {
+      const value = query.slice(valueStart, index).toUpperCase();
+      if (value === 'AND' || value === 'OR') continue;
+      if (value === 'NOT' && nextNonSpaceIsOpenParen(query, index)) continue;
+    }
+    return termStart;
+  }
+  return null;
+}
+
+/**
+ * Prefix the first plain term in the draft with `field:`, or append the
+ * prefix when every term is already fielded. Appending leaves the caret after
+ * the new prefix; prefixing preserves the current selection.
+ */
+function insertSearchField(field: SearchField): void {
+  const draft = searchInput.value;
+  const selectionStart = searchInput.selectionStart ?? draft.length;
+  const selectionEnd = searchInput.selectionEnd ?? selectionStart;
+  const target = firstPlainTermStart(draft);
+  const prefix = `${field}:`;
+
+  if (target === null) {
+    const separator = draft.length === 0 || /\s$/.test(draft) ? '' : ' ';
+    searchInput.value = `${draft}${separator}${prefix}`;
+    const caret = searchInput.value.length;
+    searchInput.focus();
+    searchInput.setSelectionRange(caret, caret);
+    return;
+  }
+
+  searchInput.value = draft.slice(0, target) + prefix + draft.slice(target);
+  const shift = (position: number): number =>
+    position >= target ? position + prefix.length : position;
+  searchInput.focus();
+  searchInput.setSelectionRange(shift(selectionStart), shift(selectionEnd));
 }
 
 function setSearchMode(mode: SearchMode): void {
@@ -1003,7 +1123,7 @@ function renderAbout(info: AboutResponse): void {
   aboutContent.hidden = false;
   aboutError.hidden = true;
   aboutName.textContent = info.name;
-  aboutVersion.textContent = info.version;
+  aboutVersion.textContent = `${info.version} · schema ${info.schemaVersion}`;
   aboutDescription.textContent = info.description;
 
   aboutAuthor.replaceChildren(
@@ -2753,12 +2873,6 @@ function renderTrackResults(): void {
 }
 
 function updateSummary(): void {
-  const filtered =
-    state.q.length > 0 ||
-    state.selectedGenres.length > 0 ||
-    state.selectedRegions.length > 0 ||
-    state.selectedSeries.length > 0;
-
   if (state.searchMode === 'pins') {
     resultSummary.hidden = false;
     setSummary(`Showing ${formatCount(state.pins.length)} pins`);
@@ -2781,17 +2895,13 @@ function updateSummary(): void {
   resultSummary.hidden = false;
   if (state.searchMode === 'tracks') {
     setSummary(
-      filtered
-        ? `Showing ${formatCount(state.tracks.length)} / ${formatCount(state.trackTotal)} of ${formatCount(state.totalTracks)} tracks`
-        : `Showing ${formatCount(state.tracks.length)} / ${formatCount(state.totalTracks)} tracks`,
+      `Showing ${formatCount(state.tracks.length)} of ${formatCount(state.trackTotal)} tracks`,
     );
     return;
   }
 
   setSummary(
-    filtered
-      ? `Showing ${formatCount(state.albums.length)} / ${formatCount(state.total)} of ${formatCount(state.totalAlbums)} albums`
-      : `Showing ${formatCount(state.albums.length)} / ${formatCount(state.totalAlbums)} albums`,
+    `Showing ${formatCount(state.albums.length)} of ${formatCount(state.total)} albums`,
   );
   updatePlayAllButton();
 }
@@ -3797,6 +3907,43 @@ function navigateToSearch(value: string): void {
   renderSeries();
   renderActiveFilters();
   renderSearchTrigger();
+  window.scrollTo({ top: 0 });
+  void loadResults(true);
+}
+
+/** Return to the default albums listing without reloading the page. */
+function resetToHome(): void {
+  closeDialogWithoutHistory();
+  if (searchDialog.open) closeSearchDialog();
+  closeSortPanel();
+
+  albumAbort?.abort();
+  trackAbort?.abort();
+  playlistAbort?.abort();
+  pinAbort?.abort();
+  playlistHistoryPushed = false;
+
+  state.q = '';
+  state.sort = 'added';
+  state.order = 'desc';
+  state.seed = 0;
+  state.searchMode = 'albums';
+  state.selectedPlaylistId = null;
+  state.selectedPlaylist = null;
+  state.playlistTracks = [];
+  state.playlistTotal = 0;
+  state.pins = [];
+
+  searchInput.value = '';
+  syncSelectionsFromQuery();
+  updateSortControl();
+  renderSearchMode();
+  renderFacets();
+  renderRegions();
+  renderSeries();
+  renderActiveFilters();
+  renderSearchTrigger();
+  pushFilterState();
   window.scrollTo({ top: 0 });
   void loadResults(true);
 }
@@ -5473,6 +5620,21 @@ function bindEvents(): void {
     // A modal dialog owns Escape while it is open.
     if (document.querySelector('dialog[open]')) return;
     setCoverflowExpanded(false);
+  });
+
+  brand.addEventListener('click', (event) => {
+    // Let modified clicks and non-primary buttons use the real home URL.
+    if (
+      event.button !== 0 ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey
+    ) {
+      return;
+    }
+    event.preventDefault();
+    resetToHome();
   });
 
   modeAlbumsButton.addEventListener('click', () => setSearchMode('albums'));

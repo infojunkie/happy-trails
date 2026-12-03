@@ -69,6 +69,51 @@ test('desktop field opens an overlaid search dialog with the current query', asy
   }
 });
 
+test('clicking a field name edits the query draft', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.locator('.album-card').first()).toBeVisible();
+  const input = await openSearch(page);
+  const fieldButton = (name: string) =>
+    page
+      .locator('.search-operator-fields button', { hasText: `${name}:` })
+      .first();
+
+  // The first plain term is prefixed, skipping fielded terms.
+  await input.fill('album:"kind of blue" miles');
+  await fieldButton('artist').click();
+  await expect(input).toHaveValue('album:"kind of blue" artist:miles');
+
+  // A quoted phrase is one term; the prefix goes outside the quotes.
+  await input.fill('"abbey road"');
+  await fieldButton('album').click();
+  await expect(input).toHaveValue('album:"abbey road"');
+
+  // Operators are skipped and parentheses are transparent.
+  await input.fill('NOT(album:x beatles)');
+  await fieldButton('artist').click();
+  await expect(input).toHaveValue('NOT(album:x artist:beatles)');
+
+  // Aliases count as fielded too.
+  await input.fill('label:blue note');
+  await fieldButton('track').click();
+  await expect(input).toHaveValue('label:blue track:note');
+
+  // With every term fielded, append the field and put the caret after it.
+  await input.fill('album:x artist:y');
+  await fieldButton('genre').click();
+  await expect(input).toHaveValue('album:x artist:y genre:');
+  await expect(input).toBeFocused();
+  expect(
+    await input.evaluate(
+      (element) => (element as HTMLInputElement).selectionStart,
+    ),
+  ).toBe('album:x artist:y genre:'.length);
+
+  // The clicks edit the draft without submitting or closing the dialog.
+  await expect(page.locator('#search-dialog')).toBeVisible();
+  await expect(page.locator('#search-trigger')).toHaveValue('');
+});
+
 test('keyboard focus and the slash shortcut open the search dialog', async ({
   page,
 }) => {
