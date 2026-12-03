@@ -1039,6 +1039,17 @@ button.chip:hover {
   border-style: solid;
 }
 
+/* Pill rows always start at the inline start, including when they wrap. */
+.album-genres,
+.dialog-genres,
+.dialog-actions,
+.track-tags,
+.track-result-tags,
+.active-filters,
+.playlist-badges {
+  justify-content: flex-start;
+}
+
 .album-play {
   background: var(--accent);
   border-color: transparent;

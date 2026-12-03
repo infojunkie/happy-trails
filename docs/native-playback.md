@@ -179,7 +179,9 @@ apply to the fallback redirect.
 - Album-dialog Play respects the active track filter; the dialog closes when a
   native Play action starts so the footer is reachable.
 - Queue panel: current/next highlight, click-to-play, remove, clear, move
-  up/down buttons, and drag-and-drop reordering.
+  up/down buttons, and drag-and-drop reordering. The playing row scrolls into
+  view (centered where possible) when the track changes or the panel opens;
+  the first and last rows clamp to the list edges.
 - Stable queue item ids so editing does not lose the playing item.
 - Auto-advance with a preloaded next track; queue edits refresh the preload.
 - Deleting the playing item advances; deleting the last playing item selects

@@ -3891,13 +3891,13 @@ function renderAlbumCard(album: AlbumSummary): HTMLElement {
     tags.append(playLink);
   }
 
-  for (const name of album.series ?? []) {
-    tags.append(createSerieChip(name));
-  }
-  appendTagChips(tags, album.genres, album.regions, {
-    genres: 3,
-    regions: 2,
-  });
+  appendTagChips(
+    tags,
+    album.genres,
+    album.regions,
+    { genres: 3, regions: 2 },
+    (album.series ?? []).map(createSerieChip),
+  );
 
   return el(
     'article',
@@ -3971,13 +3971,15 @@ interface TagLimits {
 /**
  * Append genre and region chips to a container, hiding the overflow behind a
  * +N button. The container needs the `tag-list` class so the `chip-extra`
- * chips can be revealed by toggling `is-expanded`.
+ * chips can be revealed by toggling `is-expanded`. Extra chips, such as
+ * series names, are appended after the tags but before the +N control.
  */
 function appendTagChips(
   container: HTMLElement,
   genres: readonly string[],
   regions: readonly string[],
   limits: TagLimits,
+  extra: readonly HTMLElement[] = [],
 ): void {
   let hidden = 0;
   const append = (chip: HTMLElement, visible: boolean): void => {
@@ -3994,6 +3996,7 @@ function appendTagChips(
   regions.forEach((name, index) => {
     append(createRegionChip(name), index < limits.regions);
   });
+  container.append(...extra);
 
   if (hidden === 0) return;
 
@@ -4076,13 +4079,13 @@ function renderTrackResult(track: TrackSummary): HTMLElement {
   );
 
   const tags = el('div', { class: 'track-result-tags tag-list' });
-  for (const name of track.series ?? []) {
-    tags.append(createSerieChip(name));
-  }
-  appendTagChips(tags, track.genres, track.regions, {
-    genres: 2,
-    regions: 2,
-  });
+  appendTagChips(
+    tags,
+    track.genres,
+    track.regions,
+    { genres: 2, regions: 2 },
+    (track.series ?? []).map(createSerieChip),
+  );
 
   const play = playbackActionsAvailable()
     ? el(
@@ -4662,38 +4665,21 @@ function renderDialog(
     }),
   );
 
-  // Genres and regions share one wrapping row, regions following genres.
-  const tags = el('div', { class: 'dialog-genres tag-list' });
-  appendTagChips(tags, album.genres, album.regions, {
-    genres: 6,
-    regions: 6,
-  });
-  if (tags.childElementCount > 0) heading.append(tags);
-
-  const series = album.series ?? [];
-  if (series.length > 0) {
-    const serieChips = series.map((name) => {
-      const query = facetTerm('serie', name);
-      const chip = el(
-        'button',
-        {
-          class: 'chip chip-small chip-serie',
-          type: 'button',
-          title: `Search for ${query}`,
-          'aria-label': `Search for ${query}`,
-        },
-        el('span', { text: name }),
-      );
-      chip.addEventListener('click', () => navigateToSearch(query));
-      return chip;
-    });
-    heading.append(
-      el('div', { class: 'dialog-genres dialog-series' }, ...serieChips),
-    );
-  }
-
+  // Comments sit directly above the tag pills, below the album metadata.
   const comments = renderDialogComments(album.comments ?? []);
   if (comments) heading.append(comments);
+
+  // Genres, regions, and series share one wrapping row: regions follow
+  // genres, series follows regions, and the +N more control stays last.
+  const tags = el('div', { class: 'dialog-genres tag-list' });
+  appendTagChips(
+    tags,
+    album.genres,
+    album.regions,
+    { genres: 6, regions: 6 },
+    (album.series ?? []).map(createSerieChip),
+  );
+  if (tags.childElementCount > 0) heading.append(tags);
 
   const query = state.q.trim();
   const matchedCount = tracks

@@ -784,6 +784,107 @@ test('queue items can be reordered and removed; deleting the current item advanc
   );
 });
 
+test('the play queue centers the playing track and clamps at the ends', async ({
+  page,
+}) => {
+  await signIn(page);
+  await routeAudio(page);
+  // This queue fits one server page, so it never refills and rewrites the
+  // list while the test is checking scroll positions.
+  await page.goto(`/?q=${encodeURIComponent('artist:"the beatles"')}`);
+  await expect(page.locator('.album-card').first()).toBeVisible();
+  await page.locator('#play-all').click();
+  await expect(page.locator('#player-queue-count')).toHaveText('20');
+
+  await page.locator('#player-queue-toggle').click();
+  const list = page.locator('#player-queue-list');
+  const items = list.locator('.player-queue-item');
+  await expect(items).toHaveCount(20);
+
+  const centerOffset = () =>
+    list.evaluate((el) => {
+      const row = el.querySelector('.player-queue-item[aria-current="true"]');
+      if (!row) return Number.POSITIVE_INFINITY;
+      const listRect = el.getBoundingClientRect();
+      const rowRect = row.getBoundingClientRect();
+      return Math.abs(
+        rowRect.top +
+          rowRect.height / 2 -
+          (listRect.top + listRect.height / 2),
+      );
+    });
+
+  // The first track sits at the top: the list cannot scroll further up.
+  await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBe(0);
+
+  // Selecting a middle track scrolls it to the vertical center.
+  const middle = items.nth(9);
+  const middleTitle = await middle.locator('.player-queue-title').innerText();
+  await middle.locator('.player-queue-track').click();
+  await expect(page.locator('#player-title')).toHaveText(middleTitle);
+  await expect.poll(centerOffset).toBeLessThanOrEqual(2);
+
+  // Reopening the panel brings the playing row back into view.
+  await list.evaluate((el) => {
+    el.scrollTop = 0;
+  });
+  await page.locator('#player-queue-toggle').click();
+  await expect(page.locator('#player-queue-panel')).toBeHidden();
+  await page.locator('#player-queue-toggle').click();
+  await expect(page.locator('#player-queue-panel')).toBeVisible();
+  await expect.poll(centerOffset).toBeLessThanOrEqual(2);
+
+  // The last track clamps at the bottom and stays fully visible.
+  await items.last().locator('.player-queue-track').click();
+  await expect
+    .poll(() =>
+      list.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop),
+    )
+    .toBeLessThanOrEqual(1);
+  const lastVisible = await list.evaluate((el) => {
+    const row = el.querySelector('.player-queue-item[aria-current="true"]');
+    if (!row) return false;
+    const listRect = el.getBoundingClientRect();
+    const rowRect = row.getBoundingClientRect();
+    return (
+      rowRect.top >= listRect.top - 1 && rowRect.bottom <= listRect.bottom + 1
+    );
+  });
+  expect(lastVisible).toBe(true);
+});
+
+test('refilling a Play all queue keeps the playing row in view', async ({
+  page,
+}) => {
+  await signIn(page);
+  await routeAudio(page);
+  await page.goto('/?view=tracks');
+  await expect(page.locator('.track-result').first()).toBeVisible();
+  await page.locator('#play-all').click();
+  await expect(page.locator('#player-queue-count')).toHaveText('48');
+
+  await page.locator('#player-queue-toggle').click();
+  const list = page.locator('#player-queue-list');
+  const items = list.locator('.player-queue-item');
+
+  // Playing the last row of the first window refills it: history is trimmed
+  // and the playing row becomes the first row of the new window.
+  await items.last().locator('.player-queue-track').click();
+  const current = list.locator('.player-queue-item[aria-current="true"]');
+  await expect(current.locator('.player-queue-index')).toHaveText('1');
+  await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBe(0);
+  const visible = await list.evaluate((el) => {
+    const row = el.querySelector('.player-queue-item[aria-current="true"]');
+    if (!row) return false;
+    const listRect = el.getBoundingClientRect();
+    const rowRect = row.getBoundingClientRect();
+    return (
+      rowRect.top >= listRect.top - 1 && rowRect.bottom <= listRect.bottom + 1
+    );
+  });
+  expect(visible).toBe(true);
+});
+
 test('cover lightbox opens from album detail and dismisses via X, Escape, and backdrop', async ({
   page,
 }) => {

@@ -196,6 +196,8 @@ const audioHost = $('#player-audio');
 class Player {
   private queue: QueueItem[] = [];
   private currentUid: number | null = null;
+  /** Current track as of the last queue render, to detect track changes. */
+  private renderedCurrentUid: number | null = null;
   private uidSequence = 0;
   private readonly audios: [HTMLAudioElement, HTMLAudioElement];
   private currentSlot: 0 | 1 = 0;
@@ -616,6 +618,9 @@ class Player {
           libraryVersion: page.libraryVersion,
         });
         this.renderQueue();
+        // Trimming moves the playing row, without changing its uid, so the
+        // render cannot detect the change on its own.
+        if (trimCount > 0) this.scrollQueueToCurrent('auto');
         this.renderState();
         this.preloadNext();
         this.save();
@@ -1287,6 +1292,8 @@ class Player {
     queueToggle.setAttribute('aria-expanded', String(open));
     if (open) {
       this.renderQueue();
+      // Show the playing row immediately, without animating from the top.
+      this.scrollQueueToCurrent('auto');
       queuePanel.focus();
     }
   }
@@ -1585,6 +1592,37 @@ class Player {
     queueEmpty.hidden = rows.length > 0;
     clearButton.disabled = rows.length === 0;
     queueCountEl.textContent = String(rows.length);
+
+    const currentChanged = this.currentUid !== this.renderedCurrentUid;
+    this.renderedCurrentUid = this.currentUid;
+    if (currentChanged) this.scrollQueueToCurrent();
+  }
+
+  /**
+   * Center the playing row in the queue list. The scroll offset is clamped to
+   * the list's range, so the first and last few rows stay flush with the
+   * edges instead of leaving blank space above or below.
+   */
+  private scrollQueueToCurrent(behavior: ScrollBehavior = 'smooth'): void {
+    if (queuePanel.hidden) return;
+    const index = this.currentIndex;
+    const row = index >= 0 ? queueList.children[index] : null;
+    if (!(row instanceof HTMLElement)) return;
+
+    const listRect = queueList.getBoundingClientRect();
+    const rowRect = row.getBoundingClientRect();
+    const target =
+      queueList.scrollTop +
+      (rowRect.top - listRect.top) -
+      (queueList.clientHeight - rowRect.height) / 2;
+    const max = queueList.scrollHeight - queueList.clientHeight;
+    const reduceMotion = window.matchMedia(
+      '(prefers-reduced-motion: reduce)',
+    ).matches;
+    queueList.scrollTo({
+      top: Math.max(0, Math.min(target, max)),
+      behavior: reduceMotion ? 'auto' : behavior,
+    });
   }
 
   private renderState(): void {

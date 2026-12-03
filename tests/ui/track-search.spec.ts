@@ -260,6 +260,10 @@ test('track folder series show on track rows and filter in Tracks mode', async (
   await expect(row.locator('.track-result-title')).toHaveText(
     'World Sampler Track 1',
   );
+  // Series trails the genre and region pills, before any +N more control.
+  await expect(
+    row.locator('.track-result-tags .chip:not(.chip-more)').last(),
+  ).toHaveClass(/chip-serie/);
   const serieChip = row.locator('.track-result-tags .chip-serie');
   await expect(serieChip).toHaveText('Covers Collection');
 

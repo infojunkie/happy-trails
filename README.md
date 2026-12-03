@@ -82,8 +82,10 @@ design and current status.
   continues to playback after a successful login. The footer appears once a
   session is established and playback starts. Album Play queues the album; a
   track Play queues the whole album and starts at the clicked track. The queue supports
-  removing, reordering, clearing, and click-to-play, advances automatically with
-  a preloaded next track, and survives a page reload paused (the restored queue
+  removing, reordering, clearing, and click-to-play, keeps the playing row
+  scrolled into view (centered where possible) as tracks change, advances
+  automatically with a preloaded next track, and survives a page reload paused
+  (the restored queue
   appears after sign-in). Tracks whose format the browser cannot decode are
   marked with an unsupported-format warning and can use the Audio Station
   fallback. Clicking the album-dialog cover or the player-footer cover opens a
@@ -130,8 +132,9 @@ design and current status.
   without an extra label.
 - Long genre/region lists end in a clickable **+N more** pill in album cards,
   the album dialog, and track rows. It expands the list to every tag and
-  switches to **Show less** to collapse it again. Album cards also show their
-  series/label pills; clicking one searches `serie:"<name>"`.
+  switches to **Show less** to collapse it again. Album cards and track rows
+  also show their series/label pills after the genre/region pills; clicking
+  one searches `serie:"<name>"`.
 - Genre facet with facet search and multi-select. Counts follow the result
   mode: number of albums in Albums mode, number of tracks in Tracks mode. Each
   selection adds a `genre:"<name>"` term to the search bar.
@@ -220,10 +223,10 @@ design and current status.
   albums group tracks under their original disc labels, since disc numbers
   frequently collide across the source titles.
 - The album dialog header shows a pill for each series the album belongs to,
-  directly below the genre/region tags. Clicking a pill runs the equivalent
-  `serie:"<name>"` search.
+  on the same wrapping row as the genre/region tags, after the regions.
+  Clicking a pill runs the equivalent `serie:"<name>"` search.
 - Track comments are aggregated across an album's tracks, deduplicated, and
-  shown in the album dialog header beneath the tag and series pills. Absolute
+  shown in the album dialog header above the tag and series pills. Absolute
   `http(s)` URLs inside comments are clickable and open in a new tab.
 - Album covers from Synology AudioStation, proxied and cached by the server.
   Albums without covers keep the generated gradient/initials cover.

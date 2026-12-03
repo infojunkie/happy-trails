@@ -55,16 +55,16 @@ test('album dialog aggregates and deduplicates track comments and links URLs', a
   await expect(link).toHaveAttribute('target', '_blank');
   await expect(link).toBeVisible();
 
-  // Comments sit below the tag pills and above the Play/Artwork row.
-  await expect(page.locator('#album-dialog .dialog-actions')).toBeVisible();
+  // Comments sit above the tag pills, below the "Added" line.
   const previousClass = await comments.evaluate(
     (node) => node.previousElementSibling?.className ?? '',
   );
-  expect(previousClass).toContain('dialog-genres');
+  expect(previousClass).toContain('dialog-added');
   const nextClass = await comments.evaluate(
     (node) => node.nextElementSibling?.className ?? '',
   );
-  expect(nextClass).toContain('dialog-actions');
+  expect(nextClass).toContain('dialog-genres');
+  await expect(page.locator('#album-dialog .dialog-actions')).toBeVisible();
 
   await page.goto(`/?q=${encodeURIComponent('album:songhai')}`);
   await openAlbum(page, 'Songhai');
@@ -161,6 +161,10 @@ test('album cards show series pills and search the serie field', async ({
   });
   await expect(card).toBeVisible();
 
+  // Series trails the genre and region pills, before any +N more control.
+  await expect(
+    card.locator('.album-genres .chip:not(.chip-more)').last(),
+  ).toHaveClass(/chip-serie/);
   const pill = card.locator('.album-genres .chip-serie', {
     hasText: 'Blue Note',
   });
@@ -187,9 +191,15 @@ test('album dialog shows series pills and searches the serie field', async ({
     .click();
   await expect(page.locator('#album-dialog')).toBeVisible();
 
-  const pill = page.locator('#album-dialog .dialog-series .chip', {
-    hasText: 'Blue Note',
-  });
+  // Series shares the genre/region row, after the region pills.
+  const tagRow = page.locator('#album-dialog .dialog-heading > .dialog-genres');
+  await expect(tagRow).toHaveCount(1);
+  await expect(tagRow.locator('.chip')).toHaveText([
+    'Jazz',
+    'USA',
+    'Blue Note',
+  ]);
+  const pill = tagRow.locator('.chip-serie', { hasText: 'Blue Note' });
   await expect(pill).toBeVisible();
   await pill.click();
 
@@ -197,11 +207,11 @@ test('album dialog shows series pills and searches the serie field', async ({
   await expect(page.locator('#search')).toHaveValue('serie:"Blue Note"');
   await expectSummaryFor(page, { q: 'serie:"Blue Note"' });
 
-  // Albums without a series do not render the row.
+  // Albums without a series do not render series chips.
   await page.goto(`/?q=${encodeURIComponent('album:"abbey road"')}`);
   await expect(page.locator('.album-card').first()).toBeVisible();
   await openAlbum(page, 'Abbey Road');
-  await expect(page.locator('#album-dialog .dialog-series')).toHaveCount(0);
+  await expect(page.locator('#album-dialog .chip-serie')).toHaveCount(0);
 });
 
 test('album dialog genre and region chips activate filters', async ({ page }) => {
@@ -238,12 +248,9 @@ test('album dialog shows only tags specific to each track', async ({ page }) => 
   );
   await openAlbum(page, 'Putumayo - Family Gathering');
 
-  // The album header shows the union of all track tags. Series pills share the
-  // dialog-genres layout class, so scope to the tag row.
+  // The album header shows the union of all track tags.
   await expect(
-    page.locator(
-      '#album-dialog .dialog-heading > .dialog-genres:not(.dialog-series) .chip',
-    ),
+    page.locator('#album-dialog .dialog-heading > .dialog-genres .chip'),
   ).toHaveText(['Folk', 'Iceland', 'Denmark']);
 
   const icelandic = page.locator('#album-dialog .track-row', {
