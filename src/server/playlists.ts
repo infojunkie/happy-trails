@@ -142,11 +142,13 @@ function readSmartFile(file: string): Map<string, string> {
   }
 }
 
-/** Read the shared file and every AudioStation/<user>/playlists/smart.playlist. */
-function readSmartSnapshot(folder: string): SmartPlaylistSnapshot {
-  const shared = readSmartFile(path.join(folder, 'mt-daapd.playlist'));
+/** Read the shared file and every <user>/playlists/smart.playlist. */
+function readSmartSnapshot(
+  sharedFile: string,
+  usersRoot: string,
+): SmartPlaylistSnapshot {
+  const shared = readSmartFile(sharedFile);
   const personal = new Map<string, Map<string, string>>();
-  const usersRoot = path.join(folder, 'AudioStation');
   let entries: fs.Dirent[] = [];
   try {
     entries = fs.readdirSync(usersRoot, { withFileTypes: true });
@@ -215,6 +217,29 @@ function selectPersonalQueries(
     }
   }
   return bestScore > 0 && !tied ? best : undefined;
+}
+
+function accessState(
+  target: string,
+  expected: 'file' | 'directory',
+): string {
+  try {
+    const stat = fs.statSync(target);
+    if (expected === 'file' && !stat.isFile()) return 'not a file';
+    if (expected === 'directory' && !stat.isDirectory()) {
+      return 'not a directory';
+    }
+    fs.accessSync(
+      target,
+      expected === 'file'
+        ? fs.constants.R_OK
+        : fs.constants.R_OK | fs.constants.X_OK,
+    );
+    return 'readable';
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'missing';
+    return 'unreadable';
+  }
 }
 
 function playlistSummary(
@@ -301,6 +326,7 @@ export class PlaylistService {
   };
 
   constructor(
+    private readonly smartFile = config.smartPlaylistFile,
     private readonly smartFolder = config.smartPlaylistFolder,
   ) {
     this.serviceClient = config.dsm ? new DsmClient(config.dsm) : null;
@@ -309,6 +335,13 @@ export class PlaylistService {
         ? '[playlists] AudioStation playlists enabled'
         : '[playlists] AudioStation playlists disabled (no DSM service account)',
     );
+    if (this.serviceClient) {
+      console.log(
+        `[playlists] smart-playlist definitions: ` +
+          `shared file ${this.smartFile}: ${accessState(this.smartFile, 'file')}; ` +
+          `personal root ${this.smartFolder}: ${accessState(this.smartFolder, 'directory')}`,
+      );
+    }
   }
 
   /** Whether the service account can list shared playlists. */
@@ -405,7 +438,7 @@ export class PlaylistService {
     if (Date.now() - this.smartCache.loadedAt < SMART_FILE_TTL_MS) {
       return this.smartCache;
     }
-    this.smartCache = readSmartSnapshot(this.smartFolder);
+    this.smartCache = readSmartSnapshot(this.smartFile, this.smartFolder);
     return this.smartCache;
   }
 

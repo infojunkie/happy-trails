@@ -34,7 +34,7 @@ COPY --from=build /app/public ./public
 # at /data) to keep it off the writable container layer and reuse the index
 # across container restarts; it is rebuilt only when the database or build
 # signature changes.
-RUN mkdir -p /data/index && chown -R node:node /data
+RUN mkdir -p /data/index && chown -R node:node /data && chmod -R ugoa+w /data
 
 USER node
 

@@ -10,3 +10,6 @@ public/third-party-notices.txt
 *.log
 npm-debug.log*
 *.tar.gz
+happy-trails.env.txt
+happy-trails.sh
+index/

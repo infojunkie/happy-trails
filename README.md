@@ -54,9 +54,9 @@ design and current status.
   playlist detail is left alone to avoid disrupting the track list. Smart
   playlists show their translated query as a clickable control that fills the
   header search box and switches to Tracks mode. Shared definitions come from
-  `mt-daapd.playlist`; personal definitions come from
-  `AudioStation/<user_id>/playlists/smart.playlist` under
-  `SMART_PLAYLIST_FOLDER`. AudioStation's internal
+  `SMART_PLAYLIST_FILE`; personal definitions come from
+  `<user_id>/playlists/smart.playlist` under `SMART_PLAYLIST_FOLDER`.
+  AudioStation's internal
   `__SYNO_AUDIO_SHARED_SONGS__` playlist is always hidden. Signed-in
   users also get a top **Pinned** playlist section; pinned playlists are
   removed from the My/Shared sections below it.
@@ -341,6 +341,29 @@ The `/data` volume holds the persistent SQLite search index; the image sets
 [Index storage](#index-storage) for named volumes, host bind mounts, and the
 `:memory:` alternative.
 
+### NAS helper script
+
+`happy-trails.sh` builds the image if it is not already present and runs it
+with host networking. Set `HAPPY_TRAILS_FORCE_BUILD=1` to rebuild:
+
+```bash
+./happy-trails.sh
+```
+
+It mounts `./happy-trails.env.txt` as `/app/.env`, persists the index in the
+`./index` directory (created next to the script), and mounts the default
+smart-playlist locations read-only:
+
+- `/etc/mt-daapd.playlist`
+- `/volume1/@appdata/AudioStation`
+
+Override the host paths with `HAPPY_TRAILS_SMART_PLAYLIST_FILE` and
+`HAPPY_TRAILS_SMART_PLAYLIST_FOLDER`. The container is named `happy-trails`;
+override that with `HAPPY_TRAILS_CONTAINER`, or the index directory with
+`HAPPY_TRAILS_DATA_DIR`. Missing smart-playlist paths are skipped with a
+warning. The container runs as UID 1000, so `./index` must be writable by that
+user (for example, `sudo chown -R 1000:1000 index`).
+
 Notes:
 
 - The mounted `.env` is read from `/app/.env`. The container forces
@@ -526,7 +549,8 @@ All variables are optional; see [`.env.example`](.env.example).
 | `DSM_FRONTEND_URL` | value of `DSM_URL` | Synology DSM frontend URL for playback redirection. A full http(s) URL is used verbatim; empty falls back to `DSM_URL` / `DSADDR`. Otherwise use `:port` to keep the host the browser used and change only the port (for example `:5001`); path rewriting is not supported. With `:port`, the host must match `DSM_FRONTEND_ALLOWED_ORIGINS`. |
 | `DSM_FRONTEND_ALLOWED_ORIGINS` | — | Comma-separated exact origins the app is served from (`scheme://host[:port]`, no path), for example `https://mediatheque.example:8443,https://nas-local:8443`. Required when `DSM_FRONTEND_URL` is `:port`. A request whose `Host` (or `X-Forwarded-Host`, for proxies that rewrite it) matches an entry uses that origin; any other host disables the redirect. The entry's scheme is also used for the redirect, so list the scheme DSM is served under (normally the same as the app). `Origin` and `Referer` are never trusted for this. |
 | `DSM_USER` / `DSM_PASS` | — | Optional service account used for album covers, full-resolution original covers, artwork lookups, and shared playlists. It needs read access to the music share. Falls back to `DSUSER` / `DSPASSWD`; playback and personal playlists use each user's own sign-in. |
-| `SMART_PLAYLIST_FOLDER` | `/etc` | Root containing `mt-daapd.playlist` for shared smart playlists and `AudioStation/<user_id>/playlists/smart.playlist` for personal ones. Used only to display translated queries; missing files or folders are ignored. The signed-in user's folder is selected by matching their personal smart-playlist names, and conflicting definitions are omitted. |
+| `SMART_PLAYLIST_FILE` | `/etc/mt-daapd.playlist` | Shared smart-playlist definitions, used only to display translated queries. Missing or unreadable files are ignored. |
+| `SMART_PLAYLIST_FOLDER` | `/volume1/@appdata/AudioStation` | Root AudioStation appdata folder containing `<user_id>/playlists/smart.playlist` for personal smart playlists. The signed-in user's folder is selected by matching their personal smart-playlist names; conflicting definitions are omitted. Missing folders are ignored. |
 | `DSM_TLS_REJECT_UNAUTHORIZED` | `false` | Verify the NAS TLS certificate (the stock certificate is self-signed). |
 | `DSM_TIMEOUT_MS` | `10000` | Timeout for Synology requests. |
 | `COVER_CACHE_TTL_MS` | `86400000` | Server-side cover cache TTL. |
@@ -1404,10 +1428,10 @@ shared playlists only.
 }
 ```
 
-`query` is present for smart playlists when a definition is found under
-`SMART_PLAYLIST_FOLDER`: shared definitions in `mt-daapd.playlist`, personal
-definitions in `AudioStation/<user_id>/playlists/smart.playlist`. It uses the
-regular search syntax and is intended for display and click-through. Genre
+`query` is present for smart playlists when a definition is found: shared
+definitions in `SMART_PLAYLIST_FILE`, personal definitions in
+`<user_id>/playlists/smart.playlist` under `SMART_PLAYLIST_FOLDER`. It uses
+the regular search syntax and is intended for display and click-through. Genre
 values that the index classifies as countries/regions are translated to
 `region:` terms with the same detector. `path` has no index field, so
 `path includes "x"` is translated to

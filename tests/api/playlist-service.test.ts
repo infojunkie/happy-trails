@@ -56,14 +56,16 @@ test('the AudioStation shared-songs playlist cannot be opened directly', async (
   );
 });
 
-test('reads shared and personal smart definitions from the folder hierarchy', async () => {
+test('reads shared and personal smart definitions from separate roots', async () => {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'ht-smart-'));
   try {
+    const sharedFile = path.join(folder, 'mt-daapd.playlist');
     fs.writeFileSync(
-      path.join(folder, 'mt-daapd.playlist'),
+      sharedFile,
       '"Shared Smart" { composer includes "Bob Dylan" }',
     );
-    const userFolder = path.join(folder, 'AudioStation', '1026', 'playlists');
+    const usersRoot = path.join(folder, 'AudioStation');
+    const userFolder = path.join(usersRoot, '1026', 'playlists');
     fs.mkdirSync(userFolder, { recursive: true });
     fs.writeFileSync(
       path.join(userFolder, 'smart.playlist'),
@@ -95,7 +97,7 @@ test('reads shared and personal smart definitions from the folder hierarchy', as
       },
     };
 
-    const service = new PlaylistService(folder);
+    const service = new PlaylistService(sharedFile, usersRoot);
     const list = await service.list(smartSource, 'smart-folder', true);
     assert.equal(list.personal[0]?.query, 'region:"Brazil"');
     assert.equal(
@@ -143,7 +145,10 @@ test('personal smart playlists are fetched from the shared AudioStation library'
       };
     },
   };
-  const service = new PlaylistService('/nonexistent-smart-folder');
+  const service = new PlaylistService(
+    '/nonexistent-smart-file',
+    '/nonexistent-user-folder',
+  );
 
   await service.tracks(source, 'smart-library', smart.id, 0, 48);
   await service.tracks(source, 'normal-library', normal.id, 0, 48);
