@@ -5,6 +5,8 @@ export interface IndexWorkerData {
   version: number;
   /** Signature of the code/configuration that produced this build. */
   buildSignature: string;
+  /** Shared JSONL build log destination. */
+  buildLog?: { run: string; file: string };
 }
 
 export type IndexWorkerMessage =

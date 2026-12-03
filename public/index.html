@@ -736,8 +736,10 @@
                 parentheses group expressions.
               </li>
               <li>
-                Matching is case-, accent-, and ligature-insensitive, including
-                quoted phrases.
+                Matching is case-, accent-, and ligature-insensitive. Unquoted
+                terms ignore punctuation; quoted <code>track:</code> and
+                <code>album:</code> values preserve it. A quoted bare term
+                searches exact track and album titles only.
               </li>
             </ul>
 

@@ -7,6 +7,12 @@ import type {
   GenreFacet,
   LibraryStatus,
 } from '../shared/types.js';
+import {
+  buildEnvironment,
+  createBuildLogger,
+  resourceSnapshot,
+  type BuildLogger,
+} from './buildLog.js';
 import { config } from './config.js';
 import { loadLibraryFingerprint, loadLibraryRows } from './db.js';
 import { indexBuildSignature } from './indexMeta.js';
@@ -66,16 +72,27 @@ export class Library {
   async start(): Promise<void> {
     this.prepareIndexStorage();
     this.buildSignature = indexBuildSignature();
+    const log = createBuildLogger(randomUUID(), 'main');
+    log.event('build', 'startup', {
+      ...buildEnvironment(),
+      ...resourceSnapshot(),
+    });
 
     // Reuse the persisted index when it was built by this code and
     // configuration, and let the normal change checker decide whether the
     // database moved while the app was down.
-    if (this.restoreIndex()) {
+    if (this.restoreIndex(log)) {
+      log.event('build', 'reuse', {
+        albums: this.index?.albumCount,
+        tracks: this.index?.trackCount,
+        version: this.version,
+        ...resourceSnapshot(),
+      });
       this.schedule(0);
       return;
     }
 
-    await this.rebuild();
+    await this.rebuild('startup', log);
     this.lastCheckedAt = new Date();
     this.schedule(this.index ? config.checkIntervalMs : 15_000);
   }
@@ -192,13 +209,28 @@ export class Library {
    * configuration. Returns false when there is no usable file, in which case
    * the caller performs a full build.
    */
-  private restoreIndex(): boolean {
-    if (config.indexDbDir === null) return false;
+  private restoreIndex(logger?: BuildLogger): boolean {
+    if (config.indexDbDir === null) {
+      logger?.event('index', 'restore_check', { result: 'memory' });
+      return false;
+    }
     const databasePath = this.indexDatabasePath();
-    if (!fs.existsSync(databasePath)) return false;
+    if (!fs.existsSync(databasePath)) {
+      logger?.event('index', 'restore_check', {
+        result: 'missing',
+        databasePath,
+      });
+      return false;
+    }
 
+    const openEnd = logger?.time('index.open_existing', { databasePath });
     const index = SqliteIndex.openExisting(databasePath, this.buildSignature);
+    openEnd?.({ restored: index !== null });
     if (!index) {
+      logger?.event('index', 'restore_check', {
+        result: 'incompatible',
+        databasePath,
+      });
       console.warn(
         `[library] existing index ${databasePath} is incomplete or incompatible; rebuilding`,
       );
@@ -208,6 +240,14 @@ export class Library {
     this.index = index;
     this.fingerprint = index.fingerprint;
     this.version = index.version;
+    logger?.event('index', 'restore_check', {
+      result: 'reused',
+      databasePath,
+      version: index.version,
+      albums: index.albumCount,
+      tracks: index.trackCount,
+      databaseBytes: index.databaseBytes,
+    });
     const memory = process.memoryUsage();
     console.log(
       `[library] version ${index.version}: reused ${index.albumCount} albums ` +
@@ -241,19 +281,34 @@ export class Library {
    * Build a new index. In file-backed mode the work happens in a worker
    * thread; `:memory:` databases cannot cross threads and stay in-process.
    */
-  private async buildIndex(version: number): Promise<{
+  private async buildIndex(
+    version: number,
+    logger?: BuildLogger,
+  ): Promise<{
     index: SqliteIndex;
     fingerprint: string;
     builtInWorker: boolean;
   }> {
     if (config.indexDbDir === null) {
-      const { albums, tracks, fingerprint } = await loadLibraryRows();
+      const loadEnd = logger?.time('postgres.load');
+      const { albums, tracks, fingerprint } = await loadLibraryRows(
+        logger,
+      );
+      loadEnd?.({
+        albums: albums.length,
+        tracks: tracks.length,
+        ...resourceSnapshot(),
+      });
       const index = await SqliteIndex.build(
         albums,
         tracks,
         version,
         ':memory:',
-        { fingerprint, buildSignature: this.buildSignature },
+        {
+          fingerprint,
+          buildSignature: this.buildSignature,
+          ...(logger ? { logger } : {}),
+        },
       );
       return { index, fingerprint, builtInWorker: false };
     }
@@ -261,15 +316,24 @@ export class Library {
     const buildPath = this.buildDatabasePath();
     let index: SqliteIndex | null = null;
     try {
-      await this.buildInWorker(buildPath, version);
+      await this.buildInWorker(buildPath, version, logger);
+      const validateEnd = logger?.time('index.validate', {
+        buildPath,
+      });
       index = SqliteIndex.openExisting(buildPath, this.buildSignature);
+      validateEnd?.({ valid: index !== null });
       if (!index) {
         throw new Error('The built index failed validation');
       }
       // Publish atomically. The previous index keeps its open handle while
       // the directory entry is replaced; its connection is closed after the
       // swap in `rebuild()`.
+      const publishEnd = logger?.time('index.publish', {
+        buildPath,
+        databasePath: this.indexDatabasePath(),
+      });
       fs.renameSync(buildPath, this.indexDatabasePath());
+      publishEnd?.();
       return { index, fingerprint: index.fingerprint, builtInWorker: true };
     } catch (error) {
       index?.persist();
@@ -288,12 +352,21 @@ export class Library {
   private buildInWorker(
     databasePath: string,
     version: number,
+    logger?: BuildLogger,
   ): Promise<Extract<IndexWorkerMessage, { ok: true }>> {
+    logger?.event('worker', 'spawn', {
+      databasePath,
+      version,
+      ...resourceSnapshot(),
+    });
     const worker = new Worker(INDEX_WORKER_URL, {
       workerData: {
         databasePath,
         version,
         buildSignature: this.buildSignature,
+        ...(logger
+          ? { buildLog: { run: logger.run, file: logger.file } }
+          : {}),
       } satisfies IndexWorkerData,
     });
     this.worker = worker;
@@ -346,13 +419,25 @@ export class Library {
     });
   }
 
-  private async rebuild(): Promise<void> {
+  private async rebuild(
+    trigger: 'startup' | 'change' | 'retry' = 'change',
+    existingLog?: BuildLogger,
+  ): Promise<void> {
     if (this.rebuilding) return;
     this.rebuilding = true;
     const started = Date.now();
+    const log =
+      existingLog ?? createBuildLogger(randomUUID(), 'main');
 
     try {
       const version = this.version + 1;
+      log.event('build', 'trigger', {
+        trigger,
+        version,
+        storage: config.indexDbDir === null ? 'memory' : 'file',
+        buildSignature: this.buildSignature,
+        ...resourceSnapshot(),
+      });
       if (config.indexDbDir !== null) {
         console.log(
           `[library] version ${version}: building index in a worker`,
@@ -360,7 +445,7 @@ export class Library {
       }
 
       const { index, fingerprint, builtInWorker } =
-        await this.buildIndex(version);
+        await this.buildIndex(version, log);
 
       const previous = this.index;
       this.index = index;
@@ -373,14 +458,33 @@ export class Library {
         config.indexDbDir === null
           ? 'in memory'
           : `on disk${builtInWorker ? ', built in a worker' : ''}`;
+      const durationMs = Date.now() - started;
+      log.event('build', 'success', {
+        trigger,
+        version,
+        durationMs,
+        albums: index.albumCount,
+        tracks: index.trackCount,
+        databaseBytes: index.databaseBytes,
+        builtInWorker,
+        storage,
+        ...resourceSnapshot(),
+      });
       console.log(
         `[library] version ${version}: indexed ${index.albumCount} albums ` +
-          `and ${index.trackCount} tracks in ${Date.now() - started} ms ` +
+          `and ${index.trackCount} tracks in ${durationMs} ms ` +
           `(SQLite ${Math.round(index.databaseBytes / 1024 / 1024)} MB ` +
           `${storage}, RSS ${Math.round(memory.rss / 1024 / 1024)} MB)`,
       );
     } catch (error) {
       this.lastError = describeError(error);
+      log.event('build', 'error', {
+        trigger,
+        durationMs: Date.now() - started,
+        message: this.lastError,
+        stack: error instanceof Error ? error.stack : undefined,
+        ...resourceSnapshot(),
+      });
       console.error('[library] rebuild failed:', error);
     } finally {
       this.rebuilding = false;
@@ -393,14 +497,21 @@ export class Library {
     this.lastCheckedAt = new Date();
 
     try {
+      const checkStarted = performance.now();
       const current = await loadLibraryFingerprint();
       if (this.index && current === this.fingerprint) {
         this.lastError = null;
         return;
       }
 
+      const log = createBuildLogger(randomUUID(), 'main');
+      log.event('build', 'fingerprint_change', {
+        hadIndex: this.index !== null,
+        fingerprintCheckMs: Math.round(performance.now() - checkStarted),
+        ...resourceSnapshot(),
+      });
       console.log('[library] change detected; rebuilding index');
-      await this.rebuild();
+      await this.rebuild(this.index ? 'change' : 'retry', log);
     } catch (error) {
       this.lastError = describeError(error);
       console.error('[library] change check failed:', error);

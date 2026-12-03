@@ -321,7 +321,14 @@ export function parseSearchQuery(input: string): SearchNode | null {
     keywords.push(token.value);
   }
   if (keywordOnly) {
-    return { kind: 'term', field: 'all', value: keywords.join(' '), quoted: true };
+    // The joined value keeps phrase semantics, but `quoted` only marks
+    // explicitly quoted input so punctuation-sensitive matching stays opt-in.
+    return {
+      kind: 'term',
+      field: 'all',
+      value: keywords.join(' '),
+      quoted: false,
+    };
   }
 
   return new Parser(tokens).parse();

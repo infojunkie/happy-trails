@@ -495,6 +495,12 @@ the OS page cache holds the file and is reclaimable. `:memory:` mode peaks
 around 920 MB RSS. Query latency is effectively the same once the file is in
 page cache.
 
+Every build appends JSONL diagnostics to `INDEX_BUILD_LOG_FILE` (by default
+`index-build.log` beside the index). The log records whether an existing index
+was reused or why it was rejected, PostgreSQL and SQLite phase timings, row
+counts, FTS rebuild times, progress/resource snapshots, and errors. It contains
+no library contents or credentials.
+
 ## Configuration
 
 All variables are optional; see [`.env.example`](.env.example).
@@ -512,6 +518,7 @@ All variables are optional; see [`.env.example`](.env.example).
 | `MUSIC_TABLE` | `music` | Table to read. Must be a plain identifier. |
 | `TRACK_TABLE` | `track` | Table used to map a music path to an AudioStation cover id. |
 | `INDEX_DB_DIR` | `$TMPDIR/happy-trails-index` | Directory for the on-disk SQLite search index. The index is stored as `happy-trails-index.sqlite` and reused across restarts while its fingerprint and build signature are current. Must be writable and on a local filesystem; use a dedicated directory per running instance. Set to `:memory:` to keep the index in RAM (rebuilt every start). See [Index storage](#index-storage). |
+| `INDEX_BUILD_LOG_FILE` | `INDEX_DB_DIR/index-build.log` | Append-only JSONL diagnostics for index builds: trigger/restore reason, query and SQLite phase timings, row counts, FTS rebuild times, memory/CPU/disk snapshots, and errors. Contains no library contents or credentials. |
 | `DSM_URL` | — | Synology DSM base URL; required for user sign-in, native streaming, and album covers. Falls back to `DSADDR`. |
 | `NATIVE_PLAYBACK_ENABLED` | `true` | Expose `GET /api/stream/:id` for the native player. Requires `DSM_URL`. Set to `false` to use the Audio Station handoff only. |
 | `AUDIO_STATION_FALLBACK_ENABLED` | `true` | Keep the Audio Station handoff available as a fallback. Also requires a resolved `DSM_FRONTEND_URL` (or `DSM_URL`). |
@@ -1244,15 +1251,15 @@ quoted value is matched as a contiguous phrase rather than as separate words.
 
 | Field | Matches |
 | --- | --- |
-| `album` | Merged album title and all raw source titles. |
+| `album` | Merged album title and all raw source titles. Quoted values use the punctuation-preserving exact album field. |
 | `artist` | Effective album artist, parsed artists, and track-level artists in Albums mode; the track artist or album artist in Tracks mode. |
-| `track` | Track titles. In Albums mode, returns albums that contain a matching track. |
+| `track` | Track titles. In Albums mode, returns albums that contain a matching track. Quoted values use the punctuation-preserving exact track field. |
 | `genre` | Genre tags, excluding country/region tags, matched exactly (`genres` is an alias). |
 | `region` | Country/region tags from the genre column, matched exactly (`regions` is an alias). |
 | `serie` | Series/label names from `{...}` groups split on `/`, the first matching `SERIES_ALLOWLIST` entry for a title without braces, and (in Tracks mode) a track's `TRACKS_FOLDERS` series. Matched exactly. Albums whose title contains a `SERIES_DENYLIST` entry are omitted entirely. `label` is an alias. |
 | `composer` | Composer tag values from the FLAC/ID3 metadata (`composers` is an alias). |
 | `source` | Raw source titles only, such as multi-CD labels (`disc` is an alias). In Tracks mode, this track's raw source title. |
-| `all` / `any` | All indexed fields, equivalent to a bare term. |
+| `all` / `any` | All indexed fields, equivalent to a bare term. A quoted bare/all term searches the exact track and album title fields only. |
 
 In Tracks mode, terms are evaluated per track. `genre:` and `region:` match
 each track's own tags, while `serie:` matches the album's series or the
@@ -1268,9 +1275,12 @@ adjacent terms are implicitly ANDed. Operators are case-insensitive; `AND`
 binds more tightly than `OR`; parentheses group expressions. `NOT(...)`
 excludes everything matching the parenthesized expression; the parentheses are
 required so a literal word `NOT` stays searchable. `NOT` can be nested and
-combined like any other primary. Matching is case-, accent-, ligature-, and
-punctuation-insensitive, including quoted phrases. Spaces remain word
-separators.
+combined like any other primary. Matching is case-, accent-, and
+ligature-insensitive. Unquoted terms are punctuation-insensitive. Quoted
+`track:` and `album:` values use punctuation-preserving exact fields, so
+`track:"Cathy‘s Clown"` preserves the curly apostrophe. A quoted bare term
+searches only those exact track and album fields; quoted values in other fields
+remain punctuation-insensitive. Spaces remain word separators.
 
 ```text
 album:"abbey road"
@@ -1617,6 +1627,7 @@ happy-trails/
 │   │   ├── about.ts      package.json metadata for the Help dialog
 │   │   ├── app.ts        Express routes and static files
 │   │   ├── artists.ts    Configurable multi-artist parser
+│   │   ├── buildLog.ts   JSONL index-build timing and resource logger
 │   │   ├── artwork.ts    FileStation PDF listing and original-cover lookup/streaming
 │   │   ├── config.ts     Environment configuration
 │   │   ├── covers.ts     Bounded cover cache and cover lookup

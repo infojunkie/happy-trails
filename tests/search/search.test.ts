@@ -82,7 +82,7 @@ test('parser understands fielded terms, phrases, operators, and parentheses', ()
     kind: 'term',
     field: 'all',
     value: 'abbey road',
-    quoted: true,
+    quoted: false,
   });
   assert.equal(parseSearchQuery('abbey AND road')?.kind, 'and');
   assert.deepEqual(parseSearchQuery('composers:jobim'), {
@@ -119,19 +119,19 @@ test('parser understands fielded terms, phrases, operators, and parentheses', ()
     kind: 'term',
     field: 'all',
     value: 'foo:bar',
-    quoted: true,
+    quoted: false,
   });
   assert.deepEqual(parseSearchQuery('all:abbey'), {
     kind: 'term',
     field: 'all',
     value: 'abbey',
-    quoted: true,
+    quoted: false,
   });
   assert.deepEqual(parseSearchQuery('all:abbey road'), {
     kind: 'term',
     field: 'all',
     value: 'abbey road',
-    quoted: true,
+    quoted: false,
   });
   assert.deepEqual(parseSearchQuery('NOT(album:road)'), {
     kind: 'not',
@@ -176,7 +176,7 @@ test('parser understands fielded terms, phrases, operators, and parentheses', ()
     kind: 'term',
     field: 'all',
     value: 'NOT',
-    quoted: true,
+    quoted: false,
   });
   assert.deepEqual(parseSearchQuery('album:NOT'), {
     kind: 'term',
@@ -444,11 +444,11 @@ test('search folding ignores punctuation but keeps spaces', () => {
   assert.equal(foldAlnum('!!!'), '!!!');
 });
 
-test('album and artist matching ignores punctuation', () => {
+test('quoted album matching preserves punctuation; artists stay lenient', () => {
   const bySlash = query({ q: 'album:"Getz/Gilberto"' });
   const byPlain = query({ q: 'album:"GetzGilberto"' });
-  assert.deepEqual(keys(byPlain.albums), keys(bySlash.albums));
-  assert.ok(byPlain.albums.some((album) => album.album === 'Getz/Gilberto'));
+  assert.ok(bySlash.albums.some((album) => album.album === 'Getz/Gilberto'));
+  assert.deepEqual(byPlain.albums, []);
 
   const artist = query({ q: 'artist:"Earth Wind Fire"' });
   const artistPunct = query({ q: 'artist:"Earth, Wind & Fire"' });

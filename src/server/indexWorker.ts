@@ -1,4 +1,9 @@
 import { parentPort, workerData } from 'node:worker_threads';
+import {
+  buildEnvironment,
+  createBuildLogger,
+  resourceSnapshot,
+} from './buildLog.js';
 import { loadLibraryRows, pool } from './db.js';
 import type {
   IndexWorkerData,
@@ -12,18 +17,36 @@ import { SqliteIndex } from './sqlite.js';
  * the previous index and publishes the new file when this worker succeeds.
  */
 async function main(): Promise<void> {
-  const { databasePath, version, buildSignature } =
+  const { databasePath, version, buildSignature, buildLog } =
     workerData as IndexWorkerData;
+  const log = buildLog
+    ? createBuildLogger(buildLog.run, 'worker', buildLog.file)
+    : null;
+  const started = performance.now();
   let message: IndexWorkerMessage | undefined;
+  log?.event('build', 'worker_start', {
+    version,
+    ...buildEnvironment(),
+    ...resourceSnapshot(),
+  });
 
   try {
-    const { albums, tracks, fingerprint } = await loadLibraryRows();
+    const loadEnd = log?.time('postgres.load');
+    const { albums, tracks, fingerprint } = await loadLibraryRows(
+      log ?? undefined,
+    );
+    loadEnd?.({
+      albums: albums.length,
+      tracks: tracks.length,
+      ...resourceSnapshot(),
+    });
+
     const index = await SqliteIndex.build(
       albums,
       tracks,
       version,
       databasePath,
-      { fingerprint, buildSignature },
+      { fingerprint, buildSignature, ...(log ? { logger: log } : {}) },
     );
     message = { ok: true };
     // Keep the file for the main thread; close only this connection.
@@ -33,8 +56,21 @@ async function main(): Promise<void> {
       ok: false,
       error: error instanceof Error ? error.message : String(error),
     };
+    log?.event('build', 'worker_error', {
+      durationMs: Math.round(performance.now() - started),
+      message: error instanceof Error ? error.message : String(error),
+      stack: error instanceof Error ? error.stack : undefined,
+      ...resourceSnapshot(),
+    });
   } finally {
+    const poolEnd = log?.time('postgres.pool_end');
     await pool.end().catch(() => undefined);
+    poolEnd?.();
+    log?.event('build', 'worker_end', {
+      ok: message?.ok === true,
+      durationMs: Math.round(performance.now() - started),
+      ...resourceSnapshot(),
+    });
   }
 
   parentPort?.postMessage(

@@ -5,6 +5,10 @@ import {
   trackSeriesForPath,
   trackTable,
 } from './config.js';
+import {
+  resourceSnapshot,
+  type BuildLogger,
+} from './buildLog.js';
 
 const { Pool } = pg;
 
@@ -277,25 +281,43 @@ function formatFingerprint(row: FingerprintRow | undefined): string {
  * The track result is one row per `music` row (~400k in production), so it
  * dominates the build's peak memory.
  */
-export async function loadLibraryRows(): Promise<{
+export async function loadLibraryRows(logger?: BuildLogger): Promise<{
   albums: AlbumRow[];
   tracks: TrackIndexRow[];
   fingerprint: string;
 }> {
+  const connectEnd = logger?.time('postgres.connect');
   const client = await pool.connect();
+  connectEnd?.();
   try {
+    const beginEnd = logger?.time('postgres.begin');
     await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+    beginEnd?.();
+
+    const albumsEnd = logger?.time('postgres.album');
     const albums = await client.query<AlbumRow>(ALBUM_QUERY, [
       config.tracksFolders.map((folder) => folder.prefix),
       config.ignoreFolders,
     ]);
+    albumsEnd?.({ rows: albums.rows.length });
+
+    const tracksEnd = logger?.time('postgres.tracks');
     const tracks = await client.query<TrackIndexRow>(TRACK_INDEX_QUERY, [
       config.ignoreFolders,
     ]);
+    tracksEnd?.({ rows: tracks.rows.length });
+
+    const fingerprintEnd = logger?.time('postgres.fingerprint');
     const fingerprint = await client.query<FingerprintRow>(FINGERPRINT_QUERY, [
       config.ignoreFolders,
     ]);
+    fingerprintEnd?.({ rows: fingerprint.rows.length });
+
+    const commitEnd = logger?.time('postgres.commit');
     await client.query('COMMIT');
+    commitEnd?.();
+
+    const transformEnd = logger?.time('postgres.transform_tracks');
     // Resolve the folder series here so the SQLite builder receives a plain
     // per-track list and does not need the path or config.
     const trackRows = tracks.rows.map((row) => {
@@ -306,6 +328,8 @@ export async function loadLibraryRows(): Promise<{
         ? { ...rest, track_series: trackSeries }
         : rest;
     });
+    transformEnd?.({ rows: trackRows.length });
+
     return {
       albums: albums.rows,
       tracks: trackRows,
@@ -317,6 +341,10 @@ export async function loadLibraryRows(): Promise<{
     } catch {
       // The transaction may not have started.
     }
+    logger?.event('postgres.load', 'error', {
+      message: error instanceof Error ? error.message : String(error),
+      ...resourceSnapshot(),
+    });
     throw error;
   } finally {
     client.release();

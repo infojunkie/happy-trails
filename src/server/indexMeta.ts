@@ -11,7 +11,7 @@ import { config } from './config.js';
  * below also covers the server/shared source, so build-logic changes
  * invalidate a persisted index without relying on a manual bump alone.
  */
-export const SCHEMA_VERSION = 15;
+export const SCHEMA_VERSION = 16;
 
 /** Metadata stored in the index's `meta` table and read back on startup. */
 export interface IndexMeta {

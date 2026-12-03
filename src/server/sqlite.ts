@@ -18,6 +18,7 @@ import {
   SCHEMA_VERSION,
   type IndexMeta,
 } from './indexMeta.js';
+import { resourceSnapshot, type BuildLogger } from './buildLog.js';
 import { isRegionTag } from './regions.js';
 import {
   albumKey,
@@ -73,6 +74,8 @@ export interface BuildOptions {
   fingerprint?: string;
   /** Signature of the code/configuration that produced the build. */
   buildSignature?: string;
+  /** Optional JSONL build logger. */
+  logger?: BuildLogger;
 }
 
 export interface TracksResult {
@@ -127,6 +130,7 @@ const SCHEMA_SQL = `
     track_only    INTEGER NOT NULL,
     search_text TEXT NOT NULL,
     search_album TEXT NOT NULL,
+    search_album_exact TEXT NOT NULL,
     search_artist TEXT NOT NULL,
     search_source TEXT NOT NULL,
     search_composer TEXT NOT NULL,
@@ -221,6 +225,7 @@ const SCHEMA_SQL = `
     track_series_names TEXT NOT NULL,
     track_series_keys  TEXT NOT NULL,
     search_title    TEXT NOT NULL,
+    search_title_exact TEXT NOT NULL,
     search_artist   TEXT NOT NULL,
     search_source   TEXT NOT NULL,
     search_composer TEXT NOT NULL,
@@ -709,6 +714,38 @@ function buildAlbumFilter(q: string): AlbumFilter {
       )`;
     }
 
+    // A quoted track/album term uses the punctuation-preserving columns.
+    if (
+      term.quoted &&
+      (term.field === 'track' ||
+        term.field === 'album' ||
+        term.field === 'all')
+    ) {
+      const exact = foldSearch(term.value).trim();
+      if (!exact || CONTROL_CHARS.test(exact)) return '0';
+
+      if (term.field === 'album') {
+        params.push(exact);
+        return `instr(a.search_album_exact, ?) > 0`;
+      }
+
+      const name = `exact_track_${ctes.length}`;
+      ctes.push(
+        `${name} AS MATERIALIZED (
+           SELECT album_id FROM tracks
+            WHERE instr(search_title_exact, ?) > 0
+         )`,
+      );
+      cteParams.push(exact);
+      const trackMatch = `EXISTS (
+        SELECT 1 FROM ${name} WHERE ${name}.album_id = a.id
+      )`;
+      if (term.field === 'track') return trackMatch;
+
+      params.push(exact);
+      return `(instr(a.search_album_exact, ?) > 0 OR ${trackMatch})`;
+    }
+
     // `track:` matches albums that contain a matching track title. The
     // track index is separate, so this uses its own FTS materialization.
     if (term.field === 'track') {
@@ -1070,8 +1107,26 @@ export class SqliteIndex {
     databasePath = ':memory:',
     options: BuildOptions = {},
   ): Promise<SqliteIndex> {
+    const log = options.logger;
+    const buildStarted = performance.now();
+    log?.event('sqlite.build', 'start', {
+      albumRows: rows.length,
+      trackRows: trackRows.length,
+      storage: databasePath === ':memory:' ? 'memory' : 'file',
+      ...resourceSnapshot(),
+    });
+
+    const aggregateEnd = log?.time('sqlite.aggregate_albums', {
+      rows: rows.length,
+    });
     const { accumulators, genreDisplayNames, regionDisplayNames } =
       await accumulateAlbums(rows);
+    aggregateEnd?.({
+      albums: accumulators.size,
+      genres: genreDisplayNames.size,
+      regions: regionDisplayNames.size,
+      ...resourceSnapshot(),
+    });
     // Library does not need the raw rows after parsing. Releasing them here
     // keeps the peak heap closer to the size of the SQLite database.
     rows.length = 0;
@@ -1096,22 +1151,64 @@ export class SqliteIndex {
     // album artist), so rank that value separately from the album artists.
     const trackArtistNames = trackRows.map((row) => effectiveTrackArtist(row));
 
+    const rankAlbumsEnd = log?.time('sqlite.rank_albums', {
+      values: albumNames.length,
+    });
     const albumRanks = rankValues(albumNames, foldAlnum);
+    rankAlbumsEnd?.();
+
+    const rankArtistsEnd = log?.time('sqlite.rank_artists', {
+      values: artistNames.length,
+    });
     const artistRanks = rankValues(artistNames, foldAlnum);
+    rankArtistsEnd?.();
+
+    const keysEnd = log?.time('sqlite.rank_keys', {
+      values: keyValues.length,
+    });
     const keyRanks = rankValues(keyValues);
+    keysEnd?.();
+
+    const genreRanksEnd = log?.time('sqlite.rank_genres', {
+      values: genreDisplayNames.size,
+    });
     const genreRanks = rankValues(genreDisplayNames.values());
+    genreRanksEnd?.();
+
+    const regionRanksEnd = log?.time('sqlite.rank_regions', {
+      values: regionDisplayNames.size,
+    });
     const regionRanks = rankValues(regionDisplayNames.values());
+    regionRanksEnd?.();
+
+    const trackArtistsEnd = log?.time('sqlite.rank_track_artists', {
+      values: trackArtistNames.length,
+    });
     const trackArtistRanks = rankValues(trackArtistNames, foldAlnum);
+    trackArtistsEnd?.();
     albumNames.length = 0;
     artistNames.length = 0;
     keyValues.length = 0;
     trackArtistNames.length = 0;
 
+    const openEnd = log?.time('sqlite.open', { storage: databasePath === ':memory:' ? 'memory' : 'file' });
     const db = new DatabaseSync(databasePath);
     registerRandomRank(db);
+    openEnd?.();
     try {
+      const schemaEnd = log?.time('sqlite.schema');
       db.exec(SCHEMA_SQL);
       db.exec('BEGIN');
+      schemaEnd?.();
+      const currentDatabaseBytes = (): number => {
+        const pages = Number(
+          db.prepare('PRAGMA page_count').get()?.page_count ?? 0,
+        );
+        const size = Number(
+          db.prepare('PRAGMA page_size').get()?.page_size ?? 0,
+        );
+        return pages * size;
+      };
 
       const insertMeta = db.prepare(
         'INSERT INTO meta(key, value) VALUES (?, ?)',
@@ -1128,9 +1225,10 @@ export class SqliteIndex {
       const insertAlbum = db.prepare(`
         INSERT INTO albums(
           key, album, artist, year, track_count, duration, latest, cover_path,
-          track_only, search_text, search_album, search_artist, search_source,
-          search_composer, album_rank, artist_rank, key_rank
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          track_only, search_text, search_album, search_album_exact,
+          search_artist, search_source, search_composer,
+          album_rank, artist_rank, key_rank
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       const insertTrack = db.prepare(`
         INSERT INTO tracks(
@@ -1138,9 +1236,10 @@ export class SqliteIndex {
           year, disc, track, duration, playable, date,
           genre_names, region_names, genre_keys, region_keys,
           track_series_names, track_series_keys,
-          search_title, search_artist, search_source, search_composer,
+          search_title, search_title_exact,
+          search_artist, search_source, search_composer,
           artist_rank, album_rank
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       const insertAlbumArtist = db.prepare(
         'INSERT INTO album_artists(album_id, position, artist) VALUES (?, ?, ?)',
@@ -1221,6 +1320,9 @@ export class SqliteIndex {
       // album insert. The map is small (one entry per album).
       const albumMetaByKey = new Map<string, { id: number; rank: number }>();
 
+      const insertAlbumsEnd = log?.time('sqlite.insert_albums', {
+        rows: accumulators.size,
+      });
       let inserted = 0;
       for (const [key, acc] of accumulators) {
         const artists = parseArtists(acc.artist);
@@ -1277,6 +1379,9 @@ export class SqliteIndex {
         const searchAlbum = foldAlnum(
           [acc.album, ...sourceAlbums].join(' '),
         );
+        const searchAlbumExact = foldSearch(
+          [acc.album, ...sourceAlbums].join(' '),
+        ).trim();
         const searchArtist = foldAlnum(
           [acc.artist, ...displayArtists, ...trackArtists].join(' '),
         );
@@ -1296,6 +1401,7 @@ export class SqliteIndex {
           acc.noAlbum ? 1 : 0,
           searchText,
           searchAlbum,
+          searchAlbumExact,
           searchArtist,
           searchSource,
           searchComposer,
@@ -1347,8 +1453,18 @@ export class SqliteIndex {
         accumulators.delete(key);
         if (inserted % 512 === 0) await yieldToEventLoop();
         inserted += 1;
+        if (inserted % 5000 === 0) {
+          log?.event('sqlite.insert_albums', 'progress', {
+            rows: inserted,
+            ...resourceSnapshot(),
+          });
+        }
       }
+      insertAlbumsEnd?.({ rows: inserted, ...resourceSnapshot() });
 
+      const insertTracksEnd = log?.time('sqlite.insert_tracks', {
+        rows: trackRows.length,
+      });
       let indexedTracks = 0;
       let unmappedTracks = 0;
       for (let index = 0; index < trackRows.length; index += 1) {
@@ -1430,6 +1546,7 @@ export class SqliteIndex {
           JSON.stringify(trackSerieNames),
           JSON.stringify(trackSerieKeys),
           foldAlnum(row.title),
+          foldSearch(row.title).trim(),
           searchArtist,
           foldAlnum(sourceAlbum),
           foldAlnum(row.composer?.trim() ?? ''),
@@ -1438,7 +1555,19 @@ export class SqliteIndex {
         );
         indexedTracks += 1;
         if (index % 4096 === 0) await yieldToEventLoop();
+        if (indexedTracks % 50000 === 0) {
+          log?.event('sqlite.insert_tracks', 'progress', {
+            rows: indexedTracks,
+            processed: index + 1,
+            ...resourceSnapshot(),
+          });
+        }
       }
+      insertTracksEnd?.({
+        rows: indexedTracks,
+        unmapped: unmappedTracks,
+        ...resourceSnapshot(),
+      });
       trackRows.length = 0;
 
       if (unmappedTracks > 0) {
@@ -1454,6 +1583,7 @@ export class SqliteIndex {
 
       // Both sides of each facet now have their counts; the rows were inserted
       // before the albums because the mapping tables reference them.
+      const facetCountsEnd = log?.time('sqlite.facet_counts');
       const updateGenre = db.prepare(
         'UPDATE genres SET album_count = ?, track_count = ? WHERE key = ?',
       );
@@ -1484,6 +1614,11 @@ export class SqliteIndex {
           key,
         );
       }
+      facetCountsEnd?.({
+        genres: genreDisplayNames.size,
+        regions: regionDisplayNames.size,
+        series: seriesDisplayNames.size,
+      });
 
       const meta: IndexMeta = {
         schemaVersion: SCHEMA_VERSION,
@@ -1499,12 +1634,29 @@ export class SqliteIndex {
       }
       insertMeta.run('region_count', String(regionDisplayNames.size));
 
+      const triggerEnd = log?.time('sqlite.triggers');
       db.exec(TRIGGER_SQL);
+      triggerEnd?.();
+
+      const albumFtsEnd = log?.time('sqlite.fts_album', {
+        dbBytes: currentDatabaseBytes(),
+      });
       db.exec(`INSERT INTO album_search(album_search) VALUES ('rebuild')`);
+      albumFtsEnd?.({ dbBytes: currentDatabaseBytes() });
+
+      const trackFtsEnd = log?.time('sqlite.fts_track', {
+        dbBytes: currentDatabaseBytes(),
+      });
       db.exec(`INSERT INTO track_search(track_search) VALUES ('rebuild')`);
+      trackFtsEnd?.({ dbBytes: currentDatabaseBytes() });
+
+      const commitEnd = log?.time('sqlite.commit');
       db.exec('COMMIT');
+      commitEnd?.();
       db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+      const optimizeEnd = log?.time('sqlite.optimize');
       db.exec('PRAGMA optimize');
+      optimizeEnd?.();
 
       const pageCount = Number(
         db.prepare('PRAGMA page_count').get()?.page_count ?? 0,
@@ -1516,6 +1668,15 @@ export class SqliteIndex {
         databasePath === ':memory:'
           ? pageCount * pageSize
           : fs.statSync(databasePath).size;
+      log?.event('sqlite.build', 'end', {
+        durationMs: Math.round(performance.now() - buildStarted),
+        albums: albumCount,
+        tracks: indexedTracks,
+        pageCount,
+        pageSize,
+        databaseBytes,
+        ...resourceSnapshot(),
+      });
 
       return new SqliteIndex(
         db,
@@ -1528,6 +1689,12 @@ export class SqliteIndex {
         meta.builtAt,
       );
     } catch (error) {
+      log?.event('sqlite.build', 'error', {
+        durationMs: Math.round(performance.now() - buildStarted),
+        message: error instanceof Error ? error.message : String(error),
+        stack: error instanceof Error ? error.stack : undefined,
+        ...resourceSnapshot(),
+      });
       try {
         db.exec('ROLLBACK');
       } catch {
@@ -1868,6 +2035,32 @@ export class SqliteIndex {
              WHERE tag.value = ?
           )
         )`;
+      }
+
+      if (
+        term.quoted &&
+        (term.field === 'track' ||
+          term.field === 'album' ||
+          term.field === 'all')
+      ) {
+        const exact = foldSearch(term.value).trim();
+        if (!exact || CONTROL_CHARS.test(exact)) return '0';
+
+        const albumExact = `EXISTS (
+          SELECT 1 FROM albums al
+           WHERE al.id = t.album_id
+             AND instr(al.search_album_exact, ?) > 0
+        )`;
+        if (term.field === 'album') {
+          params.push(exact);
+          return albumExact;
+        }
+        if (term.field === 'track') {
+          params.push(exact);
+          return `instr(t.search_title_exact, ?) > 0`;
+        }
+        params.push(exact, exact);
+        return `(instr(t.search_title_exact, ?) > 0 OR ${albumExact})`;
       }
 
       const phrase = foldAlnum(term.value).trim();

@@ -422,6 +422,16 @@ export const config = {
   databaseUrl: process.env.DATABASE_URL?.trim() || undefined,
   /** Directory for the on-disk SQLite index; null uses `:memory:`. */
   indexDbDir: parseIndexDbDir(process.env.INDEX_DB_DIR),
+  /** JSONL log written by index builds (main process and worker). */
+  indexBuildLogFile: (() => {
+    const custom = process.env.INDEX_BUILD_LOG_FILE?.trim();
+    if (custom) return path.resolve(custom);
+    const indexDir = parseIndexDbDir(process.env.INDEX_DB_DIR);
+    return path.join(
+      indexDir ?? os.tmpdir(),
+      'happy-trails-index-build.log',
+    );
+  })(),
   schema: identifierFromEnv('MUSIC_SCHEMA', 'public'),
   table: identifierFromEnv('MUSIC_TABLE', 'music'),
   trackTable: identifierFromEnv('TRACK_TABLE', 'track'),
