@@ -358,8 +358,12 @@ The `/data` volume holds the persistent SQLite search index; the image sets
 
 ### NAS helper script
 
-`happy-trails.sh` builds the image if it is not already present and runs it
-with host networking. Set `HAPPY_TRAILS_FORCE_BUILD=1` to rebuild:
+`happy-trails.sh` runs the newest available image with host networking. When
+`HAPPY_TRAILS_IMAGE` is unset it uses `happy-trails:latest` if present,
+otherwise the highest local `happy-trails:vX.Y.Z` tag; if neither exists it
+builds `happy-trails:local` from the working tree. Set `HAPPY_TRAILS_IMAGE` to
+choose an image explicitly, or `HAPPY_TRAILS_FORCE_BUILD=1` to rebuild
+`happy-trails:local` (or the explicit image):
 
 ```bash
 ./happy-trails.sh

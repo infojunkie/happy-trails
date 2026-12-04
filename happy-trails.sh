@@ -12,14 +12,38 @@
 # HAPPY_TRAILS_SMART_PLAYLIST_FILE and HAPPY_TRAILS_SMART_PLAYLIST_FOLDER.
 # The persistent SQLite index lives in ./index; override that directory with
 # HAPPY_TRAILS_DATA_DIR.
+#
+# Unless HAPPY_TRAILS_IMAGE is set, the newest available image is used:
+# happy-trails:latest when present, otherwise the highest local
+# happy-trails:vX.Y.Z tag. If neither exists, the script builds and runs
+# happy-trails:local from this directory. Forced builds from source produce
+# happy-trails:local when the image was auto-selected, so a released version
+# tag is never overwritten.
 
 set -eu
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ENV_FILE=${HAPPY_TRAILS_ENV_FILE:-"$SCRIPT_DIR/happy-trails.env.txt"}
-IMAGE=${HAPPY_TRAILS_IMAGE:-happy-trails:local}
 CONTAINER=${HAPPY_TRAILS_CONTAINER:-happy-trails}
 DATA_DIR=${HAPPY_TRAILS_DATA_DIR:-"$SCRIPT_DIR/index"}
+
+# Prefer the moving `latest` tag, then the newest happy-trails:vX.Y.Z image.
+# Prints nothing when no tagged image is available.
+select_default_image() {
+  if docker image inspect happy-trails:latest >/dev/null 2>&1; then
+    echo happy-trails:latest
+    return 0
+  fi
+  docker images --format '{{.Repository}} {{.Tag}}' 2>/dev/null |
+    awk '
+      $1 == "happy-trails" && $2 ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/ {
+        split(substr($2, 2), version, ".")
+        key = sprintf("%09d%09d%09d", version[1], version[2], version[3])
+        if (tag == "" || key > best) { best = key; tag = $2 }
+      }
+      END { if (tag != "") print "happy-trails:" tag }
+    '
+}
 
 SHARED_FILE_HOST=${HAPPY_TRAILS_SMART_PLAYLIST_FILE:-/etc/mt-daapd.playlist}
 SHARED_FILE_CONTAINER=/etc/mt-daapd.playlist
@@ -40,6 +64,15 @@ if ! command -v docker >/dev/null 2>&1; then
   exit 1
 fi
 
+if [ -n "${HAPPY_TRAILS_IMAGE:-}" ]; then
+  IMAGE=$HAPPY_TRAILS_IMAGE
+  BUILD_IMAGE=$IMAGE
+else
+  IMAGE=$(select_default_image)
+  BUILD_IMAGE=happy-trails:local
+  [ -n "$IMAGE" ] || IMAGE=$BUILD_IMAGE
+fi
+
 mkdir -p "$DATA_DIR"
 if [ ! -w "$DATA_DIR" ]; then
   echo "warning: index directory is not writable by the current user: $DATA_DIR" >&2
@@ -48,6 +81,9 @@ fi
 
 if [ "${HAPPY_TRAILS_FORCE_BUILD:-0}" = "1" ] ||
    ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
+  # Auto-selected images build as happy-trails:local so a forced build never
+  # replaces a released version tag.
+  IMAGE=$BUILD_IMAGE
   echo "Building $IMAGE from $SCRIPT_DIR"
   docker build --network host -t "$IMAGE" "$SCRIPT_DIR"
 else
