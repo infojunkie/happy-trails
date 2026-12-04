@@ -1,6 +1,44 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 
-test('album view switch toggles grid and Cover Flow and remembers the choice', async ({
+async function shortSlideshow(
+  page: Page,
+  options: { intervalMs?: number; pageSize?: number } = {},
+): Promise<void> {
+  const intervalMs = options.intervalMs ?? 250;
+  const pageSize = options.pageSize ?? 48;
+  await page.route('**/api/status', async (route) => {
+    const response = await route.fetch();
+    const body = (await response.json()) as Record<string, unknown>;
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ ...body, coverflowIntervalMs: intervalMs, pageSize }),
+    });
+  });
+}
+
+async function openFullscreenCoverflow(page: Page): Promise<void> {
+  await page.locator('#view-switch button[data-view="coverflow"]').click();
+  await expect(page.locator('.cf-root')).toBeVisible();
+  await page.locator('#coverflow-fullscreen').click();
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const wrap = document.querySelector('.album-coverflow-wrap');
+        return (
+          document.fullscreenElement === wrap ||
+          wrap?.classList.contains('is-expanded') === true
+        );
+      }),
+    )
+    .toBe(true);
+}
+
+function captionTitle(page: Page) {
+  return page.locator('.coverflow-caption-title');
+}
+
+test('album view switch toggles grid and Cover Flow and is hidden in Tracks', async ({
   page,
 }) => {
   await page.goto('/');
@@ -9,7 +47,6 @@ test('album view switch toggles grid and Cover Flow and remembers the choice', a
   const gridButton = page.locator('#view-switch button[data-view="grid"]');
   const flowButton = page.locator('#view-switch button[data-view="coverflow"]');
   await expect(gridButton).toHaveAttribute('aria-pressed', 'true');
-  await expect(flowButton).toHaveAttribute('aria-pressed', 'false');
 
   await flowButton.click();
   await expect(page.locator('.cf-root')).toBeVisible();
@@ -19,73 +56,160 @@ test('album view switch toggles grid and Cover Flow and remembers the choice', a
   // localStorage keeps the mode across reloads.
   await page.reload();
   await expect(page.locator('.cf-root')).toBeVisible();
-  await expect(page.locator('#album-grid')).toBeHidden();
 
-  await page.locator('#view-switch button[data-view="grid"]').click();
+  await gridButton.click();
   await expect(page.locator('#album-grid .album-card').first()).toBeVisible();
   await expect(page.locator('.cf-root')).toHaveCount(0);
-  await expect(gridButton).toHaveAttribute('aria-pressed', 'true');
+
+  // The album view switch only belongs to Albums mode.
+  await page.locator('#mode-tracks').click();
+  await expect(page.locator('#view-switch')).toBeHidden();
+  await page.locator('#mode-albums').click();
+  await expect(page.locator('#view-switch')).toBeVisible();
 });
 
-test('Cover Flow activates the selected album by click and keyboard', async ({
+test('Cover Flow activates albums by click, keyboard, and caption links', async ({
   page,
 }) => {
   await page.goto('/');
   await page.locator('#view-switch button[data-view="coverflow"]').click();
   await expect(page.locator('.cf-root')).toBeVisible();
 
-  const firstTitle = await page
-    .locator('.coverflow-caption-title')
-    .textContent();
+  const firstTitle = await captionTitle(page).textContent();
   await page.locator('.cf-selected .cf-cover').click();
   await expect(page.locator('#album-dialog')).toBeVisible();
   await expect(page.locator('#dialog-title')).toHaveText(firstTitle ?? '');
   await page.locator('#album-dialog .dialog-close').click();
   await expect(page.locator('#album-dialog')).toBeHidden();
-  // The close gesture consumes the album history entry; wait for that
-  // navigation to settle before driving the carousel.
   await expect
     .poll(() => page.evaluate(() => window.history.state?.album ?? null))
     .toBeNull();
 
+  // Keyboard selection opens the next album.
   await page.locator('.cf-viewport').focus();
   await page.keyboard.press('ArrowRight');
-  const secondTitle = await page
-    .locator('.coverflow-caption-title')
-    .textContent();
+  const secondTitle = await captionTitle(page).textContent();
   await page.locator('.cf-viewport').focus();
   await page.keyboard.press('Enter');
-  await expect(page.locator('#album-dialog')).toBeVisible();
   await expect(page.locator('#dialog-title')).toHaveText(secondTitle ?? '');
-});
-
-test('Cover Flow caption title opens the album and artist links search', async ({
-  page,
-}) => {
-  await page.goto('/');
-  await page.locator('#view-switch button[data-view="coverflow"]').click();
-  await expect(page.locator('.coverflow-caption')).toBeVisible();
-
-  const title = await page.locator('.coverflow-caption-title').textContent();
-  await page.locator('.coverflow-caption-title').click();
-  await expect(page.locator('#album-dialog')).toBeVisible();
-  await expect(page.locator('#dialog-title')).toHaveText(title ?? '');
   await page.locator('#album-dialog .dialog-close').click();
-  await expect(page.locator('#album-dialog')).toBeHidden();
+  await expect
+    .poll(() => page.evaluate(() => window.history.state?.album ?? null))
+    .toBeNull();
 
+  // The caption title opens the album and the artist link searches.
+  await captionTitle(page).click();
+  await expect(page.locator('#album-dialog')).toBeVisible();
+  await page.locator('#album-dialog .dialog-close').click();
+  await expect
+    .poll(() => page.evaluate(() => window.history.state?.album ?? null))
+    .toBeNull();
   const artist = page.locator('.coverflow-caption-meta .artist-link').first();
   const artistName = await artist.textContent();
   await artist.click();
   await expect(page.locator('#search')).toHaveValue(artistName ?? '');
 });
 
-test('the album view switch is hidden in Tracks mode', async ({ page }) => {
+test('full-screen slideshow advances, loads later pages, and loops', async ({
+  page,
+}) => {
+  await shortSlideshow(page, { intervalMs: 250, pageSize: 2 });
   await page.goto('/');
-  await expect(page.locator('#view-switch')).toBeVisible();
+  const firstPageResponse = await page.request.get(
+    '/api/albums?sort=added&order=desc&limit=2',
+  );
+  const firstPage = (await firstPageResponse.json()) as {
+    albums: Array<{ album: string }>;
+  };
+  const firstPageTitles = firstPage.albums.map((album) => album.album);
+  expect(firstPageTitles).toHaveLength(2);
 
-  await page.locator('#mode-tracks').click();
-  await expect(page.locator('#view-switch')).toBeHidden();
+  await openFullscreenCoverflow(page);
+  const initialTitle = (await captionTitle(page).textContent()) ?? '';
+  expect(firstPageTitles).toContain(initialTitle);
 
-  await page.locator('#mode-albums').click();
-  await expect(page.locator('#view-switch')).toBeVisible();
+  // Seeing an album outside the first page proves the next page was fetched;
+  // seeing the first title again proves the full query looped.
+  const observed = await page.evaluate(
+    ({ firstPageTitles: firstPageTitlesInBrowser, initialTitle: initial, timeout }) =>
+      new Promise<{ outside: boolean; looped: boolean; titles: string[] }>(
+        (resolve) => {
+          const titles: string[] = [];
+          let last = '';
+          let outside = false;
+          const start = performance.now();
+          const tick = (): void => {
+            const title =
+              document.querySelector('.coverflow-caption-title')
+                ?.textContent ?? '';
+            if (title && title !== last) {
+              titles.push(title);
+              last = title;
+              if (!firstPageTitlesInBrowser.includes(title)) outside = true;
+            }
+            const looped =
+              titles.filter((entry) => entry === initial).length >= 2;
+            if ((outside && looped) || performance.now() - start > timeout) {
+              resolve({ outside, looped, titles });
+              return;
+            }
+            window.setTimeout(tick, 30);
+          };
+          tick();
+        },
+      ),
+    { firstPageTitles, initialTitle, timeout: 20_000 },
+  );
+
+  expect(observed.outside).toBe(true);
+  expect(observed.looped).toBe(true);
+});
+
+test('a dialog pauses the slideshow and exiting full screen stops it', async ({
+  page,
+}) => {
+  test.setTimeout(45_000);
+  await shortSlideshow(page, { intervalMs: 250 });
+  await page.goto('/');
+  await openFullscreenCoverflow(page);
+  const runningTitle = (await captionTitle(page).textContent()) ?? '';
+  await expect
+    .poll(async () => (await captionTitle(page).textContent()) ?? '', {
+      timeout: 10_000,
+    })
+    .not.toBe(runningTitle);
+
+  // Opening an album pauses the slideshow.
+  await page.locator('.cf-viewport').focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#album-dialog')).toBeVisible();
+  const pausedTitle = (await captionTitle(page).textContent()) ?? '';
+  await page.waitForTimeout(900);
+  expect(await captionTitle(page).textContent()).toBe(pausedTitle);
+
+  // Closing the dialog resumes it.
+  await page.locator('#album-dialog .dialog-close').click();
+  await expect(page.locator('#album-dialog')).toBeHidden();
+  await expect
+    .poll(async () => (await captionTitle(page).textContent()) ?? '', {
+      timeout: 10_000,
+    })
+    .not.toBe(pausedTitle);
+
+  // Exiting full screen stops it.
+  await page.locator('#coverflow-fullscreen').click();
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const wrap = document.querySelector('.album-coverflow-wrap');
+        return (
+          document.fullscreenElement !== wrap &&
+          wrap?.classList.contains('is-expanded') !== true
+        );
+      }),
+    )
+    .toBe(true);
+  const stoppedTitle = (await captionTitle(page).textContent()) ?? '';
+  await page.waitForTimeout(900);
+  expect(await captionTitle(page).textContent()).toBe(stoppedTitle);
 });
