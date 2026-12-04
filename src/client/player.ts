@@ -212,6 +212,8 @@ class Player {
   private seeking = false;
   private pendingSeek: number | null = null;
   private dragUid: number | null = null;
+  /** Keep the queue panel open for the click that is changing the queue. */
+  private keepQueueOpenForClick = false;
   private volume = 1;
   private muted = false;
   private lastVolume = 1;
@@ -281,8 +283,16 @@ class Player {
     clearButton.addEventListener('click', () => this.clear());
 
     document.addEventListener('click', (event) => {
-      if (queuePanel.hidden) return;
+      if (queuePanel.hidden) {
+        this.keepQueueOpenForClick = false;
+        return;
+      }
       if (!(event.target instanceof Node)) return;
+      // Queue-changing Play controls ask to keep the panel open for this click.
+      if (this.keepQueueOpenForClick) {
+        this.keepQueueOpenForClick = false;
+        return;
+      }
       // The queue row is rebuilt by selectItem/removeItem, so the target may be
       // detached by the time the event bubbles here. The composed path still
       // records that the click started inside this footer.
@@ -401,6 +411,31 @@ class Player {
     this.mode = 'paused';
     this.error = null;
     this.renderAll();
+  }
+
+  /** Keep an open queue panel visible for the click that follows. */
+  keepQueueOpen(): void {
+    this.keepQueueOpenForClick = true;
+  }
+
+  /**
+   * Append a track without interrupting active playback. The appended track
+   * starts immediately when the player is idle, paused, or finished.
+   */
+  appendTrack(track: PlayerTrack): void {
+    const item: QueueItem = { ...track, uid: ++this.uidSequence };
+    this.queue.push(item);
+
+    if (this.mode === 'playing' || this.mode === 'loading') {
+      this.renderQueue();
+      this.renderState();
+      this.preloadNext();
+      this.save();
+      return;
+    }
+
+    this.goToUid(item.uid, true);
+    this.save();
   }
 
   /** Replace the queue and start playing at `startIndex`. */

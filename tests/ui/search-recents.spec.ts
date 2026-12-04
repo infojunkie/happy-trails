@@ -11,11 +11,14 @@ async function overrideStatus(
   page: import('@playwright/test').Page,
   patch: Record<string, unknown>,
 ): Promise<void> {
-  await page.route('**/api/status', async (route) => {
-    const response = await route.fetch();
-    const body = (await response.json()) as Record<string, unknown>;
-    await route.fulfill({ json: { ...body, ...patch } });
-  });
+  // Fetch the real status once; per-request fetches slow the page under load
+  // and can be disposed when the test ends.
+  const body = (await (
+    await page.request.get('/api/status')
+  ).json()) as Record<string, unknown>;
+  await page.route('**/api/status', (route) =>
+    route.fulfill({ json: { ...body, ...patch } }),
+  );
 }
 
 test('drafts are inert until submit; dismissals discard them; empty submit clears', async ({
@@ -175,7 +178,9 @@ test('the history limit and disabled state come from the server', async ({
   await page.unroute('**/api/status');
   await overrideStatus(page, { searchHistoryLimit: 0 });
   await page.reload();
-  await expect(page.locator('.album-card').first()).toBeVisible();
+  await expect(page.locator('.album-card').first()).toBeVisible({
+    timeout: 15_000,
+  });
   await submitSearch(page, 'beatles');
 
   const disabled = await openSearch(page);

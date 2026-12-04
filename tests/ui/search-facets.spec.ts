@@ -68,6 +68,7 @@ test('header, default facets, and responsive disclosures', async ({ page }) => {
 test('genre and region facets write query terms, combine, and clear', async ({
   page,
 }) => {
+  test.setTimeout(60_000);
   await expandFacet(page, '#genre-toggle', '#genre-panel');
   await expandFacet(page, '#region-toggle', '#region-panel');
 

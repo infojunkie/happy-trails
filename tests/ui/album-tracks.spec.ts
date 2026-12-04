@@ -12,6 +12,7 @@ test('album cards and the dialog preserve artist punctuation and composer links'
   await page.goto(`/?q=${encodeURIComponent('artist:toumani')}`);
   const card = page.locator('.album-card', { hasText: 'Songhai' }).first();
   await expect(card).toBeVisible();
+  await expect(card.locator('.album-play')).toContainText('Play album');
   const artist = card.locator('.album-artist');
   await expect(artist.locator('.artist-link')).toHaveText([
     'Ketama',
@@ -27,6 +28,9 @@ test('album cards and the dialog preserve artist punctuation and composer links'
   await expect(page.locator('.dialog-title')).toHaveText('Abbey Road');
   await expect(page.locator('.dialog-artist')).toHaveText('The Beatles');
   await expect(page.locator('.dialog-genres .chip')).toHaveText(['Rock', 'Pop']);
+  await expect(page.locator('#album-dialog .dialog-play')).toContainText(
+    'Play album',
+  );
   await expect(page.locator('.source-heading')).toContainText([
     'Main album',
     'Bonus Tracks',

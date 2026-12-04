@@ -86,9 +86,11 @@ design and current status.
   page from being hidden at a track boundary on Android. Play controls are
   always shown; clicking one while signed out opens the sign-in dialog and
   continues to playback after a successful login. The footer appears once a
-  session is established and playback starts. Album Play queues the album. A
-  track Play in the album dialog queues just that track; a track Play in the
-  track results queues the whole album and starts at the clicked track. The queue supports
+  session is established and playback starts. Album Play queues the album and
+  reads **Play album**. A track Play appends just that track to the play queue
+  without interrupting active playback, or starts the track when nothing is
+  playing; this applies to the album dialog, track results, and playlist rows.
+  The queue supports
   removing, reordering, clearing, and click-to-play, keeps the playing row
   scrolled into view (centered where possible) as tracks change, advances
   automatically with a preloaded next track, and survives a page reload paused
@@ -1009,8 +1011,8 @@ playback. They are always shown; while signed out, clicking one opens the
 sign-in dialog and starts the pending playback after a successful login. The
 footer appears once signed in and playing. The stream endpoint independently
 returns `401` without a session. Album Play queues the whole album. A track
-Play in the album dialog queues just that track; a track Play in the track
-results queues the whole album and starts at the clicked track.
+Play appends just that track to the play queue without interrupting active
+playback, or starts it when nothing is playing.
 Ctrl/Cmd-click (or a middle-click) on a Play link opens the Audio Station
 handoff instead. The album dialog also shows a secondary **Audio Station** link
 when the fallback is enabled, and an unplayable track's error state links to

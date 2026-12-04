@@ -1660,7 +1660,16 @@ function playLinkTitle(what: string): string {
 }
 
 function playLinkLabel(): string {
-  return state.nativePlaybackEnabled ? 'Play' : 'Play in Audio Station';
+  return state.nativePlaybackEnabled ? 'Play album' : 'Play album in Audio Station';
+}
+
+/** Track Play appends to the queue, or starts the track when idle. */
+function trackPlayTitle(title: string): string {
+  if (!state.nativePlaybackEnabled) return `Play ${title} in Audio Station`;
+  if (state.audioStationFallbackEnabled) {
+    return `Play or queue ${title} (Ctrl/Cmd-click for Audio Station)`;
+  }
+  return `Play or queue ${title}`;
 }
 
 function playerTrackFromTrack(
@@ -1834,74 +1843,17 @@ async function playAlbumNatively(
   }
 }
 
-function playTrackFromAlbumContext(
-  context: AlbumPlaybackContext,
-  musicId: number,
-): void {
+/** Append a track without interrupting the current queue. */
+function appendTrackToQueue(track: PlayerTrack): void {
   cancelPendingPlayAll();
-  const index = context.tracks.findIndex((track) => track.id === musicId);
-  if (index < 0) return;
-  // Track-result Play queues the whole album, starting at the clicked track.
-  const items = context.tracks.map((track) =>
-    playerTrackFromTrack(
-      track,
-      context.albumKey,
-      context.album,
-      context.artist,
-    ),
-  );
-  player.playTracks(items, index);
-}
-
-/** Album-dialog track Play queues just that track, not the album. */
-function playSingleTrackFromAlbumContext(
-  context: AlbumPlaybackContext,
-  musicId: number,
-): void {
-  cancelPendingPlayAll();
-  const track = context.tracks.find((entry) => entry.id === musicId);
-  if (!track) return;
-  player.playTracks(
-    [
-      playerTrackFromTrack(
-        track,
-        context.albumKey,
-        context.album,
-        context.artist,
-      ),
-    ],
-    0,
-  );
-}
-
-async function playTrackFromSearch(track: TrackSummary): Promise<void> {
-  cancelPendingPlayAll();
-  try {
-    const response = await loadAlbumTracks(track.albumKey);
-    const index = response.tracks.findIndex((entry) => entry.id === track.id);
-    if (index >= 0) {
-      playTrackFromAlbumContext(
-        {
-          albumKey: track.albumKey,
-          album: track.album,
-          artist: track.albumArtist,
-          tracks: response.tracks,
-        },
-        track.id,
-      );
-      return;
-    }
-    player.playTracks([playerTrackFromSummary(track)], 0);
-  } catch (error) {
-    player.playTracks([playerTrackFromSummary(track)], 0);
-    showError(describe(error));
-  }
+  player.appendTrack(track);
 }
 
 function handlePlayLink(
   event: MouseEvent,
   action: () => void | Promise<void>,
 ): void {
+  player.keepQueueOpen();
   if (event.defaultPrevented) return;
   if (event.button !== 0) return;
   if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -2960,6 +2912,7 @@ function playlistPlayButton(playlist: PlaylistSummary): HTMLButtonElement {
     el('span', { text: 'Play' }),
   );
   button.addEventListener('click', () => {
+    player.keepQueueOpen();
     void playPlaylistFromCard(playlist, button);
   });
   return button;
@@ -3296,7 +3249,6 @@ async function loadPlaylistTracks(
 function playlistTrackRow(
   track: PlaylistTrack,
   index: number,
-  playlist: PlaylistSummary,
 ): HTMLElement {
   const canPlay =
     track.musicId !== null &&
@@ -3304,17 +3256,20 @@ function playlistTrackRow(
     state.nativePlaybackEnabled;
   const titleRow = el('span', { class: 'track-title-row' });
   if (canPlay) {
+    const item = playlistPlayerTrack(track);
     const play = el(
       'button',
       {
         class: 'track-play',
         type: 'button',
-        title: playLinkTitle(track.title),
-        'aria-label': playLinkTitle(track.title),
+        title: trackPlayTitle(track.title),
+        'aria-label': trackPlayTitle(track.title),
       },
       playIcon(),
     );
-    play.addEventListener('click', () => playPlaylist(playlist, index));
+    play.addEventListener('click', (event) => {
+      if (item) handlePlayLink(event, () => appendTrackToQueue(item));
+    });
     titleRow.append(play);
   }
   titleRow.append(el('span', { class: 'track-title', text: track.title }));
@@ -3387,7 +3342,10 @@ function renderPlaylistDetail(): void {
       el('span', { 'aria-hidden': 'true', text: '▶' }),
       el('span', { text: 'Play' }),
     );
-    play.addEventListener('click', () => playPlaylist(playlist, 0));
+    play.addEventListener('click', () => {
+      player.keepQueueOpen();
+      playPlaylist(playlist, 0);
+    });
     actions.push(play);
   }
 
@@ -3457,7 +3415,7 @@ function renderPlaylistDetail(): void {
 
   const list = el('ol', { class: 'track-list' });
   state.playlistTracks.forEach((track, index) => {
-    list.append(playlistTrackRow(track, index, playlist));
+    list.append(playlistTrackRow(track, index));
   });
 
   playlistView.hidden = false;
@@ -4267,14 +4225,16 @@ function renderTrackResult(track: TrackSummary): HTMLElement {
           href: `/play/track/${track.id}`,
           target: '_blank',
           rel: 'noopener',
-          title: playLinkTitle(track.title),
-          'aria-label': playLinkTitle(track.title),
+          title: trackPlayTitle(track.title),
+          'aria-label': trackPlayTitle(track.title),
         },
         playIcon(),
       )
     : null;
   play?.addEventListener('click', (event) => {
-    handlePlayLink(event, () => playTrackFromSearch(track));
+    handlePlayLink(event, () =>
+      appendTrackToQueue(playerTrackFromSummary(track)),
+    );
   });
 
   return el(
@@ -5187,16 +5147,22 @@ function renderTrackRow(
         href: `/play/track/${track.id}`,
         target: '_blank',
         rel: 'noopener',
-        title: playLinkTitle(track.title),
-        'aria-label': playLinkTitle(track.title),
+        title: trackPlayTitle(track.title),
+        'aria-label': trackPlayTitle(track.title),
       },
       playIcon(),
     );
     playLink.addEventListener('click', (event) => {
-      handlePlayLink(event, () => {
-        dialog.close();
-        playSingleTrackFromAlbumContext(context, track.id);
-      });
+      handlePlayLink(event, () =>
+        appendTrackToQueue(
+          playerTrackFromTrack(
+            track,
+            context.albumKey,
+            context.album,
+            context.artist,
+          ),
+        ),
+      );
     });
     titleRow.push(playLink);
   }
@@ -5668,7 +5634,10 @@ function bindEvents(): void {
     setSearchMode('playlists'),
   );
   modePinsButton.addEventListener('click', () => setSearchMode('pins'));
-  playAllButton.addEventListener('click', () => void playAllSearchResults());
+  playAllButton.addEventListener('click', () => {
+    player.keepQueueOpen();
+    void playAllSearchResults();
+  });
 
   mapUnplacedToggle.addEventListener('click', () => {
     const expanded =
