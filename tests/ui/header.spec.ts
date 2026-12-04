@@ -41,3 +41,88 @@ test('error banner lives in the sticky header and stays visible while scrolling'
   await page.locator('#dismiss-error').click();
   await expect(banner).toBeHidden();
 });
+
+test('tablet text inputs stay at 16px to avoid iOS focus zoom', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await page.goto('/');
+  await expect(page.locator('.album-card').first()).toBeVisible();
+
+  const expectSixteenPixelInputs = async (): Promise<void> => {
+    const sizes = await page.evaluate(() =>
+      [...document.querySelectorAll<HTMLInputElement>('input')]
+        .filter((input) => {
+          const type = input.getAttribute('type') ?? 'text';
+          if (
+            [
+              'range',
+              'radio',
+              'checkbox',
+              'button',
+              'submit',
+              'reset',
+              'hidden',
+            ].includes(type)
+          ) {
+            return false;
+          }
+          const rect = input.getBoundingClientRect();
+          return rect.width > 0 && rect.height > 0;
+        })
+        .map((input) => ({
+          name: input.id || input.className,
+          size: Number.parseFloat(getComputedStyle(input).fontSize),
+        })),
+    );
+    expect(sizes.length).toBeGreaterThan(0);
+    for (const entry of sizes) {
+      expect(entry.size, `${entry.name} font size`).toBeGreaterThanOrEqual(16);
+    }
+  };
+
+  // Header search field in tablet landscape desktop layout.
+  await expectSixteenPixelInputs();
+
+  // Login dialog fields.
+  await page.locator('#session-button').click();
+  await expect(page.locator('#login-dialog')).toBeVisible();
+  await expectSixteenPixelInputs();
+  await page.locator('#login-cancel').click();
+
+  // Facet filters.
+  await page.locator('#genre-toggle').click();
+  await expect(page.locator('#genre-search')).toBeVisible();
+  await expectSixteenPixelInputs();
+
+  // Search dialog.
+  await page.locator('#search-trigger').click();
+  await expect(page.locator('#search-dialog')).toBeVisible();
+  await expectSixteenPixelInputs();
+});
+
+test.describe('touch login dialog', () => {
+  test.use({ viewport: { width: 820, height: 1180 }, hasTouch: true });
+
+  test('stays anchored to the top when the viewport shrinks', async ({ page }) => {
+    await page.goto('/');
+    await expect(page.locator('.album-card').first()).toBeVisible();
+    await page.locator('#session-button').click();
+    const dialog = page.locator('#login-dialog');
+    await expect(dialog).toBeVisible();
+
+    const before = await dialog.boundingBox();
+    expect(before).not.toBeNull();
+    // A fixed top offset rather than vertical centering.
+    expect(before!.y).toBeGreaterThanOrEqual(20);
+    expect(before!.y).toBeLessThanOrEqual(32);
+
+    // Simulate bottom browser UI shrinking the visible viewport. The dialog
+    // must not re-center vertically.
+    await page.setViewportSize({ width: 820, height: 700 });
+    const after = await dialog.boundingBox();
+    expect(after).not.toBeNull();
+    expect(after!.y).toBeCloseTo(before!.y, 0);
+    expect(after!.y + after!.height).toBeLessThanOrEqual(700);
+  });
+});

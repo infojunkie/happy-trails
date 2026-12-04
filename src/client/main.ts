@@ -1841,8 +1841,7 @@ function playTrackFromAlbumContext(
   cancelPendingPlayAll();
   const index = context.tracks.findIndex((track) => track.id === musicId);
   if (index < 0) return;
-  // Queue the whole album so the queue keeps the same size whichever track is
-  // clicked, and start playback at the clicked track.
+  // Track-result Play queues the whole album, starting at the clicked track.
   const items = context.tracks.map((track) =>
     playerTrackFromTrack(
       track,
@@ -1852,6 +1851,27 @@ function playTrackFromAlbumContext(
     ),
   );
   player.playTracks(items, index);
+}
+
+/** Album-dialog track Play queues just that track, not the album. */
+function playSingleTrackFromAlbumContext(
+  context: AlbumPlaybackContext,
+  musicId: number,
+): void {
+  cancelPendingPlayAll();
+  const track = context.tracks.find((entry) => entry.id === musicId);
+  if (!track) return;
+  player.playTracks(
+    [
+      playerTrackFromTrack(
+        track,
+        context.albumKey,
+        context.album,
+        context.artist,
+      ),
+    ],
+    0,
+  );
 }
 
 async function playTrackFromSearch(track: TrackSummary): Promise<void> {
@@ -5170,7 +5190,7 @@ function renderTrackRow(
     playLink.addEventListener('click', (event) => {
       handlePlayLink(event, () => {
         dialog.close();
-        playTrackFromAlbumContext(context, track.id);
+        playSingleTrackFromAlbumContext(context, track.id);
       });
     });
     titleRow.push(playLink);

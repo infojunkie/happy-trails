@@ -300,7 +300,8 @@ p {
   border: 1px solid var(--border);
   border-radius: 999px;
   cursor: pointer;
-  font-size: 0.9rem;
+  /* Safari on iOS/iPadOS zooms focused text fields below 16px. */
+  font-size: 1rem;
   outline: none;
   text-overflow: ellipsis;
   transition:
@@ -783,7 +784,8 @@ p {
   background: var(--surface-2);
   border: 1px solid transparent;
   border-radius: 8px;
-  font-size: 0.85rem;
+  /* Keep at 16px to avoid iOS focus zoom. */
+  font-size: 1rem;
   outline: none;
 }
 
@@ -2204,6 +2206,21 @@ body.map-expanded {
   box-shadow: 0 30px 90px rgb(0 0 0 / 40%);
 }
 
+/*
+ * Touch devices: anchor the dialog below the top edge instead of centering
+ * it. Bottom browser UI (virtual keyboard, password manager) resizes the
+ * visual viewport as it appears and disappears, and a centered dialog would
+ * bob up and down with it.
+ */
+@media (pointer: coarse) {
+  .login-dialog {
+    margin: max(24px, env(safe-area-inset-top)) auto auto;
+    max-height: calc(100vh - 48px);
+    max-height: calc(100dvh - 48px);
+    overflow-y: auto;
+  }
+}
+
 .login-dialog::backdrop {
   background: rgb(10 10 14 / 55%);
   backdrop-filter: blur(4px);
@@ -2665,7 +2682,8 @@ body.map-expanded {
   border: 1px solid var(--border);
   border-radius: 9px;
   color: var(--text);
-  font-size: 0.92rem;
+  /* Keep at 16px to avoid iOS focus zoom. */
+  font-size: 1rem;
   outline: none;
 }
 

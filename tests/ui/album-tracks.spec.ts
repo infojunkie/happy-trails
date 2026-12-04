@@ -251,6 +251,11 @@ test('Back and Forward restore album dialogs and dialog searches', async ({
 
   await page.locator('#album-dialog .dialog-close').click();
   await expect(page.locator('#album-dialog')).toBeHidden();
+  // Closing consumes the album history entry with its own history.back();
+  // wait for that navigation before issuing another Back.
+  await expect
+    .poll(() => page.evaluate(() => window.history.state?.album ?? null))
+    .toBeNull();
   await page.goBack();
   await expect(page.locator('#search')).toHaveValue('');
   await expectSummaryFor(page);

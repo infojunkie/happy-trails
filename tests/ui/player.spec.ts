@@ -517,7 +517,7 @@ test('player keyboard shortcuts work and stay out of the search field', async ({
   );
 });
 
-test('track Play queues the album; the queue supports selection, reorder, and removal', async ({
+test('track Play in the album dialog queues only that track', async ({
   page,
 }) => {
   await signIn(page);
@@ -530,8 +530,30 @@ test('track Play queues the album; the queue supports selection, reorder, and re
     .first();
   await something.locator('.track-play').click();
 
+  await expect(page.locator('#album-dialog')).toBeHidden();
   await expect(page.locator('#player-title')).toHaveText('Something');
+  await expect(page.locator('#player-queue-count')).toHaveText('1');
+  await expect.poll(() => audioPlaying(page)).toBe(true);
+
+  await page.locator('#player-queue-toggle').click();
+  await expect(
+    page.locator('#player-queue-list .player-queue-title'),
+  ).toHaveText(['Something']);
+  await expect(
+    page.locator(
+      '#player-queue-list .player-queue-item[aria-current="true"] .player-queue-title',
+    ),
+  ).toHaveText('Something');
+});
+
+test('the queue supports selection, reorder, and removal', async ({ page }) => {
+  await signIn(page);
+  await routeAudio(page);
+  await page.goto(`/?q=${encodeURIComponent('album:"abbey road"')}`);
+  await albumCard(page, 'Abbey Road').first().locator('.album-play').click();
+  await expect(page.locator('#player-title')).toHaveText('Come Together');
   await expect(page.locator('#player-queue-count')).toHaveText('5');
+
   await page.locator('#player-queue-toggle').click();
   const panel = page.locator('#player-queue-panel');
   await expect(panel).toBeVisible();
@@ -544,21 +566,16 @@ test('track Play queues the album; the queue supports selection, reorder, and re
     "Maxwell's Silver Hammer",
     'Come Together (Take 1)',
   ]);
-  await expect(
-    page.locator(
-      '#player-queue-list .player-queue-item[aria-current="true"] .player-queue-title',
-    ),
-  ).toHaveText('Something');
 
   // Selecting a queued track keeps the panel open.
-  const comeTogether = page
+  const something = page
     .locator('#player-queue-list .player-queue-item')
     .filter({
-      has: page.locator('.player-queue-title', { hasText: /^Come Together$/ }),
+      has: page.locator('.player-queue-title', { hasText: /^Something$/ }),
     })
     .first();
-  await comeTogether.locator('.player-queue-track').click();
-  await expect(page.locator('#player-title')).toHaveText('Come Together');
+  await something.locator('.player-queue-track').click();
+  await expect(page.locator('#player-title')).toHaveText('Something');
   await expect(panel).toBeVisible();
 
   // Moving and removing rows updates playback.
@@ -569,14 +586,12 @@ test('track Play queues the album; the queue supports selection, reorder, and re
     page.locator('#player-queue-list .player-queue-title').first(),
   ).toHaveText('Something');
 
-  await comeTogether.hover();
-  await comeTogether.locator('.player-queue-remove').click();
+  await something.hover();
+  await something.locator('.player-queue-remove').click();
   await expect(
     page.locator('#player-queue-list .player-queue-item'),
   ).toHaveCount(4);
-  await expect(page.locator('#player-title')).toHaveText(
-    'While My Guitar Gently Weeps',
-  );
+  await expect(page.locator('#player-title')).toHaveText('Come Together');
 });
 
 test('the play queue keeps the playing row in view', async ({ page }) => {

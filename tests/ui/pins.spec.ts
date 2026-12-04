@@ -148,6 +148,9 @@ test('the visible Pins list refreshes on a timer and a version change', async ({
 
   await page.clock.fastForward(65_000);
   await expect.poll(() => quietRefreshes).toBeGreaterThan(0);
+  // Let the quiet refresh finish so the version poll is not skipped while a
+  // pins request is still in flight.
+  await page.waitForLoadState('networkidle');
 
   const beforeVersionRefresh = pinRequests;
   version = 2;
