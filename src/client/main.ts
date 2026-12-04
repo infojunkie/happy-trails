@@ -2090,6 +2090,7 @@ function applyFilterParams(
   if (!options.useStoredView) saveAlbumView(state.albumView);
   searchInput.value = state.q;
   updateSortControl();
+  renderViewSwitch();
   syncSelectionsFromQuery();
   renderSearchMode();
 }
@@ -3948,6 +3949,8 @@ function resetToHome(): void {
   state.order = 'desc';
   state.seed = 0;
   state.searchMode = 'albums';
+  state.albumView = 'grid';
+  saveAlbumView('grid');
   state.selectedPlaylistId = null;
   state.selectedPlaylist = null;
   state.playlistTracks = [];
@@ -3957,10 +3960,12 @@ function resetToHome(): void {
   searchInput.value = '';
   syncSelectionsFromQuery();
   updateSortControl();
+  renderViewSwitch();
   renderSearchMode();
   renderFacets();
   renderRegions();
   renderSeries();
+  setAllFacetsCollapsed(true);
   renderActiveFilters();
   renderSearchTrigger();
   pushFilterState();

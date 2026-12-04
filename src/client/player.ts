@@ -772,7 +772,13 @@ class Player {
       if (slot === this.currentSlot) this.handleEnded();
     });
     audio.addEventListener('error', () => {
-      if (slot === this.currentSlot && audio.getAttribute('src')) {
+      // Starting a new track clears the previous MediaError; a queued error
+      // event from the aborted load is stale and must not skip the new track.
+      if (
+        slot === this.currentSlot &&
+        audio.getAttribute('src') &&
+        audio.error !== null
+      ) {
         this.handleError();
       }
     });

@@ -44,9 +44,10 @@ design and current status.
   and in browser history.
 - Clicking the header title or icon returns to the default Albums listing:
   the query and facet selections are cleared, the mode switches back to
-  Albums, and the sort resets to Added on + Descending. The saved
-  grid/Cover Flow/map preference is kept, and the reset is a history entry so
-  Back returns to the previous view.
+  Albums, the album view resets to the grid (and saves that as the view
+  preference), all sidebar filter sections collapse, and the sort resets to
+  Added on + Descending. The reset is a history entry so Back returns to the
+  previous view.
 - **Playlists** are read live from Synology AudioStation; they are not added
   to the SQLite search index. Signed-in users see their personal playlists
   first, then shared playlists; signed-out visitors see shared playlists

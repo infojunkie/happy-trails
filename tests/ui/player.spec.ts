@@ -553,6 +553,7 @@ test('the queue supports selection, reorder, and removal', async ({ page }) => {
   await albumCard(page, 'Abbey Road').first().locator('.album-play').click();
   await expect(page.locator('#player-title')).toHaveText('Come Together');
   await expect(page.locator('#player-queue-count')).toHaveText('5');
+  await expect.poll(() => audioPlaying(page)).toBe(true);
 
   await page.locator('#player-queue-toggle').click();
   const panel = page.locator('#player-queue-panel');
@@ -577,6 +578,9 @@ test('the queue supports selection, reorder, and removal', async ({ page }) => {
   await something.locator('.player-queue-track').click();
   await expect(page.locator('#player-title')).toHaveText('Something');
   await expect(panel).toBeVisible();
+  // Let the newly selected stream start before editing the queue; aborting a
+  // load mid-flight makes Firefox report a media error and skip tracks.
+  await expect.poll(() => audioPlaying(page)).toBe(true);
 
   // Moving and removing rows updates playback.
   const first = page.locator('#player-queue-list .player-queue-item').first();

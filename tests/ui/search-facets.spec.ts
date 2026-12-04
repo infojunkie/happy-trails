@@ -363,9 +363,11 @@ test('help dialog shows fields, About smoke, and runs an example', async ({
   await expectSummaryFor(page, { q: 'album:"abbey road"' });
 });
 
-test('the header brand resets search, mode, and sort', async ({ page }) => {
+test('the header brand resets search, mode, view, filters, and sort', async ({
+  page,
+}) => {
   await page.goto(
-    `/?q=${encodeURIComponent('genre:"Jazz"')}&view=tracks&sort=artist&order=asc`,
+    `/?q=${encodeURIComponent('genre:"Jazz"')}&view=tracks&sort=artist&order=asc&layout=coverflow`,
   );
   await expect(page.locator('.track-result').first()).toBeVisible();
   await expect(page.locator('#mode-tracks')).toHaveAttribute(
@@ -376,6 +378,11 @@ test('the header brand resets search, mode, and sort', async ({ page }) => {
     'Artist name · Ascending',
   );
   await expect(page.locator('#active-filters')).toBeVisible();
+  await expect(
+    page.locator('#view-switch button[data-view="coverflow"]'),
+  ).toHaveAttribute('aria-pressed', 'true');
+  await expandFacet(page, '#genre-toggle', '#genre-panel');
+  await expandFacet(page, '#serie-toggle', '#serie-panel');
 
   await page.locator('a.brand').click();
 
@@ -392,6 +399,24 @@ test('the header brand resets search, mode, and sort', async ({ page }) => {
   await expect
     .poll(() => page.evaluate(() => location.pathname + location.search))
     .toBe('/');
+
+  // The album view resets to the grid and is saved as the preference.
+  await expect(
+    page.locator('#view-switch button[data-view="grid"]'),
+  ).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('.cf-root')).toHaveCount(0);
+  expect(
+    await page.evaluate(() => localStorage.getItem('happy-trails.album-view')),
+  ).toBe('grid');
+
+  // All sidebar filter sections collapse.
+  for (const name of ['genre', 'region', 'serie']) {
+    await expect(page.locator(`#${name}-toggle`)).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    );
+    await expect(page.locator(`#${name}-panel`)).toBeHidden();
+  }
 
   await page.goBack();
   await expect(page.locator('#mode-tracks')).toHaveAttribute(
