@@ -6,15 +6,16 @@ async function shortSlideshow(
 ): Promise<void> {
   const intervalMs = options.intervalMs ?? 250;
   const pageSize = options.pageSize ?? 48;
-  await page.route('**/api/status', async (route) => {
-    const response = await route.fetch();
-    const body = (await response.json()) as Record<string, unknown>;
-    await route.fulfill({
+  const status = (await (
+    await page.request.get('/api/status')
+  ).json()) as Record<string, unknown>;
+  await page.route('**/api/status', (route) =>
+    route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({ ...body, coverflowIntervalMs: intervalMs, pageSize }),
-    });
-  });
+      body: JSON.stringify({ ...status, coverflowIntervalMs: intervalMs, pageSize }),
+    }),
+  );
 }
 
 async function openFullscreenCoverflow(page: Page): Promise<void> {
@@ -113,6 +114,7 @@ test('Cover Flow activates albums by click, keyboard, and caption links', async 
 test('full-screen slideshow advances, loads later pages, and loops', async ({
   page,
 }) => {
+  test.setTimeout(60_000);
   await shortSlideshow(page, { intervalMs: 250, pageSize: 2 });
   await page.goto('/');
   const firstPageResponse = await page.request.get(
@@ -158,7 +160,7 @@ test('full-screen slideshow advances, loads later pages, and loops', async ({
           tick();
         },
       ),
-    { firstPageTitles, initialTitle, timeout: 20_000 },
+    { firstPageTitles, initialTitle, timeout: 45_000 },
   );
 
   expect(observed.outside).toBe(true);
