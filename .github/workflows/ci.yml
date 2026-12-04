@@ -40,7 +40,7 @@ jobs:
         run: npx playwright install --with-deps chromium firefox
 
       - name: UI tests
-        run: npm run test:ui:chromium && npm run test:ui:firefox
+        run: npm run test:ui
 
       - name: Upload Playwright diagnostics
         if: failure()
