@@ -127,12 +127,15 @@ test('the visible Pins list refreshes on a timer and a version change', async ({
   let version = 1;
   let quietRefreshes = 0;
   let pinRequests = 0;
-  await page.route(/\/api\/status$/, async (route) => {
-    const response = await route.fetch();
-    const body = (await response.json()) as { libraryVersion?: number };
-    body.libraryVersion = version;
-    await route.fulfill({ response, json: body });
-  });
+  await signIn(page);
+  // Fetch the real status once; per-poll fetches can outlive the test and
+  // dispose their responses under the fake clock.
+  const status = (await (
+    await page.request.get('/api/status')
+  ).json()) as Record<string, unknown>;
+  await page.route(/\/api\/status$/, (route) =>
+    route.fulfill({ json: { ...status, libraryVersion: version } }),
+  );
   await page.route(/\/api\/pins(?:\?.*)?$/, async (route) => {
     pinRequests += 1;
     if (new URL(route.request().url()).searchParams.get('refresh') === '1') {
@@ -141,7 +144,6 @@ test('the visible Pins list refreshes on a timer and a version change', async ({
     await route.continue();
   });
 
-  await signIn(page);
   await page.goto('/?view=pins');
   await expect(page.locator('.pin-card').first()).toBeVisible();
   await page.waitForLoadState('networkidle');

@@ -568,34 +568,43 @@ test('the queue supports selection, reorder, and removal', async ({ page }) => {
     'Come Together (Take 1)',
   ]);
 
-  // Selecting a queued track keeps the panel open.
-  const something = page
+  // Move the playing item down one slot.
+  const playing = page
     .locator('#player-queue-list .player-queue-item')
     .filter({
-      has: page.locator('.player-queue-title', { hasText: /^Something$/ }),
+      has: page.locator('.player-queue-title', { hasText: /^Come Together$/ }),
     })
     .first();
-  await something.locator('.player-queue-track').click();
-  await expect(page.locator('#player-title')).toHaveText('Something');
-  await expect(panel).toBeVisible();
-  // Let the newly selected stream start before editing the queue; aborting a
-  // load mid-flight makes Firefox report a media error and skip tracks.
-  await expect.poll(() => audioPlaying(page)).toBe(true);
-
-  // Moving and removing rows updates playback.
-  const first = page.locator('#player-queue-list .player-queue-item').first();
-  await first.hover();
-  await first.locator('.player-queue-move').nth(1).click();
+  await playing.hover();
+  await playing.locator('.player-queue-move').nth(1).click();
   await expect(
     page.locator('#player-queue-list .player-queue-title').first(),
   ).toHaveText('Something');
 
-  await something.hover();
-  await something.locator('.player-queue-remove').click();
+  // Removing the playing item advances to the item after it.
+  await playing.hover();
+  await playing.locator('.player-queue-remove').click();
   await expect(
     page.locator('#player-queue-list .player-queue-item'),
   ).toHaveCount(4);
-  await expect(page.locator('#player-title')).toHaveText('Come Together');
+  await expect(page.locator('#player-title')).toHaveText(
+    'While My Guitar Gently Weeps',
+  );
+
+  // Selecting a queued track keeps the panel open.
+  const takeOne = page
+    .locator('#player-queue-list .player-queue-item')
+    .filter({
+      has: page.locator('.player-queue-title', {
+        hasText: /^Come Together \(Take 1\)$/,
+      }),
+    })
+    .first();
+  await takeOne.locator('.player-queue-track').click();
+  await expect(page.locator('#player-title')).toHaveText(
+    'Come Together (Take 1)',
+  );
+  await expect(panel).toBeVisible();
 });
 
 test('the play queue keeps the playing row in view', async ({ page }) => {
