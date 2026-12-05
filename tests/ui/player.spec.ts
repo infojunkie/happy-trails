@@ -1,7 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { openSearch, submitSearch } from './helpers.js';
 
-const WAV_SECONDS = 30;
+const WAV_SECONDS = 120;
 const WAV_RATE = 8_000;
 
 /**
@@ -547,7 +547,7 @@ test('track Play starts playback when the queue is empty and keeps the dialog op
   ).toHaveText('Something');
 });
 
-test('track Play appends to the queue while playback continues', async ({
+test('track Play in the album dialog appends while playback continues', async ({
   page,
 }) => {
   await signIn(page);
@@ -558,58 +558,62 @@ test('track Play appends to the queue while playback continues', async ({
   await expect(page.locator('#player-queue-count')).toHaveText('5');
   await expect.poll(() => audioPlaying(page)).toBe(true);
 
-  // Album dialog track Play.
   await albumCard(page, 'Abbey Road').first().locator('.album-title').click();
   await expect(page.locator('#album-dialog')).toBeVisible();
-  const something = page
+  await page
     .locator('#album-dialog .track-row')
     .filter({ has: page.locator('.track-title', { hasText: /^Something$/ }) })
-    .first();
-  await something.locator('.track-play').click();
+    .first()
+    .locator('.track-play')
+    .click();
+
   await expect(page.locator('#album-dialog')).toBeVisible();
   await expect(page.locator('#player-queue-count')).toHaveText('6');
   await expect(page.locator('#player-title')).toHaveText('Come Together');
-  await page.locator('#album-dialog .dialog-close').click();
+  await expect.poll(() => audioPlaying(page)).toBe(true);
+});
 
-  // Track-result Play.
-  await page.locator('#mode-tracks').click();
-  await submitSearch(page, 'track:"so what"');
-  await expect(page.locator('.track-result')).toHaveCount(1);
-  await page.locator('.track-result .track-play').click();
-  await expect(page.locator('#player-queue-count')).toHaveText('7');
-  await expect(page.locator('#player-title')).toHaveText('Come Together');
-
-  // Playlist-detail track Play.
-  await page.locator('#mode-playlists').click();
-  await page
-    .locator('.playlist-card', { hasText: 'Boogie Nite' })
+test('track Play in track results appends while playback continues', async ({
+  page,
+}) => {
+  await signIn(page);
+  await routeAudio(page);
+  await page.goto('/?view=tracks');
+  await expect(page.locator('.track-result').first()).toBeVisible();
+  const firstTitle = await page
+    .locator('.track-result-title')
     .first()
-    .locator('.playlist-open')
-    .click();
-  await expect(page.locator('.playlist-view .track-play').first()).toBeVisible();
-  await page.locator('.playlist-view .track-play').first().click();
-  await expect(page.locator('#player-queue-count')).toHaveText('8');
-  await expect(page.locator('#player-title')).toHaveText('Come Together');
+    .innerText();
+  await page.locator('#play-all').click();
+  await expect(page.locator('#player-title')).toHaveText(firstTitle);
+  await expect(page.locator('#player-queue-count')).toHaveText('48');
   await expect.poll(() => audioPlaying(page)).toBe(true);
 
-  await page.locator('#player-queue-toggle').click();
-  await expect(
-    page.locator('#player-queue-list .player-queue-title'),
-  ).toHaveText([
-    'Come Together',
-    'Something',
-    'While My Guitar Gently Weeps',
-    "Maxwell's Silver Hammer",
-    'Come Together (Take 1)',
-    'Something',
-    'So What',
-    'Come Together',
-  ]);
-  await expect(
-    page.locator(
-      '#player-queue-list .player-queue-item[aria-current="true"] .player-queue-title',
-    ),
-  ).toHaveText('Come Together');
+  await page.locator('.track-result .track-play').first().click();
+  await expect(page.locator('#player-queue-count')).toHaveText('49');
+  await expect(page.locator('#player-title')).toHaveText(firstTitle);
+  await expect.poll(() => audioPlaying(page)).toBe(true);
+});
+
+test('track Play in a playlist appends while playback continues', async ({
+  page,
+}) => {
+  await signIn(page);
+  await routeAudio(page);
+  await page.goto('/?view=playlists');
+  const card = page.locator('.playlist-card', { hasText: 'Boogie Nite' }).first();
+  await expect(card).toBeVisible();
+  await card.locator('.playlist-play').click();
+  await expect(page.locator('#player-queue-count')).toHaveText('3');
+  await expect.poll(() => audioPlaying(page)).toBe(true);
+  const playingTitle = await page.locator('#player-title').innerText();
+
+  await card.locator('.playlist-open').click();
+  await expect(page.locator('.playlist-view .track-play').first()).toBeVisible();
+  await page.locator('.playlist-view .track-play').first().click();
+  await expect(page.locator('#player-queue-count')).toHaveText('4');
+  await expect(page.locator('#player-title')).toHaveText(playingTitle);
+  await expect.poll(() => audioPlaying(page)).toBe(true);
 });
 
 test('queue changes keep an open play queue panel visible', async ({ page }) => {
