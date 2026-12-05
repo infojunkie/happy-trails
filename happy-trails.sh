@@ -1,35 +1,61 @@
 #!/bin/sh
 #
-# Build (when needed) and run Happy Trails on a Synology NAS using host
-# networking.
+# Run Happy Trails on a Synology NAS using host networking.
 #
-# Expected layout:
-#   ./happy-trails.env.txt                 -> /app/.env
-#   /etc/mt-daapd.playlist                 -> shared smart-playlist definitions
-#   /volume1/@appdata/AudioStation         -> personal smart-playlist definitions
+# The script is expected to live outside the happy-trails directory that holds
+# the application files:
 #
-# The two default NAS paths can be overridden on the host with
+#   <parent>/happy-trails.sh
+#   <parent>/happy-trails-X.Y.Z.tar.gz          release archive (newest is loaded)
+#   <parent>/happy-trails/happy-trails.env.txt  -> /app/.env
+#   <parent>/happy-trails/index                 persistent SQLite index
+#
+# The two default NAS smart-playlist paths can be overridden on the host with
 # HAPPY_TRAILS_SMART_PLAYLIST_FILE and HAPPY_TRAILS_SMART_PLAYLIST_FOLDER.
-# The persistent SQLite index lives in ./index; override that directory with
-# HAPPY_TRAILS_DATA_DIR.
+# Override the env file with HAPPY_TRAILS_ENV_FILE and the index directory
+# with HAPPY_TRAILS_DATA_DIR.
 #
-# Unless HAPPY_TRAILS_IMAGE is set, the newest available image is used:
-# happy-trails:latest when present, otherwise the highest local
-# happy-trails:vX.Y.Z tag. If neither exists, the script builds and runs
-# happy-trails:local from this directory. Forced builds from source produce
-# happy-trails:local when the image was auto-selected, so a released version
-# tag is never overwritten.
+# No image is built. HAPPY_TRAILS_IMAGE wins when set. Otherwise the newest
+# happy-trails-X.Y.Z.tar.gz beside this script is imported with
+# `docker load -i` and the resulting happy-trails:vX.Y.Z image is run. When no
+# archive exists, the newest local image is used: happy-trails:latest first,
+# otherwise the highest happy-trails:vX.Y.Z tag.
 
 set -eu
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-ENV_FILE=${HAPPY_TRAILS_ENV_FILE:-"$SCRIPT_DIR/happy-trails.env.txt"}
+APP_DIR="$SCRIPT_DIR/happy-trails"
+ENV_FILE=${HAPPY_TRAILS_ENV_FILE:-"$APP_DIR/happy-trails.env.txt"}
 CONTAINER=${HAPPY_TRAILS_CONTAINER:-happy-trails}
-DATA_DIR=${HAPPY_TRAILS_DATA_DIR:-"$SCRIPT_DIR/index"}
+DATA_DIR=${HAPPY_TRAILS_DATA_DIR:-"$APP_DIR/index"}
 
-# Prefer the moving `latest` tag, then the newest happy-trails:vX.Y.Z image.
-# Prints nothing when no tagged image is available.
-select_default_image() {
+# Print "<version>\t<path>" for the newest happy-trails-X.Y.Z.tar.gz beside
+# this script, or nothing when there is no matching archive.
+select_release_archive() {
+  for archive in "$SCRIPT_DIR"/happy-trails-*.tar.gz; do
+    [ -f "$archive" ] || continue
+    name=${archive##*/}
+    version=${name#happy-trails-}
+    version=${version%.tar.gz}
+    printf '%s\t%s\n' "$version" "$archive"
+  done |
+    awk -F '\t' '
+      $1 ~ /^[0-9]+\.[0-9]+\.[0-9]+$/ {
+        split($1, parts, ".")
+        key = sprintf("%09d%09d%09d", parts[1], parts[2], parts[3])
+        if (best == "" || key > best) {
+          best = key
+          version = $1
+          archive = $2
+        }
+      }
+      END { if (archive != "") printf "%s\t%s\n", version, archive }
+    '
+}
+
+# Prefer the moving `latest` tag, then the newest local happy-trails:vX.Y.Z
+# image. Prints nothing when no tagged image is available.
+select_local_image() {
   if docker image inspect happy-trails:latest >/dev/null 2>&1; then
     echo happy-trails:latest
     return 0
@@ -66,28 +92,35 @@ fi
 
 if [ -n "${HAPPY_TRAILS_IMAGE:-}" ]; then
   IMAGE=$HAPPY_TRAILS_IMAGE
-  BUILD_IMAGE=$IMAGE
+  echo "Using image $IMAGE"
 else
-  IMAGE=$(select_default_image)
-  BUILD_IMAGE=happy-trails:local
-  [ -n "$IMAGE" ] || IMAGE=$BUILD_IMAGE
+  release=$(select_release_archive)
+  if [ -n "$release" ]; then
+    version=$(printf '%s\n' "$release" | cut -f1)
+    archive=$(printf '%s\n' "$release" | cut -f2-)
+    echo "Loading $archive"
+    docker load -i "$archive"
+    IMAGE="happy-trails:v$version"
+    if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
+      echo "error: $archive did not provide $IMAGE" >&2
+      exit 1
+    fi
+    echo "Using image $IMAGE"
+  else
+    IMAGE=$(select_local_image)
+    if [ -z "$IMAGE" ]; then
+      echo "error: no happy-trails-X.Y.Z.tar.gz found in $SCRIPT_DIR" >&2
+      echo "       add a release archive or set HAPPY_TRAILS_IMAGE" >&2
+      exit 1
+    fi
+    echo "Using existing image $IMAGE"
+  fi
 fi
 
 mkdir -p "$DATA_DIR"
 if [ ! -w "$DATA_DIR" ]; then
   echo "warning: index directory is not writable by the current user: $DATA_DIR" >&2
   echo "         the container runs as UID 1000 and must be able to write there." >&2
-fi
-
-if [ "${HAPPY_TRAILS_FORCE_BUILD:-0}" = "1" ] ||
-   ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
-  # Auto-selected images build as happy-trails:local so a forced build never
-  # replaces a released version tag.
-  IMAGE=$BUILD_IMAGE
-  echo "Building $IMAGE from $SCRIPT_DIR"
-  docker build --network host -t "$IMAGE" "$SCRIPT_DIR"
-else
-  echo "Using existing image $IMAGE"
 fi
 
 # Only bind-mount the default smart-playlist paths when they are actually

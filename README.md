@@ -360,19 +360,31 @@ The `/data` volume holds the persistent SQLite search index; the image sets
 
 ### NAS helper script
 
-`happy-trails.sh` runs the newest available image with host networking. When
-`HAPPY_TRAILS_IMAGE` is unset it uses `happy-trails:latest` if present,
-otherwise the highest local `happy-trails:vX.Y.Z` tag; if neither exists it
-builds `happy-trails:local` from the working tree. Set `HAPPY_TRAILS_IMAGE` to
-choose an image explicitly, or `HAPPY_TRAILS_FORCE_BUILD=1` to rebuild
-`happy-trails:local` (or the explicit image):
+The script is expected to sit outside the `happy-trails/` directory that holds
+the application files, with release archives beside the script:
+
+```text
+happy-trails.sh
+happy-trails-4.21.0.tar.gz
+happy-trails/
+  happy-trails.env.txt
+  index/
+```
+
+`happy-trails.sh` runs with host networking and never builds an image. Unless
+`HAPPY_TRAILS_IMAGE` is set, it locates the newest
+`happy-trails-X.Y.Z.tar.gz` beside the script, imports it with
+`docker load -i`, and runs the resulting `happy-trails:vX.Y.Z` image. If no
+archive exists it falls back to the newest local image: `happy-trails:latest`
+first, otherwise the highest `happy-trails:vX.Y.Z` tag. Set
+`HAPPY_TRAILS_IMAGE` to run a specific image without loading an archive:
 
 ```bash
 ./happy-trails.sh
 ```
 
-It mounts `./happy-trails.env.txt` as `/app/.env`, persists the index in the
-`./index` directory (created next to the script), and mounts the default
+It mounts `happy-trails/happy-trails.env.txt` as `/app/.env`, persists the
+index in `happy-trails/index` (created automatically), and mounts the default
 smart-playlist locations read-only:
 
 - `/etc/mt-daapd.playlist`
@@ -380,10 +392,11 @@ smart-playlist locations read-only:
 
 Override the host paths with `HAPPY_TRAILS_SMART_PLAYLIST_FILE` and
 `HAPPY_TRAILS_SMART_PLAYLIST_FOLDER`. The container is named `happy-trails`;
-override that with `HAPPY_TRAILS_CONTAINER`, or the index directory with
-`HAPPY_TRAILS_DATA_DIR`. Missing smart-playlist paths are skipped with a
-warning. The container runs as UID 1000, so `./index` must be writable by that
-user (for example, `sudo chown -R 1000:1000 index`).
+override that with `HAPPY_TRAILS_CONTAINER`, the index directory with
+`HAPPY_TRAILS_DATA_DIR`, or the env file with `HAPPY_TRAILS_ENV_FILE`. Missing
+smart-playlist paths are skipped with a warning. The container runs as UID
+1000, so `happy-trails/index` must be writable by that user (for example,
+`sudo chown -R 1000:1000 happy-trails/index`).
 
 Notes:
 
