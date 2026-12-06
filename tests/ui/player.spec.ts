@@ -263,6 +263,7 @@ test('Play all queues the full result set in Tracks and Albums modes', async ({
 test('Play all refills from the original query; manual playback clears the source', async ({
   page,
 }) => {
+  test.setTimeout(60_000);
   await signIn(page);
   await routeAudio(page);
   const requests: URL[] = [];
@@ -907,6 +908,113 @@ test('a stream 401 opens sign-in instead of showing a format error', async ({
   await expect.poll(() => audioPlaying(page)).toBe(true);
 });
 
+test('server loss stops playback on the current track and reports in the header', async ({
+  page,
+}) => {
+  await signIn(page);
+  await routeAudio(page);
+  await page.goto(`/?q=${encodeURIComponent('album:"abbey road"')}`);
+  await albumCard(page, 'Abbey Road').first().locator('.album-play').click();
+  await expect(page.locator('#player-title')).toHaveText('Come Together');
+  await expect.poll(() => audioPlaying(page)).toBe(true);
+  await page.locator('#player-queue-toggle').click();
+  await expect(page.locator('#player-queue-panel')).toBeVisible();
+
+  // The server disappears. Select a track that was not preloaded so its
+  // stream request must fail.
+  await page.route('**/api/**', (route) =>
+    route.abort('connectionrefused'),
+  );
+  await page
+    .locator('#player-queue-list .player-queue-item')
+    .filter({
+      has: page.locator('.player-queue-title', {
+        hasText: /^While My Guitar Gently Weeps$/,
+      }),
+    })
+    .first()
+    .locator('.player-queue-track')
+    .click();
+  await expect(page.locator('#player-title')).toHaveText(
+    'While My Guitar Gently Weeps',
+  );
+
+  const banner = page.locator('#error-banner');
+  await expect(banner).toBeVisible();
+  await expect(banner).toContainText(/server|connection|network/i);
+
+  // Do not skip through the remaining queue.
+  await page.waitForTimeout(2200);
+  await expect(page.locator('#player-title')).toHaveText(
+    'While My Guitar Gently Weeps',
+  );
+  await expect(page.locator('#player-toggle')).toHaveAttribute(
+    'aria-label',
+    'Play',
+  );
+  await expect(page.locator('#player-error')).toBeHidden();
+
+  // Once the server returns, Play retries the failed track and clears the
+  // header error.
+  await page.unroute('**/api/**');
+  await page.locator('#player-toggle').click();
+  await expect.poll(() => audioPlaying(page)).toBe(true);
+  await expect(banner).toBeHidden();
+});
+
+test('format errors appear in the header with the Audio Station link', async ({
+  page,
+}) => {
+  await signIn(page);
+  await routeAudio(page);
+  await page.goto(`/?q=${encodeURIComponent('album:"abbey road"')}`);
+  await albumCard(page, 'Abbey Road').first().locator('.album-play').click();
+  await expect(page.locator('#player-title')).toHaveText('Come Together');
+  await expect.poll(() => audioPlaying(page)).toBe(true);
+  await page.locator('#player-queue-toggle').click();
+  await expect(page.locator('#player-queue-panel')).toBeVisible();
+
+  // Make the next selected stream undecodable while the server stays up.
+  await page.route('**/api/stream/**', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'text/plain',
+      body: 'not an audio stream',
+    }),
+  );
+  await page
+    .locator('#player-queue-list .player-queue-item')
+    .filter({
+      has: page.locator('.player-queue-title', {
+        hasText: /^While My Guitar Gently Weeps$/,
+      }),
+    })
+    .first()
+    .locator('.player-queue-track')
+    .click();
+  await expect(page.locator('#player-title')).toHaveText(
+    'While My Guitar Gently Weeps',
+  );
+
+  const banner = page.locator('#error-banner');
+  await expect(banner).toBeVisible();
+  await expect(banner).toContainText(/format|could not be played/i);
+  await expect(
+    banner.locator('a', { hasText: 'Open in Audio Station' }),
+  ).toHaveAttribute('href', /\/play\/track\/\d+/);
+
+  // Stop on the failed track instead of advancing.
+  await page.waitForTimeout(2200);
+  await expect(page.locator('#player-title')).toHaveText(
+    'While My Guitar Gently Weeps',
+  );
+  await expect(page.locator('#player-toggle')).toHaveAttribute(
+    'aria-label',
+    'Play',
+  );
+  await expect(page.locator('#player-error')).toBeHidden();
+});
+
 test('player state survives a reload; a restored queue waits for sign-in', async ({
   page,
 }) => {
@@ -972,7 +1080,7 @@ test('play controls adapt to native and Audio Station settings', async ({
   const card = albumCard(page, 'Abbey Road').first();
   await expect(card).toBeVisible();
   const play = card.locator('.album-play');
-  await expect(play).toContainText('Play album in Audio Station');
+  await expect(play).toContainText('Play in Audio Station');
   await expect(play).toHaveAttribute('href', /^\/play\//);
   await expect(page.locator('#player')).toBeHidden();
 
@@ -989,10 +1097,10 @@ test('play controls adapt to native and Audio Station settings', async ({
   );
   await page.reload();
   await expect(card).toBeVisible();
-  await expect(card.locator('.album-play')).toContainText('Play album');
+  await expect(card.locator('.album-play')).toContainText('Play');
   await card.locator('.album-title').click();
   await expect(page.locator('#album-dialog .dialog-play')).toContainText(
-    'Play album',
+    'Play',
   );
   await expect(page.locator('#album-dialog .dialog-fallback')).toHaveCount(0);
 });

@@ -186,7 +186,16 @@
       </div>
 
       <div id="error-banner" class="error-banner" role="alert" hidden>
-        <span id="error-text"></span>
+        <span class="error-message">
+          <span id="error-text"></span>
+          <a
+            id="error-action"
+            class="error-action"
+            target="_blank"
+            rel="noopener noreferrer"
+            hidden
+          ></a>
+        </span>
         <button
           id="dismiss-error"
           class="error-dismiss"
@@ -1008,8 +1017,6 @@
           <span class="visually-hidden"> tracks in queue</span>
         </button>
       </div>
-
-      <p id="player-error" class="player-error" role="alert" hidden></p>
 
       <div
         id="player-queue-panel"

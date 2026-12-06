@@ -87,7 +87,7 @@ design and current status.
   always shown; clicking one while signed out opens the sign-in dialog and
   continues to playback after a successful login. The footer appears once a
   session is established and playback starts. Album Play queues the album and
-  reads **Play album**. A track Play appends just that track to the play queue
+  reads **Play**. A track Play appends just that track to the play queue
   without interrupting active playback, or starts the track when nothing is
   playing; this applies to the album dialog, track results, and playlist rows.
   The queue supports
@@ -97,7 +97,10 @@ design and current status.
   (the restored queue
   appears after sign-in). Tracks whose format the browser cannot decode are
   marked with an unsupported-format warning and can use the Audio Station
-  fallback. Clicking the album-dialog cover or the player-footer cover opens a
+  fallback. Playback failures appear in the sticky header error banner and stop
+  on the failed track instead of skipping ahead; an unreachable server is
+  reported as a connection error. Clicking the album-dialog cover or the
+  player-footer cover opens a
   full-size lightbox; the X button, Escape, or the dark backdrop dismisses it.
   The lightbox uses the album folder's original cover image when available and
   falls back to Audio Station's 480px cover otherwise.
@@ -1783,8 +1786,9 @@ license and third-party notices to `public/third-party-notices.txt`.
   access to the music share. Playback requires the `track` table, a `DSM_URL`,
   and each user's own DSM sign-in. If the NAS is unreachable, cover requests
   fail (the UI keeps its generated placeholders), the Artwork button stays
-  hidden, the native player shows an error in the footer, and the Audio Station
-  fallback shows an HTML error page; the rest of the app is unaffected.
+  hidden, the native player reports the failure in the header error banner, and
+  the Audio Station fallback shows an HTML error page; the rest of the app is
+  unaffected.
 - Sign-in sessions live in server memory with an 8-hour idle TTL, renewed by
   authenticated activity; restarting the server signs everyone out. Passwords
   are kept in memory (inside the user's DSM client) so expired tokens can be

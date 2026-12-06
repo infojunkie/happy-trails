@@ -618,6 +618,17 @@ p {
   display: none;
 }
 
+.error-message {
+  min-width: 0;
+}
+
+.error-action {
+  margin-left: 6px;
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 .error-dismiss {
   flex: none;
   padding: 2px 6px;
@@ -2768,6 +2779,18 @@ body.map-expanded {
   min-width: 0;
 }
 
+/* Metadata, comments, pills, and actions span the header's full width. */
+.dialog-details {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+/* Desktop shows metadata in .dialog-heading; mobile uses the full-width row. */
+.dialog-meta-details,
+.dialog-added-details {
+  display: none;
+}
+
 .dialog-title {
   font-size: 1.3rem;
   font-weight: 650;
@@ -3267,6 +3290,16 @@ h4.disc-heading {
     padding: 16px;
   }
 
+  .dialog-meta-heading,
+  .dialog-added-heading {
+    display: none;
+  }
+
+  .dialog-meta-details,
+  .dialog-added-details {
+    display: block;
+  }
+
   .dialog-cover-button {
     width: 72px;
   }
@@ -3565,19 +3598,6 @@ h4.disc-heading {
   min-width: 1.4em;
   font-variant-numeric: tabular-nums;
   text-align: center;
-}
-
-.player-error {
-  max-width: 1560px;
-  margin: 6px auto 0;
-  color: var(--danger);
-  font-size: 0.78rem;
-}
-
-.player-error a {
-  color: inherit;
-  text-decoration: underline;
-  text-underline-offset: 2px;
 }
 
 .player-queue-panel {
@@ -4102,6 +4122,7 @@ body.player-visible .layout {
   align-items: center;
   gap: 8px;
   max-width: 100%;
+  min-width: 0;
   margin: 2px 0 12px;
   padding: 8px 13px;
   background: var(--surface);
@@ -4121,9 +4142,9 @@ body.player-visible .layout {
 }
 
 .playlist-query-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .playlist-tracks-summary {
@@ -4152,6 +4173,10 @@ body.player-visible .layout {
   .playlist-hero {
     flex-direction: column;
     gap: 14px;
+  }
+
+  .playlist-main {
+    width: 100%;
   }
 
   .playlist-cover-large {

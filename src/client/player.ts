@@ -69,12 +69,16 @@ interface PlayerConfig {
   ensureAuthenticated: () => boolean;
   /**
    * Ask the server whether the session is still valid. `false` means the
-   * request was rejected for lack of a session; `null` means the check itself
-   * failed, so media errors keep their normal treatment.
+   * request was rejected for lack of a session; `null` means the server could
+   * not be reached, so playback must stop instead of skipping tracks.
    */
   checkSession: () => Promise<boolean | null>;
   /** A media error was caused by a lost session. */
   onSessionExpired: () => void;
+  /** Mirror the player's current error (or its clearing) into the app UI. */
+  onError: (
+    error: { message: string; fallbackHref: string | null } | null,
+  ) => void;
 }
 
 type PlaybackMode =
@@ -183,7 +187,6 @@ const remainingEl = $('#player-remaining');
 const seekInput = $<HTMLInputElement>('#player-seek');
 const muteButton = $<HTMLButtonElement>('#player-mute');
 const volumeInput = $<HTMLInputElement>('#player-volume');
-const errorEl = $<HTMLElement>('#player-error');
 const queueToggle = $<HTMLButtonElement>('#player-queue-toggle');
 const queueCountEl = $('#player-queue-count');
 const queuePanel = $<HTMLElement>('#player-queue-panel');
@@ -207,8 +210,10 @@ class Player {
   private generation = 0;
   private preloadedUid: number | null = null;
   private restorePosition = 0;
-  private consecutiveErrors = 0;
   private handlingError = false;
+  /** Last error state pushed to the app banner, to avoid repeat updates. */
+  private reportedError: string | null = null;
+  private reportedFallbackHref: string | null = null;
   private seeking = false;
   private pendingSeek: number | null = null;
   private dragUid: number | null = null;
@@ -237,6 +242,7 @@ class Player {
     ensureAuthenticated: () => true,
     checkSession: async () => true,
     onSessionExpired: () => {},
+    onError: () => {},
   };
 
   constructor() {
@@ -471,6 +477,13 @@ class Player {
     if (!this.currentItem) return;
     if (!this.guardAuth()) return;
 
+    if (this.mode === 'error') {
+      // Reload the failed source; play() on an errored element cannot recover.
+      this.handlingError = false;
+      this.startCurrent(this.positionSeconds(), true);
+      return;
+    }
+
     if (this.mode === 'ended') {
       this.restorePosition = 0;
       this.startCurrent(0, true);
@@ -579,7 +592,6 @@ class Player {
     this.restorePosition = 0;
     this.error = null;
     this.buffering = false;
-    this.consecutiveErrors = 0;
     this.mode = 'idle';
     this.setQueueOpen(false);
     try {
@@ -915,7 +927,6 @@ class Player {
     this.restorePosition = 0;
     this.error = null;
     this.buffering = false;
-    this.consecutiveErrors = 0;
     this.mode = this.queue.length > 0 ? 'paused' : 'idle';
     this.renderAll();
   }
@@ -1074,7 +1085,6 @@ class Player {
     this.buffering = false;
     this.error = null;
     this.handlingError = false;
-    this.consecutiveErrors = 0;
     this.renderState();
     this.preloadNext();
     this.renderProgress();
@@ -1123,35 +1133,23 @@ class Player {
           this.config.onSessionExpired();
           return;
         }
+        if (authenticated === null) {
+          // The session check itself failed: the server is unreachable. Stop
+          // on this track instead of skipping through the queue.
+          this.handlingError = false;
+          this.buffering = false;
+          this.mode = 'error';
+          this.error = 'Lost connection to the server. Playback stopped.';
+          this.renderState();
+          this.save();
+          return;
+        }
         this.handlePlaybackError(errorCode);
       });
   }
 
   private handlePlaybackError(errorCode: number | undefined): void {
-    const item = this.currentItem;
-    const canSkip =
-      this.consecutiveErrors + 1 < this.queue.length &&
-      this.currentIndex < this.queue.length - 1;
-
     this.buffering = false;
-    this.consecutiveErrors += 1;
-
-    if (canSkip) {
-      this.error = item
-        ? `Skipped “${item.title}”: this browser cannot play it.`
-        : 'Skipped an unplayable track.';
-      this.renderState();
-      const failedUid = this.currentUid;
-      window.setTimeout(() => {
-        this.handlingError = false;
-        if (this.currentUid !== failedUid) return;
-        const index = this.currentIndex;
-        const next = index >= 0 ? this.queue[index + 1] : null;
-        if (next) this.goToUid(next.uid, true);
-      }, SKIP_DELAY_MS);
-      return;
-    }
-
     this.mode = 'error';
     this.error =
       errorCode === 4
@@ -1666,7 +1664,28 @@ class Player {
     });
   }
 
+  /** Push error changes to the app banner (and clear them when resolved). */
+  private syncErrorNotice(): void {
+    const item = this.currentItem;
+    const fallbackHref =
+      this.error !== null && this.config.fallbackEnabled && item
+        ? `/play/track/${encodeURIComponent(String(item.musicId))}`
+        : null;
+    if (
+      this.error === this.reportedError &&
+      fallbackHref === this.reportedFallbackHref
+    ) {
+      return;
+    }
+    this.reportedError = this.error;
+    this.reportedFallbackHref = fallbackHref;
+    this.config.onError(
+      this.error === null ? null : { message: this.error, fallbackHref },
+    );
+  }
+
   private renderState(): void {
+    this.syncErrorNotice();
     const visible =
       this.config.nativeEnabled &&
       this.config.signedIn &&
@@ -1688,23 +1707,6 @@ class Player {
     footer.classList.toggle('is-buffering', this.buffering);
     restartButton.title = 'Restart track';
     this.updateMediaSession();
-
-    errorEl.hidden = this.error === null;
-    if (this.error) {
-      errorEl.replaceChildren(document.createTextNode(this.error));
-      const item = this.currentItem;
-      if (this.config.fallbackEnabled && item) {
-        errorEl.append(
-          ' ',
-          el('a', {
-            href: `/play/track/${encodeURIComponent(String(item.musicId))}`,
-            target: '_blank',
-            rel: 'noopener',
-            text: 'Open in Audio Station',
-          }),
-        );
-      }
-    }
   }
 
   private renderProgress(): void {

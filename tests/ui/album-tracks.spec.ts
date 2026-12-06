@@ -12,7 +12,7 @@ test('album cards and the dialog preserve artist punctuation and composer links'
   await page.goto(`/?q=${encodeURIComponent('artist:toumani')}`);
   const card = page.locator('.album-card', { hasText: 'Songhai' }).first();
   await expect(card).toBeVisible();
-  await expect(card.locator('.album-play')).toContainText('Play album');
+  await expect(card.locator('.album-play')).toContainText('Play');
   const artist = card.locator('.album-artist');
   await expect(artist.locator('.artist-link')).toHaveText([
     'Ketama',
@@ -27,9 +27,34 @@ test('album cards and the dialog preserve artist punctuation and composer links'
   await openAlbum(page, 'Abbey Road');
   await expect(page.locator('.dialog-title')).toHaveText('Abbey Road');
   await expect(page.locator('.dialog-artist')).toHaveText('The Beatles');
+
+  // Details use the header's full-width row instead of the title column.
+  const details = page.locator(
+    '#album-dialog .dialog-header > .dialog-details',
+  );
+  await expect(details).toHaveCount(1);
+  for (const name of [
+    '.dialog-meta',
+    '.dialog-added',
+    '.dialog-comments',
+    '.dialog-genres',
+    '.dialog-actions',
+  ]) {
+    await expect(details.locator(`:scope > ${name}`)).toHaveCount(1);
+  }
+  await expect(
+    page.locator('#album-dialog .dialog-heading > .dialog-genres'),
+  ).toHaveCount(0);
+  await expect(
+    page.locator('#album-dialog .dialog-heading > .dialog-meta'),
+  ).toBeVisible();
+  await expect(
+    page.locator('#album-dialog .dialog-details > .dialog-meta'),
+  ).toBeHidden();
+
   await expect(page.locator('.dialog-genres .chip')).toHaveText(['Rock', 'Pop']);
   await expect(page.locator('#album-dialog .dialog-play')).toContainText(
-    'Play album',
+    'Play',
   );
   await expect(page.locator('.source-heading')).toContainText([
     'Main album',
@@ -138,7 +163,7 @@ test('series pills on cards and in the dialog search the serie field', async ({
 
   await page.goto(`/?q=${encodeURIComponent('album:"Blue Train"')}`);
   await openAlbum(page, 'Blue Train {Blue Note}');
-  const tagRow = page.locator('#album-dialog .dialog-heading > .dialog-genres');
+  const tagRow = page.locator('#album-dialog .dialog-details > .dialog-genres');
   await expect(tagRow).toHaveCount(1);
   await expect(tagRow.locator('.chip')).toHaveText([
     'Jazz',
@@ -186,7 +211,7 @@ test('genre and region pills on cards and in the dialog activate filters', async
 
   await page.goto(`/?q=${encodeURIComponent('artist:getz')}`);
   await openAlbum(page, 'Getz/Gilberto');
-  const tagRow = page.locator('#album-dialog .dialog-heading > .dialog-genres');
+  const tagRow = page.locator('#album-dialog .dialog-details > .dialog-genres');
   await expect(tagRow.locator('.chip')).toHaveText([
     'Jazz',
     'Bossa Nova',
@@ -205,7 +230,7 @@ test('track-specific tags use their own cell and stack on mobile', async ({
   );
   await openAlbum(page, 'Putumayo - Family Gathering');
   await expect(
-    page.locator('#album-dialog .dialog-heading > .dialog-genres .chip'),
+    page.locator('#album-dialog .dialog-details > .dialog-genres .chip'),
   ).toHaveText(['Folk', 'Iceland', 'Denmark']);
 
   const icelandic = page.locator('#album-dialog .track-row', {
@@ -229,11 +254,18 @@ test('track-specific tags use their own cell and stack on mobile', async ({
       .locator('.track-tags'),
   ).toHaveCount(0);
 
-  // Mobile keeps the tags visible in the track row.
+  // Mobile keeps the tags visible in the track row and moves metadata into
+  // the full-width details row.
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(tags).toBeVisible();
   await expect(
     page.locator('#album-dialog .track-row .track-duration').first(),
+  ).toBeVisible();
+  await expect(
+    page.locator('#album-dialog .dialog-heading > .dialog-meta'),
+  ).toBeHidden();
+  await expect(
+    page.locator('#album-dialog .dialog-details > .dialog-meta'),
   ).toBeVisible();
 });
 

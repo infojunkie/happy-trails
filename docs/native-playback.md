@@ -19,6 +19,8 @@ playback, and Play all result sources). Stage 4 (polish and hardening) remains.
 | Topic | Decision |
 | --- | --- |
 | Track Play | Append just the clicked track to the play queue without interrupting active playback; start it when nothing is playing. Album Play queues the whole album from track 1. |
+| Media/playback errors | Stop on the failed track and surface the error in the sticky header banner; never auto-advance. |
+| Server unreachable | A failed session probe stops playback with a connection error in the header and does not skip tracks. |
 | Deleting the playing item | Advance to the next queue item; stop if the queue becomes empty. |
 | Persistence | Restore the queue/current item/position after a reload, paused. |
 | Crossfade | Not implemented. Use an instant switch between two preloaded `<audio>` elements. |
@@ -173,7 +175,7 @@ apply to the fallback redirect.
 
 ### Stage 3 — Album playback and queue (done)
 
-- Album Play queues all tracks and reads **Play album**. A track Play appends
+- Album Play queues all tracks and reads **Play**. A track Play appends
   just that track to the play queue without interrupting active playback, or
   starts it when nothing is playing.
 - Album-dialog Album Play respects the active track filter and closes the
@@ -220,10 +222,12 @@ apply to the fallback redirect.
 Already included:
 
 - Queue/current item/position persistence in `localStorage`, restored paused.
-- Unsupported-format error state with the Audio Station fallback and automatic
-  skip inside a queue. Tracks that the browser cannot decode are marked with a
-  warning icon (`playable: false`) in track lists and the queue; the internal
-  file format is not exposed to the client.
+- Unsupported-format error state with the Audio Station fallback. Playback
+  errors stop on the failing track (no automatic skip) and appear in the sticky
+  header banner; an unreachable server is reported as a connection error.
+  Tracks that the browser cannot decode are marked with a warning icon
+  (`playable: false`) in track lists and the queue; the internal file format is
+  not exposed to the client.
 - Volume slider and mute button, persisted separately from the queue.
 - Player keyboard shortcuts (play/pause, seek, previous/next, volume, mute,
   restart) and a complete shortcut reference in the `?` help dialog.
@@ -248,10 +252,11 @@ Already included:
   distinguished from a codec error by probing `/api/session`. Queue and
   position are preserved. An interrupted current track resumes two seconds
   before the saved position after sign-in; a track that failed before starting
-  begins at 0. A server restart also kills the in-flight stream, so that case
-  stops playback and resumes from the saved position after sign-in; if the
-  session probe cannot reach the restarted server, the next session-requiring
-  action opens the dialog.
+  begins at 0. A server restart also kills the in-flight stream. If the
+  session probe reports an expired session, playback stops and the sign-in
+  dialog opens; if the probe cannot reach the server, playback stops with a
+  connection error in the header and does not advance. Pressing Play after the
+  server returns retries from the saved position.
 - Full-size cover lightbox from the album dialog cover and player-footer cover.
   It uses a native modal dialog with an X button, Escape, and backdrop-click
   dismissal; other cover clicks keep their existing album-opening behavior.
@@ -272,7 +277,8 @@ Remaining:
 
 - Removing/reordering items before, at, or after the playing item.
 - A preload racing a queue replacement or deletion (use a generation token).
-- Track removed or renamed in the library (stream 404 → skip).
+- Track removed or renamed in the library (stream 404 → stop on that track
+  with the error in the header).
 - Album with no playable tracks.
 - Session expiry or server restart while a track is playing: keep the current
   stream if the server is still up, otherwise preserve the position and resume

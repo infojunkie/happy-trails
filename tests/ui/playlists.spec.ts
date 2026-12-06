@@ -164,6 +164,49 @@ test('the visible Playlists list refreshes quietly in the background', async ({
   await expect.poll(() => refreshRequests).toBeGreaterThan(0);
 });
 
+test('long smart-playlist queries wrap without widening the mobile view', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await signIn(page);
+  await page.goto('/?view=playlists');
+  await openPlaylist(page, 'FIXME CHARACTERS');
+
+  const longQuery =
+    '(track:"’" OR album:"’") OR (track:"‘" OR album:"‘") OR (track:"`" OR album:"`") OR (track:"\\\\" OR album:"\\\\")';
+  await page.locator('.playlist-query-text').evaluate((element, value) => {
+    element.textContent = value;
+  }, longQuery);
+
+  const layout = await page.evaluate(() => {
+    const text = document.querySelector<HTMLElement>('.playlist-query-text')!;
+    const meta = document.querySelector<HTMLElement>('.playlist-meta')!;
+    const metaBox = meta.getBoundingClientRect();
+    return {
+      viewport: window.innerWidth,
+      scrollWidth: document.documentElement.scrollWidth,
+      metaRight: metaBox.right,
+      queryWhiteSpace: getComputedStyle(text).whiteSpace,
+      queryHeight: text.getBoundingClientRect().height,
+    };
+  });
+  expect(layout.scrollWidth).toBeLessThanOrEqual(layout.viewport);
+  expect(layout.metaRight).toBeLessThanOrEqual(layout.viewport);
+  expect(layout.queryWhiteSpace).toBe('normal');
+  expect(layout.queryHeight).toBeGreaterThan(40);
+
+  // The search dialog still fits the viewport with the long query present.
+  await page.keyboard.press('/');
+  await expect(page.locator('#search-dialog')).toBeVisible();
+  const panel = await page.locator('#search-dialog-panel').boundingBox();
+  expect(panel).not.toBeNull();
+  expect(panel!.x).toBeGreaterThanOrEqual(0);
+  expect(panel!.x + panel!.width).toBeLessThanOrEqual(390);
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(390);
+});
+
 test('playlist tracks paginate with Load more', async ({ page }) => {
   const tracks = ['One', 'Two', 'Three', 'Four'].map((title, index) => ({
     id: `custom_${index + 1}`,

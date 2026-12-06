@@ -249,6 +249,7 @@ const modeTracksButton = $<HTMLButtonElement>('#mode-tracks');
 const modePlaylistsButton = $<HTMLButtonElement>('#mode-playlists');
 const modePinsButton = $<HTMLButtonElement>('#mode-pins');
 const statsEl = $('#library-stats');
+const resultsHeader = $('.results-header');
 const resultSummary = $('#result-summary');
 const playAllButton = $<HTMLButtonElement>('#play-all');
 const playAllLabel = $('#play-all-label');
@@ -304,6 +305,9 @@ const serieToggle = $<HTMLButtonElement>('#serie-toggle');
 const seriePanel = $('#serie-panel');
 const errorBanner = $('#error-banner');
 const errorText = $('#error-text');
+const errorAction = $<HTMLAnchorElement>('#error-action');
+/** Which subsystem currently owns the header error banner. */
+let errorSource: 'app' | 'player' | null = null;
 const dialog = $<HTMLDialogElement>('#album-dialog');
 const refreshButton = $<HTMLButtonElement>('#refresh-button');
 const refreshDot = $('#refresh-dot');
@@ -815,6 +819,8 @@ function renderSearchMode(): void {
   facetsPanel.hidden = singleColumn;
   searchFieldWrap.hidden = singleColumn;
   sortField.hidden = singleColumn;
+  resultsHeader.hidden =
+    state.searchMode === 'playlists' && state.selectedPlaylistId !== null;
   if (singleColumn) activeFilters.hidden = true;
   else resultSummary.hidden = false;
   emptyTitle.textContent = pinsMode
@@ -1093,13 +1099,48 @@ function applyFacetSelection(): void {
   void loadResults(true);
 }
 
-function showError(message: string): void {
+interface ErrorAction {
+  href: string;
+  label: string;
+}
+
+function setErrorAction(action: ErrorAction | null): void {
+  if (!action) {
+    errorAction.hidden = true;
+    errorAction.removeAttribute('href');
+    errorAction.textContent = '';
+    return;
+  }
+  errorAction.href = action.href;
+  errorAction.textContent = action.label;
+  errorAction.hidden = false;
+}
+
+function showError(message: string, action: ErrorAction | null = null): void {
+  errorSource = 'app';
   errorText.textContent = message;
+  setErrorAction(action);
+  errorBanner.hidden = false;
+}
+
+function showPlayerError(error: {
+  message: string;
+  fallbackHref: string | null;
+}): void {
+  errorSource = 'player';
+  errorText.textContent = error.message;
+  setErrorAction(
+    error.fallbackHref
+      ? { href: error.fallbackHref, label: 'Open in Audio Station' }
+      : null,
+  );
   errorBanner.hidden = false;
 }
 
 function hideError(): void {
+  errorSource = null;
   errorBanner.hidden = true;
+  setErrorAction(null);
 }
 
 function externalLink(text: string, href: string): HTMLAnchorElement {
@@ -1621,6 +1662,10 @@ function syncPlayerConfig(): void {
         resume: true,
       });
     },
+    onError: (error) => {
+      if (error) showPlayerError(error);
+      else if (errorSource === 'player') hideError();
+    },
   });
   if (!playerRestored && state.nativePlaybackEnabled) {
     playerRestored = true;
@@ -1660,7 +1705,7 @@ function playLinkTitle(what: string): string {
 }
 
 function playLinkLabel(): string {
-  return state.nativePlaybackEnabled ? 'Play album' : 'Play album in Audio Station';
+  return state.nativePlaybackEnabled ? 'Play' : 'Play in Audio Station';
 }
 
 /** Track Play appends to the queue, or starts the track when idle. */
@@ -3012,6 +3057,7 @@ function renderPlaylists(): void {
           );
         })(),
       ];
+  resultsHeader.hidden = false;
   playlistView.hidden = false;
   playlistView.replaceChildren(...guestNote, ...sections);
   emptyState.hidden = state.playlists.length > 0;
@@ -3169,6 +3215,8 @@ function openPlaylist(playlist: PlaylistSummary): void {
   state.selectedPlaylistId = playlist.id;
   state.playlistTracks = [];
   state.playlistTotal = 0;
+  // The detail view has no results summary/tools, so drop the empty header.
+  resultsHeader.hidden = true;
   playlistHistoryPushed = pushFilterState();
   void loadPlaylistTracks(true);
 }
@@ -3322,6 +3370,7 @@ function renderPlaylistDetail(): void {
     renderPlaylists();
     return;
   }
+  resultsHeader.hidden = true;
 
   const back = el('button', {
     class: 'playlist-back',
@@ -4778,6 +4827,11 @@ function renderDialog(
   );
   closeButton.addEventListener('click', () => dialog.close());
 
+  const metaText = albumMeta(album);
+  const addedText = album.latest
+    ? `Added ${formatDate(album.latest)}`
+    : 'Added date unknown';
+
   const heading = el(
     'div',
     { class: 'dialog-heading' },
@@ -4790,16 +4844,29 @@ function renderDialog(
       { class: 'dialog-artist' },
       ...artistNodes(album.artists, album.artist),
     ),
-    el('p', { class: 'dialog-meta', text: albumMeta(album) }),
+    // Desktop keeps the metadata in the title column.
     el('p', {
-      class: 'dialog-added',
-      text: album.latest ? `Added ${formatDate(album.latest)}` : 'Added date unknown',
+      class: 'dialog-meta dialog-meta-heading',
+      text: metaText,
     }),
+    el('p', {
+      class: 'dialog-added dialog-added-heading',
+      text: addedText,
+    }),
+  );
+
+  // Mobile moves the metadata into the header's full-width row with the
+  // tags, comments, and actions.
+  const details = el(
+    'div',
+    { class: 'dialog-details' },
+    el('p', { class: 'dialog-meta dialog-meta-details', text: metaText }),
+    el('p', { class: 'dialog-added dialog-added-details', text: addedText }),
   );
 
   // Comments sit directly above the tag pills, below the album metadata.
   const comments = renderDialogComments(album.comments ?? []);
-  if (comments) heading.append(comments);
+  if (comments) details.append(comments);
 
   // Genres, regions, and series share one wrapping row: regions follow
   // genres, series follows regions, and the +N more control stays last.
@@ -4811,7 +4878,7 @@ function renderDialog(
     { genres: 6, regions: 6 },
     (album.series ?? []).map(createSerieChip),
   );
-  if (tags.childElementCount > 0) heading.append(tags);
+  if (tags.childElementCount > 0) details.append(tags);
 
   const query = state.q.trim();
   const matchedCount = tracks
@@ -4930,7 +4997,7 @@ function renderDialog(
   }
 
   if (actions.length > 0) {
-    heading.append(el('div', { class: 'dialog-actions' }, ...actions));
+    details.append(el('div', { class: 'dialog-actions' }, ...actions));
   }
 
   const dialogCover = el(
@@ -4953,6 +5020,7 @@ function renderDialog(
     dialogCover,
     heading,
     closeButton,
+    details,
   );
 
   const body = el('div', { class: 'dialog-body' });
