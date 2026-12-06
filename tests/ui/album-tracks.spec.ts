@@ -63,6 +63,9 @@ test('album cards and the dialog preserve artist punctuation and composer links'
   await expect(
     page.locator('#album-dialog .track-filter-option'),
   ).toHaveCount(0);
+  await expect(
+    page.locator('#album-dialog .dialog-track-tools'),
+  ).toHaveCount(0);
 
   const comeTogether = page
     .locator('.track-row', { hasText: 'Come Together' })
@@ -326,6 +329,20 @@ test('track filter defaults to matching tracks and updates album Play', async ({
   );
   await expect(page.locator('.album-card').first()).toBeVisible();
   await openAlbum(page, 'Abbey Road');
+
+  // The filter strip sits between the header and the track list, not inside
+  // the header.
+  const trackTools = page.locator('#album-dialog .dialog-track-tools');
+  await expect(trackTools).toHaveCount(1);
+  await expect(
+    page.locator('#album-dialog .dialog-header .dialog-track-filter'),
+  ).toHaveCount(0);
+  const toolSiblings = await trackTools.evaluate((element) => ({
+    previous: element.previousElementSibling?.className ?? '',
+    next: element.nextElementSibling?.className ?? '',
+  }));
+  expect(toolSiblings.previous).toContain('dialog-header');
+  expect(toolSiblings.next).toContain('dialog-body');
 
   await expect(
     page.locator('.track-filter-option', { hasText: 'Matching tracks' }),

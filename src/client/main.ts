@@ -4889,6 +4889,9 @@ function renderDialog(
   const showAllTracks =
     tracks === null || state.dialogShowAllTracks || allTracksMatch;
 
+  // The track filter gets its own full-width strip between the header and
+  // the track list, and is absent when every track matches.
+  let trackTools: HTMLElement | null = null;
   if (tracks && query && !allTracksMatch) {
     const modeButton = (showAll: boolean, label: string) => {
       const button = el('button', {
@@ -4911,7 +4914,9 @@ function renderDialog(
       return button;
     };
 
-    heading.append(
+    trackTools = el(
+      'div',
+      { class: 'dialog-track-tools' },
       el(
         'div',
         {
@@ -4922,8 +4927,6 @@ function renderDialog(
         modeButton(false, 'Matching tracks'),
         modeButton(true, 'Show all'),
       ),
-    );
-    heading.append(
       el('p', {
         class: 'dialog-track-summary',
         text: state.dialogShowAllTracks
@@ -5062,7 +5065,15 @@ function renderDialog(
     );
   }
 
-  dialog.replaceChildren(el('div', { class: 'dialog-inner' }, header, body));
+  dialog.replaceChildren(
+    el(
+      'div',
+      { class: 'dialog-inner' },
+      header,
+      ...(trackTools ? [trackTools] : []),
+      body,
+    ),
+  );
   if (dialog.open && focusClose) closeButton.focus();
 }
 
