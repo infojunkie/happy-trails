@@ -29,7 +29,16 @@ export default defineConfig({
       name: 'firefox',
       use: {
         ...devices['Desktop Firefox'],
-        launchOptions: { firefoxUserPrefs: { 'media.volume_scale': '0.0' } },
+        launchOptions: {
+          firefoxUserPrefs: {
+            'media.volume_scale': '0.0',
+            // The player starts streams after async fetches; CI runners can
+            // otherwise treat the click's activation as expired and block
+            // playback, which pauses the UI state.
+            'media.autoplay.default': 0,
+            'media.autoplay.blocking_policy': 0,
+          },
+        },
       },
     },
     {
