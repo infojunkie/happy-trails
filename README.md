@@ -597,7 +597,7 @@ All variables are optional; see [`.env.example`](.env.example).
 | `MAX_PAGE_SIZE` | `200` | Upper bound for any API `limit`; `PAGE_SIZE` is clamped to it. |
 | `COVERFLOW_INTERVAL_MS` | `6000` | Time each album stays visible in the full-screen Cover Flow slideshow, in milliseconds (minimum 500). Exposed to the browser through `/api/status`. |
 | `SEARCH_HISTORY_LIMIT` | `50` | Recent searches kept in the browser's localStorage. Set to `0` to disable search history; values above 200 are capped. |
-| `ARTIST_SEPARATOR_WORDS` | `feat., com, part., avec, with, et, e, con, vs., mit` | Additional comma-separated words that separate multiple artists; appended to the defaults. One-letter words match case-sensitively. |
+| `ARTIST_SEPARATOR_WORDS` | `feat., com, part., avec, with, et, e, con, vs., mit` | Additional comma-separated words that separate multiple artists; appended to the defaults. Longest words match first; one-letter words match case-sensitively. |
 | `ARTIST_EXCEPTIONS` | `Earth, Wind & Fire; Florence + The Machine; Simon & Garfunkel; Crosby, Stills, Nash & Young` | Additional artist names kept intact. Entries are separated by a vertical-bar character because the names contain commas; appended to the defaults. |
 | `REGION_TAGS` | — | Additional genre tags to classify as countries/regions, separated by a vertical-bar character. ISO country names, macro-regions, and common subnational regions are detected automatically. |
 | `SERIES_DENYLIST` | — | Series names that remove an album from all series when found anywhere in its title. Separate entries with a vertical-bar character; matching ignores case, accents, and apostrophes. |
@@ -835,8 +835,9 @@ preserved.
 Words listed in `ARTIST_SEPARATOR_WORDS` are separators when they are
 standalone words surrounded by whitespace; the defaults are
 `feat., com, part., avec, with, et, e, con, vs., mit`, and
-`ARTIST_SEPARATOR_WORDS` adds more. One-letter words are matched
-case-sensitively, so `E Street Band` is not
+`ARTIST_SEPARATOR_WORDS` adds more. Longer separators are tried first, so
+`y sus` wins over `y su` and `y` when all three are configured. One-letter
+words are matched case-sensitively, so `E Street Band` is not
 split. Parsed names are exposed as
 `artists` in the API and rendered as separate search links (joined by ` · `);
 the original string remains in `artist`/`albumArtist`.

@@ -33,10 +33,14 @@ function buildWordSeparators(words: readonly string[]): RegExp[] {
   const seen = new Set<string>();
   const patterns: RegExp[] = [];
 
-  for (const word of words) {
-    const base = word.trim().replace(/\.+$/, '');
-    if (!base) continue;
+  // Longest first, so "y sus" wins over "y su" and "y" when all three are
+  // configured; otherwise the shortest word would consume the prefix.
+  const sorted = words
+    .map((word) => word.trim().replace(/\.+$/, ''))
+    .filter((word) => word.length > 0)
+    .sort((left, right) => right.length - left.length);
 
+  for (const base of sorted) {
     const key = base.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
