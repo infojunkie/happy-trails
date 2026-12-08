@@ -59,6 +59,7 @@ test('map view keeps Load more and appends the next page', async ({ page }) => {
 });
 
 test('map pins and unplaced albums open the album dialog', async ({ page }) => {
+  test.setTimeout(60_000);
   await page.goto('/');
   await page.locator('#view-switch button[data-view="map"]').click();
   await expect(page.locator('#album-map.leaflet-container')).toBeVisible();

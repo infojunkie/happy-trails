@@ -36,12 +36,20 @@ design and current status.
 - Multi-CD albums whose titles differ only by a whitespace-separated
   ` // <disc label>` suffix are merged into one album; the original titles
   (including the labels) remain searchable.
-- An **Albums / Tracks / Playlists / Pins** switch in the header changes the
-  result list; Pins is shown only while signed in. Track results are compact
-  rows with album artwork, title and artist, album name, the track's own
-  genre/region pills, duration, and (when signed in) a per-track Play control.
-  The mode is stored in the URL (`view=tracks`, `view=playlists`, `view=pins`)
-  and in browser history.
+- An **Albums / Tracks / Artists / Playlists / Pins** switch in the header
+  changes the result list; Pins is shown only while signed in. Track results
+  are compact rows with album artwork, title and artist, album name, the
+  track's own genre/region pills, duration, and (when signed in) a per-track
+  Play control. The mode is stored in the URL (`view=tracks`,
+  `view=artists`, `view=playlists`, `view=pins`) and in browser history.
+- **Artists** appears in Albums and Tracks modes when the current album search
+  matches more than one parsed album artist. It aggregates the matching albums
+  by artist, sorted A–Z with Load more, and shows album-sized cards with the
+  artist name, album/track counts, and a Play action. Clicking a card appends
+  `artist:"<name>"` to the current search (wrapped in parentheses when needed)
+  and switches back to Albums; Play queues the current search combined with the
+  artist. The tab is hidden in Playlists/Pins modes and when zero or one artist
+  matches.
 - Clicking the header title or icon returns to the default Albums listing:
   the query and facet selections are cleared, the mode switches back to
   Albums, the album view resets to the grid (and saves that as the view
@@ -1359,6 +1367,37 @@ artist:beatles NOT(genre:"Jazz")
 Unknown field names are treated as ordinary text, so titles containing colons
 still work. An incomplete or malformed expression, including a `NOT` without
 its closing parenthesis, falls back to the previous all-field token search.
+
+### `GET /api/artists`
+
+Aggregates the albums matched by an album-mode search by their parsed album
+artists. Artists are ordered by name; the response is paginated.
+
+| Parameter | Description |
+| --- | --- |
+| `q` | Search expression, same syntax and limits as `/api/albums`. |
+| `offset` | Default `0`. |
+| `limit` | Default `PAGE_SIZE` (48), maximum `MAX_PAGE_SIZE` (200). |
+
+```json
+{
+  "total": 22,
+  "offset": 0,
+  "limit": 48,
+  "libraryVersion": 1,
+  "artists": [
+    {
+      "name": "The Beatles",
+      "albumCount": 5,
+      "trackCount": 48
+    }
+  ]
+}
+```
+
+`albumCount` counts distinct matching albums credited to the artist;
+`trackCount` sums those albums' track counts. Multi-artist credits count toward
+every listed artist.
 
 ### `GET /api/tracks`
 

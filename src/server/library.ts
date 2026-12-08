@@ -24,6 +24,8 @@ import {
   SqliteIndex,
   type AlbumsQuery,
   type AlbumsResult,
+  type ArtistsQuery,
+  type ArtistsResult,
   type TracksQuery,
   type TracksResult,
 } from './sqlite.js';
@@ -167,6 +169,12 @@ export class Library {
   queryTracks(query: TracksQuery): TracksResult {
     if (!this.index) throw new Error('Library is not ready');
     return this.index.queryTracks(query);
+  }
+
+  /** Artists aggregated from the albums matched by an album search. */
+  queryArtists(query: ArtistsQuery): ArtistsResult {
+    if (!this.index) throw new Error('Library is not ready');
+    return this.index.queryArtists(query);
   }
 
   /** Tracks belonging to the albums matched by an album-mode search. */

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import type {
   AlbumSummary,
+  ArtistFacet,
   GenreFacet,
   SortKey,
   SortOrder,
@@ -50,6 +51,18 @@ export interface AlbumsQuery {
 export interface AlbumsResult {
   total: number;
   albums: AlbumSummary[];
+  libraryVersion: number;
+}
+
+export interface ArtistsQuery {
+  q: string;
+  offset: number;
+  limit: number;
+}
+
+export interface ArtistsResult {
+  total: number;
+  artists: ArtistFacet[];
   libraryVersion: number;
 }
 
@@ -1794,6 +1807,53 @@ export class SqliteIndex {
     const albums: AlbumSummary[] = rows.map(mapAlbumRow);
 
     return { total, albums, libraryVersion: this.version };
+  }
+
+  /**
+   * Aggregate the albums matched by an album search by their parsed album
+   * artists. Artists are ordered by folded name for stable A–Z pagination.
+   */
+  queryArtists(query: ArtistsQuery): ArtistsResult {
+    const { withSql, whereSql, params } = buildAlbumFilter(query.q);
+    const source = `
+      FROM (
+        SELECT a.id, a.track_count FROM albums a ${whereSql}
+      ) filtered
+      JOIN album_artists aa ON aa.album_id = filtered.id`;
+
+    const totalRow = this.db
+      .prepare(
+        `${withSql}SELECT COUNT(DISTINCT aa.artist) AS total ${source}`,
+      )
+      .get(...params) as { total?: number } | undefined;
+    const total = Number(totalRow?.total ?? 0);
+
+    const rows = this.db
+      .prepare(
+        `${withSql}
+         SELECT aa.artist AS name,
+                COUNT(DISTINCT filtered.id) AS album_count,
+                SUM(filtered.track_count) AS track_count
+         ${source}
+         GROUP BY aa.artist
+         ORDER BY aa.artist COLLATE NOCASE, aa.artist
+         LIMIT ? OFFSET ?`,
+      )
+      .all(...params, query.limit, query.offset) as Array<{
+      name: string;
+      album_count: number;
+      track_count: number;
+    }>;
+
+    return {
+      total,
+      artists: rows.map((row) => ({
+        name: row.name,
+        albumCount: Number(row.album_count),
+        trackCount: Number(row.track_count),
+      })),
+      libraryVersion: this.version,
+    };
   }
 
   /** Album summary for one opaque key, used by the track-list dialog. */
