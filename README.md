@@ -154,7 +154,8 @@ design and current status.
   the album dialog, and track rows. It expands the list to every tag and
   switches to **Show less** to collapse it again. Album cards and track rows
   also show their series/label pills after the genre/region pills; clicking
-  one searches `serie:"<name>"`.
+  one activates that series facet, adding `serie:"<name>"` to the current
+  query instead of replacing it.
 - Genre facet with facet search and multi-select. Counts follow the result
   mode: number of albums in Albums mode, number of tracks in Tracks mode. Each
   selection adds a `genre:"<name>"` term to the search bar.
@@ -172,6 +173,13 @@ design and current status.
 - Genre and region facets each have **Match any** / **Match all** modes. Any
   joins the selected terms with `OR` in the search bar; All joins them with
   `AND`. The two facet groups are combined with `AND`.
+- Active-filter pills mirror the query's **top-level `AND` clauses**, one pill
+  per clause. Deleting a pill removes only that clause and re-derives the facet
+  checkboxes from the remaining query; `Clear all` clears the query and facets.
+  Facet changes append or replace their own facet clause instead of discarding
+  unrelated search terms, and a top-level `OR` group stays one pill. Pill labels
+  drop redundant doubled parentheses and parentheses around a single term, while
+  the underlying query keeps the original grouping.
 - Genre, region, and series sections are collapsible and start collapsed;
   toggling one does not affect the others. Each list shows about seven rows by
   default, and **Show all** expands it to roughly three times that height.
@@ -249,7 +257,8 @@ design and current status.
   frequently collide across the source titles.
 - The album dialog header shows a pill for each series the album belongs to,
   on the same wrapping row as the genre/region tags, after the regions.
-  Clicking a pill runs the equivalent `serie:"<name>"` search.
+  Clicking a pill activates the series facet, adding `serie:"<name>"` to the
+  current search.
 - Track comments are aggregated across an album's tracks, deduplicated, and
   shown in the album dialog header above the tag and series pills. Absolute
   `http(s)` URLs inside comments are clickable and open in a new tab.

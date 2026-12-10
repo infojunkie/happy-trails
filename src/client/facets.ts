@@ -156,8 +156,8 @@ export function parseFacetQuery(query: string): FacetSelection | null {
   return selection;
 }
 
-/** Build the top-bar query for the current facet selection. */
-export function buildFacetQuery(selection: FacetSelection): string {
+/** One query-group string per facet field with selected values. */
+export function buildFacetGroups(selection: FacetSelection): string[] {
   const groups: string[] = [];
   const group = (
     field: FacetField,
@@ -177,8 +177,210 @@ export function buildFacetQuery(selection: FacetSelection): string {
   if (selection.series.length > 0) {
     groups.push(group('serie', selection.series, 'any'));
   }
+  return groups;
+}
 
+/** Build the top-bar query for the current facet selection. */
+export function buildFacetQuery(selection: FacetSelection): string {
+  const groups = buildFacetGroups(selection);
   if (groups.length === 0) return '';
   if (groups.length === 1) return groups[0] ?? '';
   return groups.map((value) => `(${value})`).join(' AND ');
+}
+
+/**
+ * Split a query at explicit top-level AND operators. Quoted values and nested
+ * parentheses are kept intact; implicit AND is not split.
+ */
+export function splitTopLevelAnd(query: string): string[] {
+  const trimmed = query.trim();
+  if (!trimmed) return [];
+
+  const clauses: string[] = [];
+  let start = 0;
+  let index = 0;
+  let depth = 0;
+  let quoted = false;
+
+  while (index < trimmed.length) {
+    const character = trimmed[index] ?? '';
+    if (quoted) {
+      if (character === '\\' && index + 1 < trimmed.length) {
+        index += 2;
+        continue;
+      }
+      if (character === '"') quoted = false;
+      index += 1;
+      continue;
+    }
+    if (character === '"') {
+      quoted = true;
+      index += 1;
+      continue;
+    }
+    if (character === '(') {
+      depth += 1;
+      index += 1;
+      continue;
+    }
+    if (character === ')') {
+      depth = Math.max(0, depth - 1);
+      index += 1;
+      continue;
+    }
+    if (
+      depth === 0 &&
+      (character === 'A' || character === 'a') &&
+      trimmed.slice(index, index + 3).toUpperCase() === 'AND' &&
+      /\s/.test(trimmed[index - 1] ?? ' ') &&
+      /\s/.test(trimmed[index + 3] ?? ' ')
+    ) {
+      const clause = trimmed.slice(start, index).trim();
+      if (clause) clauses.push(clause);
+      index += 3;
+      start = index;
+      continue;
+    }
+    index += 1;
+  }
+
+  const last = trimmed.slice(start).trim();
+  if (last) clauses.push(last);
+  return clauses;
+}
+
+function emptyFacetSelection(): FacetSelection {
+  return {
+    genres: [],
+    genreMode: 'any',
+    regions: [],
+    regionMode: 'any',
+    series: [],
+  };
+}
+
+/** Return the inside of a single outer parenthesis pair, when fully wrapped. */
+function unwrapOnePair(text: string): string | null {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith('(')) return null;
+
+  let depth = 0;
+  let quoted = false;
+  for (let index = 0; index < trimmed.length; index += 1) {
+    const character = trimmed[index] ?? '';
+    if (quoted) {
+      if (character === '\\' && index + 1 < trimmed.length) {
+        index += 1;
+        continue;
+      }
+      if (character === '"') quoted = false;
+      continue;
+    }
+    if (character === '"') {
+      quoted = true;
+      continue;
+    }
+    if (character === '(') {
+      depth += 1;
+      continue;
+    }
+    if (character === ')') {
+      depth -= 1;
+      if (depth === 0) {
+        return index === trimmed.length - 1
+          ? trimmed.slice(1, index)
+          : null;
+      }
+      if (depth < 0) return null;
+    }
+  }
+  return null;
+}
+
+/** Whether the text is one plain term without grouping or operators. */
+function isSingleTerm(text: string): boolean {
+  let outside = '';
+  let quoted = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const character = text[index] ?? '';
+    if (quoted) {
+      if (character === '\\' && index + 1 < text.length) {
+        index += 1;
+        continue;
+      }
+      if (character === '"') quoted = false;
+      continue;
+    }
+    if (character === '"') {
+      quoted = true;
+      continue;
+    }
+    outside += character;
+  }
+  if (/[()]/.test(outside)) return false;
+  return !/\b(?:AND|OR|NOT)\b/i.test(outside);
+}
+
+/**
+ * Simplify a clause for pill display: collapse redundant outer parentheses
+ * and remove parentheses around a single term. The stored query is unchanged.
+ */
+export function simplifyQueryClause(clause: string): string {
+  let current = clause.trim();
+  while (true) {
+    const inner = unwrapOnePair(current);
+    if (inner === null) break;
+    const trimmed = inner.trim();
+    if (unwrapOnePair(trimmed) !== null) {
+      // Double parentheses: drop one layer, then keep simplifying.
+      current = trimmed;
+      continue;
+    }
+    if (isSingleTerm(trimmed)) {
+      current = trimmed;
+      continue;
+    }
+    break;
+  }
+  return current;
+}
+
+/**
+ * Extract facet selections from any query. Non-facet clauses are ignored, so
+ * mixed queries such as `(genre:"Jazz") AND artist:"X"` still populate the
+ * facet controls.
+ */
+export function parseFacetSelectionFromQuery(query: string): FacetSelection {
+  const selection = emptyFacetSelection();
+  const seen = new Set<string>();
+  const clauseCounts = new Map<FacetField, number>();
+  const add = (field: FacetField, value: string): void => {
+    const key = `${field}\u0000${foldSearch(value).trim()}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    if (field === 'genre') selection.genres.push(value);
+    else if (field === 'region') selection.regions.push(value);
+    else selection.series.push(value);
+  };
+
+  for (const clause of splitTopLevelAnd(query)) {
+    const parsed = parseFacetQuery(clause);
+    if (!parsed) continue;
+    const fields: FacetField[] = [];
+    if (parsed.genres.length > 0) fields.push('genre');
+    if (parsed.regions.length > 0) fields.push('region');
+    if (parsed.series.length > 0) fields.push('serie');
+    for (const field of fields) {
+      clauseCounts.set(field, (clauseCounts.get(field) ?? 0) + 1);
+    }
+    parsed.genres.forEach((value) => add('genre', value));
+    parsed.regions.forEach((value) => add('region', value));
+    parsed.series.forEach((value) => add('serie', value));
+    if (parsed.genreMode === 'all') selection.genreMode = 'all';
+    if (parsed.regionMode === 'all') selection.regionMode = 'all';
+  }
+  // Multiple top-level AND clauses for one field mean "match all".
+  if ((clauseCounts.get('genre') ?? 0) > 1) selection.genreMode = 'all';
+  if ((clauseCounts.get('region') ?? 0) > 1) selection.regionMode = 'all';
+  return selection;
 }

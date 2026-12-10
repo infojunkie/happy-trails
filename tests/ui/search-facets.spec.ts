@@ -79,7 +79,9 @@ test('genre and region facets write query terms, combine, and clear', async ({
   expect(jazz.total).toBeGreaterThan(0);
   await expectFirstApiAlbum(page, jazz);
   await expect(page.locator('#search')).toHaveValue(jazzQ);
-  await expect(page.locator('[data-remove-genre="Jazz"]')).toContainText(jazzQ);
+  await expect(
+    page.locator('#active-filters .chip', { hasText: jazzQ }),
+  ).toBeVisible();
 
   await page.locator('#genre-search').fill('');
   await page.locator('#genre-list input[value="folk"]').check();
@@ -94,16 +96,16 @@ test('genre and region facets write query terms, combine, and clear', async ({
 
   await page.locator('#clear-genres').click();
   await expectSummaryFor(page);
-  await expect(page.locator('[data-remove-genre]')).toHaveCount(0);
+  await expect(page.locator('#active-filters .chip')).toHaveCount(0);
 
   await page.locator('#region-search').fill('Port');
   await page.locator('#region-list input[value="portugal"]').check();
   const portugalQ = 'region:"Portugal"';
   await expectSummaryFor(page, { q: portugalQ });
   await expect(page.locator('#search')).toHaveValue(portugalQ);
-  await expect(page.locator('[data-remove-region="Portugal"]')).toContainText(
-    portugalQ,
-  );
+  await expect(
+    page.locator('#active-filters .chip', { hasText: portugalQ }),
+  ).toBeVisible();
 
   await page.locator('#clear-regions').click();
   await expectSummaryFor(page);
@@ -134,6 +136,47 @@ test('genre and region facets write query terms, combine, and clear', async ({
   await expect(
     page.locator('input[name="genre-mode"][value="all"]'),
   ).toBeChecked();
+});
+
+test('active pills split top-level AND clauses and remove one clause', async ({
+  page,
+}) => {
+  const query = '(album:"songhai") AND artist:"Ketama"';
+  await page.goto(`/?q=${encodeURIComponent(query)}`);
+  await expect(page.locator('.album-card').first()).toBeVisible();
+
+  const pills = page.locator('#active-filters .chip');
+  const labels = async (): Promise<string[]> =>
+    pills.evaluateAll((nodes) =>
+      nodes.map((node) => node.querySelector('span')?.textContent ?? ''),
+    );
+  // Parentheses around a single term are not shown in the pill label.
+  expect(await labels()).toEqual(['album:"songhai"', 'artist:"Ketama"']);
+
+  await pills.filter({ hasText: 'artist:"Ketama"' }).click();
+  await expect(page.locator('#search')).toHaveValue('(album:"songhai")');
+  await expectSummaryFor(page, { q: '(album:"songhai")' });
+  expect(await labels()).toEqual(['album:"songhai"']);
+
+  // Redundant doubled parentheses collapse to a single term label.
+  await page.goto(
+    `/?q=${encodeURIComponent('((album:"songhai")) AND ((artist:"Ketama"))')}`,
+  );
+  await expect(page.locator('.album-card').first()).toBeVisible();
+  expect(await labels()).toEqual(['album:"songhai"', 'artist:"Ketama"']);
+
+  // A top-level OR group is a single clause/pill.
+  await page.goto(
+    `/?q=${encodeURIComponent('genre:"Jazz" OR genre:"Folk"')}`,
+  );
+  await expect(page.locator('.album-card').first()).toBeVisible();
+  expect(
+    await page
+      .locator('#active-filters .chip')
+      .evaluateAll((nodes) =>
+        nodes.map((node) => node.querySelector('span')?.textContent ?? ''),
+      ),
+  ).toEqual(['genre:"Jazz" OR genre:"Folk"']);
 });
 
 test('series facets write an any query and clear', async ({ page }) => {
@@ -199,12 +242,12 @@ test('facet query URLs restore checkboxes and pills', async ({ page }) => {
   await expect(page.locator('#genre-list input[value="jazz"]')).toBeChecked();
   await expect(page.locator('#region-list input[value="brazil"]')).toBeChecked();
   await expectSummaryFor(page, { q: query });
-  await expect(page.locator('[data-remove-genre="Jazz"]')).toContainText(
-    'genre:"Jazz"',
-  );
-  await expect(page.locator('[data-remove-region="Brazil"]')).toContainText(
-    'region:"Brazil"',
-  );
+  await expect(
+    page.locator('#active-filters .chip', { hasText: 'genre:"Jazz"' }),
+  ).toBeVisible();
+  await expect(
+    page.locator('#active-filters .chip', { hasText: 'region:"Brazil"' }),
+  ).toBeVisible();
 });
 
 test('sort menu changes sort and order while keeping the other choice', async ({

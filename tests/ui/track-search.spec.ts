@@ -171,7 +171,7 @@ test('track folder series show on track rows and filter in Tracks mode', async (
 
   await serieChip.click();
   await expect(page.locator('#search')).toHaveValue(
-    'serie:"Covers Collection"',
+    'album:"World Sampler" AND serie:"Covers Collection"',
   );
   await expect(page.locator('.track-result-title').first()).toHaveText(
     'World Sampler Track 1',

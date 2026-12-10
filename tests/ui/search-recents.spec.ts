@@ -140,7 +140,8 @@ test('link searches are remembered but facet selections are not', async ({
 
   await expandFacet(page, '#genre-toggle', '#genre-panel');
   await page.locator('#genre-list input[value="jazz"]').check();
-  await expectSummaryFor(page, { q: 'genre:"Jazz"' });
+  // The facet is appended to the link search instead of replacing it.
+  await expectSummaryFor(page, { q: 'The Beatles AND genre:"Jazz"' });
 
   const input = await openSearch(page);
   await page.keyboard.press('ArrowUp');

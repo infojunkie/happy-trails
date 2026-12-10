@@ -50,9 +50,12 @@ import {
   SEARCH_HISTORY_KEY,
 } from './searchHistory.js';
 import {
+  buildFacetGroups,
   buildFacetQuery,
-  facetTerm,
   parseFacetQuery,
+  parseFacetSelectionFromQuery,
+  simplifyQueryClause,
+  splitTopLevelAnd,
 } from './facets.js';
 import { linkifiedText } from './linkify.js';
 import {
@@ -1088,32 +1091,37 @@ function renderCurrentSkeletons(count = SKELETON_COUNT): void {
 
 /** The facet controls mirror a query made only of facet terms. */
 function syncSelectionsFromQuery(): void {
-  const parsed = parseFacetQuery(state.q);
-  if (parsed) {
-    state.selectedGenres = parsed.genres;
-    state.genreMode = parsed.genreMode;
-    state.selectedRegions = parsed.regions;
-    state.regionMode = parsed.regionMode;
-    state.selectedSeries = parsed.series;
-  } else {
-    state.selectedGenres = [];
-    state.genreMode = 'any';
-    state.selectedRegions = [];
-    state.regionMode = 'any';
-    state.selectedSeries = [];
-  }
+  const parsed = parseFacetSelectionFromQuery(state.q);
+  state.selectedGenres = parsed.genres;
+  state.genreMode = parsed.genreMode;
+  state.selectedRegions = parsed.regions;
+  state.regionMode = parsed.regionMode;
+  state.selectedSeries = parsed.series;
   renderModeControls();
 }
 
 /** Facet controls rebuild the top query from the selected terms. */
 function applyFacetSelection(): void {
-  const query = buildFacetQuery({
+  const selection = {
     genres: state.selectedGenres,
     genreMode: state.genreMode,
     regions: state.selectedRegions,
     regionMode: state.regionMode,
     series: state.selectedSeries,
-  });
+  };
+  // Keep every non-facet clause; replace only the generated facet clauses.
+  const nonFacetClauses = splitTopLevelAnd(state.q).filter(
+    (clause) => parseFacetQuery(clause) === null,
+  );
+  let query: string;
+  if (nonFacetClauses.length === 0) {
+    query = buildFacetQuery(selection);
+  } else {
+    const facetClauses = buildFacetGroups(selection).map((group) =>
+      /\s(?:OR|AND)\s/i.test(group) ? `(${group})` : group,
+    );
+    query = [...nonFacetClauses, ...facetClauses].join(' AND ');
+  }
   if (state.q === query) return;
 
   state.q = query;
@@ -1127,6 +1135,26 @@ function applyFacetSelection(): void {
   renderRegions();
   renderSeries();
   renderModeControls();
+  renderActiveFilters();
+  renderSearchTrigger();
+  void loadResults(true);
+}
+
+/** Apply a top-level clause edit and re-derive the facet controls. */
+function applyQueryClauses(clauses: readonly string[]): void {
+  const query = clauses.join(' AND ').trim();
+  if (query === state.q) return;
+  state.q = query;
+  searchInput.value = query;
+  syncSelectionsFromQuery();
+  if (state.searchMode === 'pins') {
+    setSearchMode('albums');
+    return;
+  }
+  pushFilterState();
+  renderFacets();
+  renderRegions();
+  renderSeries();
   renderActiveFilters();
   renderSearchTrigger();
   void loadResults(true);
@@ -4311,6 +4339,17 @@ function activateRegion(name: string): void {
   window.scrollTo({ top: 0 });
 }
 
+function activateSerie(name: string): void {
+  const key = serieKey(name);
+  const changed = !state.selectedSeries.some(
+    (value) => serieKey(value) === key,
+  );
+  closeDialogWithoutHistory();
+  setSerieSelected(name, true);
+  if (!changed) pushFilterState();
+  window.scrollTo({ top: 0 });
+}
+
 function renderAlbumCard(album: AlbumSummary): HTMLElement {
   const coverButton = el(
     'button',
@@ -4411,20 +4450,20 @@ function createGenreChip(name: string): HTMLElement {
   return chip;
 }
 
-/** Series/label chip shared by album cards and track rows. */
+/** Series/label chip shared by album cards, track rows, and the dialog. */
 function createSerieChip(name: string): HTMLElement {
-  const query = facetTerm('serie', name);
+  const selected = selectedSeriesKeys().has(serieKey(name));
   const chip = el(
     'button',
     {
-      class: 'chip chip-small chip-serie',
+      class: `chip chip-small chip-serie${selected ? ' is-active' : ''}`,
       type: 'button',
-      title: `Search for ${query}`,
-      'aria-label': `Search for ${query}`,
+      title: `Filter by series: ${name}`,
+      'aria-pressed': selected ? 'true' : 'false',
     },
     el('span', { text: name }),
   );
-  chip.addEventListener('click', () => navigateToSearch(query));
+  chip.addEventListener('click', () => activateSerie(name));
   return chip;
 }
 
@@ -4923,81 +4962,26 @@ function clearFilters(): void {
 
 function renderActiveFilters(): void {
   const chips: HTMLElement[] = [];
+  const clauses = splitTopLevelAnd(state.q);
 
-  for (const name of state.selectedGenres) {
-    const term = facetTerm('genre', name);
+  clauses.forEach((clause, index) => {
+    const label = simplifyQueryClause(clause);
+    const isRegion = /\bregion:/i.test(clause);
     chips.push(
       el(
         'button',
         {
-          class: 'chip is-active',
+          class: `chip is-active${isRegion ? ' chip-region' : ''}`,
           type: 'button',
-          'data-remove-genre': name,
-          'aria-label': `Remove ${term}`,
-          title: `Remove ${term}`,
+          'data-remove-clause': String(index),
+          'aria-label': `Remove ${label}`,
+          title: `Remove ${label}`,
         },
-        el('span', { text: term }),
+        el('span', { text: label }),
         el('span', { class: 'chip-x', 'aria-hidden': 'true', text: '×' }),
       ),
     );
-  }
-
-  for (const name of state.selectedRegions) {
-    const term = facetTerm('region', name);
-    chips.push(
-      el(
-        'button',
-        {
-          class: 'chip is-active chip-region',
-          type: 'button',
-          'data-remove-region': name,
-          'aria-label': `Remove ${term}`,
-          title: `Remove ${term}`,
-        },
-        el('span', { text: term }),
-        el('span', { class: 'chip-x', 'aria-hidden': 'true', text: '×' }),
-      ),
-    );
-  }
-
-  for (const name of state.selectedSeries) {
-    const term = facetTerm('serie', name);
-    chips.push(
-      el(
-        'button',
-        {
-          class: 'chip is-active',
-          type: 'button',
-          'data-remove-serie': name,
-          'aria-label': `Remove ${term}`,
-          title: `Remove ${term}`,
-        },
-        el('span', { text: term }),
-        el('span', { class: 'chip-x', 'aria-hidden': 'true', text: '×' }),
-      ),
-    );
-  }
-
-  const hasFacets =
-    state.selectedGenres.length > 0 ||
-    state.selectedRegions.length > 0 ||
-    state.selectedSeries.length > 0;
-  if (state.q && !hasFacets) {
-    chips.push(
-      el(
-        'button',
-        {
-          class: 'chip is-active',
-          type: 'button',
-          'data-remove-query': 'true',
-          'aria-label': 'Clear search',
-          title: 'Clear search',
-        },
-        el('span', { text: `${state.q}` }),
-        el('span', { class: 'chip-x', 'aria-hidden': 'true', text: '×' }),
-      ),
-    );
-  }
+  });
 
   if (chips.length > 0) {
     chips.push(
@@ -6135,38 +6119,18 @@ function bindEvents(): void {
     const target = event.target;
     if (!(target instanceof Element)) return;
 
-    const removeGenre = target.closest<HTMLElement>('[data-remove-genre]');
-    if (removeGenre) {
-      const name = removeGenre.dataset.removeGenre;
-      if (name) setGenreSelected(name, false);
-      return;
-    }
-
-    const removeRegion = target.closest<HTMLElement>('[data-remove-region]');
-    if (removeRegion) {
-      const name = removeRegion.dataset.removeRegion;
-      if (name) setRegionSelected(name, false);
-      return;
-    }
-
-    const removeSerie = target.closest<HTMLElement>('[data-remove-serie]');
-    if (removeSerie) {
-      const name = removeSerie.dataset.removeSerie;
-      if (name) setSerieSelected(name, false);
-      return;
-    }
-
-    if (target.closest('[data-remove-query]')) {
-      state.q = '';
-      searchInput.value = '';
-      syncSelectionsFromQuery();
-      pushFilterState();
-      renderFacets();
-      renderRegions();
-      renderSeries();
-      renderActiveFilters();
-      renderSearchTrigger();
-      void loadResults(true);
+    const removeClause = target.closest<HTMLElement>('[data-remove-clause]');
+    if (removeClause) {
+      const index = Number(removeClause.dataset.removeClause);
+      const clauses = splitTopLevelAnd(state.q);
+      if (
+        Number.isInteger(index) &&
+        index >= 0 &&
+        index < clauses.length
+      ) {
+        clauses.splice(index, 1);
+        applyQueryClauses(clauses);
+      }
       return;
     }
 

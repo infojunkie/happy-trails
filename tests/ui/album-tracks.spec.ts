@@ -148,7 +148,7 @@ test('album dialog deduplicates comments and lists artwork PDFs', async ({
   await expect(page.locator('#album-dialog .dialog-artwork')).toHaveCount(0);
 });
 
-test('series pills on cards and in the dialog search the serie field', async ({
+test('series pills on cards and in the dialog activate the series facet', async ({
   page,
 }) => {
   await page.goto(`/?q=${encodeURIComponent('album:"Blue Train"')}`);
@@ -158,11 +158,18 @@ test('series pills on cards and in the dialog search the serie field', async ({
   await expect(
     card.locator('.album-genres .chip:not(.chip-more)').last(),
   ).toHaveClass(/chip-serie/);
-  await card
-    .locator('.album-genres .chip-serie', { hasText: 'Blue Note' })
-    .click();
-  await expect(page.locator('#search')).toHaveValue('serie:"Blue Note"');
-  await expectSummaryFor(page, { q: 'serie:"Blue Note"' });
+  const serieChip = card.locator('.album-genres .chip-serie', {
+    hasText: 'Blue Note',
+  });
+  await serieChip.click();
+  const serieQuery = 'album:"Blue Train" AND serie:"Blue Note"';
+  await expect(page.locator('#search')).toHaveValue(serieQuery);
+  await expectSummaryFor(page, { q: serieQuery });
+  await expect(
+    page.locator('#active-filters .chip', { hasText: 'serie:"Blue Note"' }),
+  ).toBeVisible();
+  await expect(serieChip).toHaveAttribute('aria-pressed', 'true');
+  await expect(serieChip).toHaveClass(/is-active/);
 
   await page.goto(`/?q=${encodeURIComponent('album:"Blue Train"')}`);
   await openAlbum(page, 'Blue Train {Blue Note}');
@@ -175,7 +182,7 @@ test('series pills on cards and in the dialog search the serie field', async ({
   ]);
   await tagRow.locator('.chip-serie', { hasText: 'Blue Note' }).click();
   await expect(page.locator('#album-dialog')).toBeHidden();
-  await expectSummaryFor(page, { q: 'serie:"Blue Note"' });
+  await expectSummaryFor(page, { q: serieQuery });
 
   await page.goto(`/?q=${encodeURIComponent('album:"abbey road"')}`);
   await expect(page.locator('.album-card .chip-serie')).toHaveCount(0);
@@ -191,9 +198,12 @@ test('genre and region pills on cards and in the dialog activate filters', async
     .locator('.album-card', { hasText: 'Getz/Gilberto' })
     .first();
   await card.locator('.chip-region', { hasText: 'Brazil' }).click();
-  await expect(page.locator('#search')).toHaveValue('region:"Brazil"');
-  await expectSummaryFor(page, { q: 'region:"Brazil"' });
-  await expect(page.locator('[data-remove-region="Brazil"]')).toBeVisible();
+  const regionQuery = 'artist:getz AND region:"Brazil"';
+  await expect(page.locator('#search')).toHaveValue(regionQuery);
+  await expectSummaryFor(page, { q: regionQuery });
+  await expect(
+    page.locator('#active-filters .chip', { hasText: 'region:"Brazil"' }),
+  ).toBeVisible();
 
   await page.goto(`/?q=${encodeURIComponent('artist:getz')}`);
   await page
@@ -201,16 +211,20 @@ test('genre and region pills on cards and in the dialog activate filters', async
     .first()
     .locator('.chip-small', { hasText: 'Jazz' })
     .click();
-  await expect(page.locator('#search')).toHaveValue('genre:"Jazz"');
-  await expectSummaryFor(page, { q: 'genre:"Jazz"' });
-  await expect(page.locator('[data-remove-genre="Jazz"]')).toBeVisible();
+  const genreQuery = 'artist:getz AND genre:"Jazz"';
+  await expect(page.locator('#search')).toHaveValue(genreQuery);
+  await expectSummaryFor(page, { q: genreQuery });
+  await expect(
+    page.locator('#active-filters .chip', { hasText: 'genre:"Jazz"' }),
+  ).toBeVisible();
 
   await page.goto(`/?q=${encodeURIComponent('album:"abbey road"')}`);
   await openAlbum(page, 'Abbey Road');
   await page.locator('.dialog-genres .chip', { hasText: 'Rock' }).click();
   await expect(page.locator('#album-dialog')).toBeHidden();
-  await expect(page.locator('#search')).toHaveValue('genre:"Rock"');
-  await expectSummaryFor(page, { q: 'genre:"Rock"' });
+  const dialogGenreQuery = 'album:"abbey road" AND genre:"Rock"';
+  await expect(page.locator('#search')).toHaveValue(dialogGenreQuery);
+  await expectSummaryFor(page, { q: dialogGenreQuery });
 
   await page.goto(`/?q=${encodeURIComponent('artist:getz')}`);
   await openAlbum(page, 'Getz/Gilberto');
@@ -222,7 +236,7 @@ test('genre and region pills on cards and in the dialog activate filters', async
   ]);
   await tagRow.locator('.chip-region', { hasText: 'Brazil' }).click();
   await expect(page.locator('#album-dialog')).toBeHidden();
-  await expectSummaryFor(page, { q: 'region:"Brazil"' });
+  await expectSummaryFor(page, { q: 'artist:getz AND region:"Brazil"' });
 });
 
 test('track-specific tags use their own cell and stack on mobile', async ({
