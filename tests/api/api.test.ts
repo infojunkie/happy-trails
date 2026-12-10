@@ -7,6 +7,7 @@ import type {
   AboutResponse,
   AlbumSummary,
   AlbumsResponse,
+  ArtistsResponse,
   GenresResponse,
   PinsResponse,
   PlaylistTracksResponse,
@@ -634,6 +635,59 @@ test('GET /api/albums lists, sorts, paginates, and clamps parameters', async () 
     '/api/albums?sort=bogus&limit=1',
   );
   assert.equal(invalidSort.total, all.total);
+});
+
+test('GET /api/artists aggregates matching album artists', async () => {
+  const read = async (search: string): Promise<ArtistsResponse> => {
+    const response = await fetch(
+      `${main.server.baseUrl}/api/artists?${search}`,
+    );
+    assert.equal(response.status, 200);
+    return (await response.json()) as ArtistsResponse;
+  };
+
+  const all = await read('limit=5');
+  assert.ok(all.total > 1);
+  assert.equal(all.artists.length, 5);
+  for (let index = 1; index < all.artists.length; index += 1) {
+    const previous = all.artists[index - 1];
+    const current = all.artists[index];
+    assert.ok(previous);
+    assert.ok(current);
+    assert.ok(
+      previous.name.localeCompare(current.name, 'en', {
+        sensitivity: 'base',
+      }) <= 0,
+    );
+    assert.ok(current.albumCount > 0);
+    assert.ok(current.trackCount > 0);
+  }
+
+  const songhai = await read(
+    `q=${encodeURIComponent('album:"songhai"')}&limit=10`,
+  );
+  assert.equal(songhai.total, 3);
+  assert.deepEqual(
+    songhai.artists.map((artist) => artist.name),
+    ['Danny Thompson', 'Ketama', 'Toumani Diabaté'],
+  );
+  assert.ok(songhai.artists.every((artist) => artist.albumCount === 1));
+  assert.ok(songhai.artists.every((artist) => artist.trackCount === 7));
+
+  const single = await read(
+    `q=${encodeURIComponent('album:"kind of blue"')}&limit=10`,
+  );
+  assert.equal(single.total, 1);
+  assert.equal(single.artists[0]?.name, 'Miles Davis');
+
+  const page = await read('offset=1&limit=2');
+  assert.deepEqual(
+    page.artists.map((artist) => artist.name),
+    all.artists.slice(1, 3).map((artist) => artist.name),
+  );
+
+  const clamped = await read('limit=999');
+  assert.equal(clamped.limit, 200);
 });
 
 test('sort fields and orders produce the requested direction', async () => {

@@ -72,6 +72,21 @@ export interface AlbumsResponse {
   libraryVersion: number;
 }
 
+/** One artist in the aggregated Artists view. */
+export interface ArtistFacet {
+  name: string;
+  albumCount: number;
+  trackCount: number;
+}
+
+export interface ArtistsResponse {
+  total: number;
+  offset: number;
+  limit: number;
+  artists: ArtistFacet[];
+  libraryVersion: number;
+}
+
 /** One row in the global track search results. */
 export interface TrackSummary {
   /** `music.id`; the id `/play/track/:id` accepts. */

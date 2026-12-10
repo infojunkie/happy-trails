@@ -641,6 +641,60 @@ p {
 }
 
 /* ------------------------------------------------------------------ */
+/* Toast                                                               */
+/* ------------------------------------------------------------------ */
+
+.toast {
+  position: fixed;
+  /* Reset the popover UA inset/margin so the toast anchors bottom-center. */
+  inset: auto;
+  bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+  left: 50%;
+  max-width: min(92vw, 40rem);
+  margin: 0;
+  padding: 10px 16px;
+  background: color-mix(in srgb, var(--text) 92%, transparent);
+  border: 1px solid color-mix(in srgb, var(--text) 12%, transparent);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-md);
+  color: var(--bg);
+  font-size: 0.9rem;
+  line-height: 1.35;
+  overflow-wrap: break-word;
+  pointer-events: none;
+  text-align: center;
+  transform: translateX(-50%);
+  animation: toast-in 160ms ease-out;
+}
+
+/* Keep the live region in the DOM; an empty toast is not rendered. */
+.toast:empty {
+  display: none;
+}
+
+body.player-visible .toast {
+  bottom: calc(var(--player-height) + 18px + env(safe-area-inset-bottom, 0px));
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 8px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toast {
+    animation: none;
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /* Layout                                                              */
 /* ------------------------------------------------------------------ */
 
@@ -2847,6 +2901,22 @@ body.map-expanded {
   text-decoration-thickness: 2px;
 }
 
+/* Full-width filter strip between the dialog header and track list. */
+.dialog-track-tools {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 12px 22px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+}
+
+.dialog-track-tools .dialog-track-filter,
+.dialog-track-tools .dialog-track-summary {
+  margin-top: 0;
+}
+
 .dialog-track-filter {
   display: inline-flex;
   gap: 3px;
@@ -3343,6 +3413,10 @@ h4.disc-heading {
 
   .dialog-body {
     padding: 6px 14px 18px;
+  }
+
+  .dialog-track-tools {
+    padding: 10px 16px;
   }
 
   .search-help {

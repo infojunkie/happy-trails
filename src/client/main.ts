@@ -8,6 +8,7 @@ import type { AlbumMapHandle, AlbumMapPlacement } from './map.js';
 import {
   player,
   type PlayerTrack,
+  type QueueNotice,
   type QueuePageFetcher,
 } from './player.js';
 import {
@@ -22,6 +23,7 @@ import {
   type AboutResponse,
   type AlbumPdf,
   type AlbumSummary,
+  type ArtistFacet,
   type FilterMode,
   type GenreFacet,
   type PinItem,
@@ -49,11 +51,15 @@ import {
   SEARCH_HISTORY_KEY,
 } from './searchHistory.js';
 import {
+  buildFacetGroups,
   buildFacetQuery,
-  facetTerm,
   parseFacetQuery,
+  parseFacetSelectionFromQuery,
+  simplifyQueryClause,
+  splitTopLevelAnd,
 } from './facets.js';
 import { linkifiedText } from './linkify.js';
+import { showToast } from './toast.js';
 import {
   formatCount,
   formatDate,
@@ -69,7 +75,7 @@ const STATUS_POLL_MS = 30_000;
 const LIVE_REFRESH_MS = 60_000;
 const LIVE_REFRESH_CHECK_MS = 30_000;
 
-type SearchMode = 'albums' | 'tracks' | 'playlists' | 'pins';
+type SearchMode = 'albums' | 'tracks' | 'artists' | 'playlists' | 'pins';
 type AlbumView = 'grid' | 'coverflow' | 'map';
 
 const ALBUM_VIEW_KEY = 'happy-trails.album-view';
@@ -129,6 +135,8 @@ interface State {
   total: number;
   tracks: TrackSummary[];
   trackTotal: number;
+  artists: ArtistFacet[];
+  artistTotal: number;
   playlists: PlaylistSummary[];
   pinnedPlaylists: PlaylistSummary[];
   selectedPlaylistId: string | null;
@@ -188,6 +196,8 @@ const state: State = {
   total: 0,
   tracks: [],
   trackTotal: 0,
+  artists: [],
+  artistTotal: 0,
   playlists: [],
   pinnedPlaylists: [],
   selectedPlaylistId: null,
@@ -246,6 +256,7 @@ const sortOrderOptions = $('#sort-order-options');
 const sortOrderGroup = $('#sort-order-group');
 const modeAlbumsButton = $<HTMLButtonElement>('#mode-albums');
 const modeTracksButton = $<HTMLButtonElement>('#mode-tracks');
+const modeArtistsButton = $<HTMLButtonElement>('#mode-artists');
 const modePlaylistsButton = $<HTMLButtonElement>('#mode-playlists');
 const modePinsButton = $<HTMLButtonElement>('#mode-pins');
 const statsEl = $('#library-stats');
@@ -270,6 +281,7 @@ const mapUnplacedCount = $('#album-unplaced-count');
 const mapUnplacedList = $<HTMLUListElement>('#album-unplaced-list');
 const viewSwitch = $('#view-switch');
 const trackList = $<HTMLUListElement>('#track-list');
+const artistsView = $('#artists-view');
 const playlistView = $('#playlist-view');
 const pinsView = $('#pins-view');
 const layoutEl = $('.layout');
@@ -351,6 +363,9 @@ let searchHistoryIndex = -1;
 let searchHistoryDraft = '';
 let albumAbort: AbortController | null = null;
 let trackAbort: AbortController | null = null;
+let artistAbort: AbortController | null = null;
+let artistCountAbort: AbortController | null = null;
+let artistCountSequence = 0;
 let playlistAbort: AbortController | null = null;
 let pinAbort: AbortController | null = null;
 let playerRestored = false;
@@ -800,25 +815,32 @@ function setAlbumView(view: AlbumView): void {
 /** Reflect the Albums/Tracks/Playlists/Pins switch and mode-specific chrome. */
 function renderSearchMode(): void {
   const tracks = state.searchMode === 'tracks';
+  const artistsMode = state.searchMode === 'artists';
   const playlistsMode = state.searchMode === 'playlists';
   const pinsMode = state.searchMode === 'pins';
   const singleColumn = playlistsMode || pinsMode;
+  const artistCapable = !singleColumn;
   modeAlbumsButton.setAttribute(
     'aria-pressed',
-    String(!tracks && !playlistsMode && !pinsMode),
+    String(!tracks && !artistsMode && !playlistsMode && !pinsMode),
   );
   modeTracksButton.setAttribute('aria-pressed', String(tracks));
+  modeArtistsButton.hidden =
+    !artistCapable || (state.artistTotal <= 1 && !artistsMode);
+  modeArtistsButton.setAttribute('aria-pressed', String(artistsMode));
   modePlaylistsButton.setAttribute('aria-pressed', String(playlistsMode));
   modePinsButton.hidden = !state.session.authenticated;
   modePinsButton.setAttribute('aria-pressed', String(pinsMode));
   trackList.hidden = !tracks;
+  artistsView.hidden = !artistsMode;
   playlistView.hidden = !playlistsMode;
   pinsView.hidden = !pinsMode;
   layoutEl.classList.toggle('is-playlists', playlistsMode);
   layoutEl.classList.toggle('is-pins', pinsMode);
+  layoutEl.classList.toggle('is-artists', artistsMode);
   facetsPanel.hidden = singleColumn;
   searchFieldWrap.hidden = singleColumn;
-  sortField.hidden = singleColumn;
+  sortField.hidden = singleColumn || artistsMode;
   resultsHeader.hidden =
     state.searchMode === 'playlists' && state.selectedPlaylistId !== null;
   if (singleColumn) activeFilters.hidden = true;
@@ -827,9 +849,11 @@ function renderSearchMode(): void {
     ? 'No pins found'
     : playlistsMode
       ? 'No playlists found'
-      : tracks
-        ? 'No tracks found'
-        : 'No albums found';
+      : artistsMode
+        ? 'No artists found'
+        : tracks
+          ? 'No tracks found'
+          : 'No albums found';
   emptyText.textContent = pinsMode
     ? 'Pin albums, artists, or genres in Synology AudioStation to see them here.'
     : playlistsMode
@@ -839,9 +863,11 @@ function renderSearchMode(): void {
     ? 'Load more pins'
     : playlistsMode
       ? 'Load more tracks'
-      : tracks
-        ? 'Load more tracks'
-        : 'Load more albums';
+      : artistsMode
+        ? 'Load more artists'
+        : tracks
+          ? 'Load more tracks'
+          : 'Load more albums';
   searchInput.placeholder = tracks
     ? 'Search tracks…'
     : 'Search the mediatheque…';
@@ -994,6 +1020,7 @@ function setSearchMode(mode: SearchMode): void {
   state.searchMode = mode;
   albumAbort?.abort();
   trackAbort?.abort();
+  artistAbort?.abort();
   playlistAbort?.abort();
   pinAbort?.abort();
   playlistHistoryPushed = false;
@@ -1004,6 +1031,7 @@ function setSearchMode(mode: SearchMode): void {
     state.playlistTotal = 0;
   }
   if (mode === 'pins') state.pins = [];
+  if (mode === 'artists') state.artists = [];
   renderSearchMode();
   renderFacets();
   renderRegions();
@@ -1021,6 +1049,8 @@ function loadResults(reset: boolean): Promise<number | null> {
       ? loadPlaylistTracks(reset)
       : loadPlaylists();
   }
+  if (state.searchMode === 'artists') return loadArtists(reset);
+  if (reset) void refreshArtistAvailability();
   return state.searchMode === 'tracks'
     ? loadTrackResults(reset)
     : loadAlbums(reset);
@@ -1036,6 +1066,10 @@ function renderResults(): void {
     else renderPlaylists();
     return;
   }
+  if (state.searchMode === 'artists') {
+    renderArtists();
+    return;
+  }
   if (state.searchMode === 'tracks') renderTrackResults();
   else renderAlbums();
 }
@@ -1049,38 +1083,47 @@ function renderCurrentSkeletons(count = SKELETON_COUNT): void {
     renderPlaylistSkeletons(count);
     return;
   }
+  if (state.searchMode === 'artists') {
+    renderArtistSkeletons(count);
+    return;
+  }
   if (state.searchMode === 'tracks') renderTrackSkeletons(count);
   else renderAlbumSkeletons(count);
 }
 
 /** The facet controls mirror a query made only of facet terms. */
 function syncSelectionsFromQuery(): void {
-  const parsed = parseFacetQuery(state.q);
-  if (parsed) {
-    state.selectedGenres = parsed.genres;
-    state.genreMode = parsed.genreMode;
-    state.selectedRegions = parsed.regions;
-    state.regionMode = parsed.regionMode;
-    state.selectedSeries = parsed.series;
-  } else {
-    state.selectedGenres = [];
-    state.genreMode = 'any';
-    state.selectedRegions = [];
-    state.regionMode = 'any';
-    state.selectedSeries = [];
-  }
+  const parsed = parseFacetSelectionFromQuery(state.q);
+  state.selectedGenres = parsed.genres;
+  state.genreMode = parsed.genreMode;
+  state.selectedRegions = parsed.regions;
+  state.regionMode = parsed.regionMode;
+  state.selectedSeries = parsed.series;
   renderModeControls();
 }
 
 /** Facet controls rebuild the top query from the selected terms. */
 function applyFacetSelection(): void {
-  const query = buildFacetQuery({
+  const selection = {
     genres: state.selectedGenres,
     genreMode: state.genreMode,
     regions: state.selectedRegions,
     regionMode: state.regionMode,
     series: state.selectedSeries,
-  });
+  };
+  // Keep every non-facet clause; replace only the generated facet clauses.
+  const nonFacetClauses = splitTopLevelAnd(state.q).filter(
+    (clause) => parseFacetQuery(clause) === null,
+  );
+  let query: string;
+  if (nonFacetClauses.length === 0) {
+    query = buildFacetQuery(selection);
+  } else {
+    const facetClauses = buildFacetGroups(selection).map((group) =>
+      /\s(?:OR|AND)\s/i.test(group) ? `(${group})` : group,
+    );
+    query = [...nonFacetClauses, ...facetClauses].join(' AND ');
+  }
   if (state.q === query) return;
 
   state.q = query;
@@ -1094,6 +1137,26 @@ function applyFacetSelection(): void {
   renderRegions();
   renderSeries();
   renderModeControls();
+  renderActiveFilters();
+  renderSearchTrigger();
+  void loadResults(true);
+}
+
+/** Apply a top-level clause edit and re-derive the facet controls. */
+function applyQueryClauses(clauses: readonly string[]): void {
+  const query = clauses.join(' AND ').trim();
+  if (query === state.q) return;
+  state.q = query;
+  searchInput.value = query;
+  syncSelectionsFromQuery();
+  if (state.searchMode === 'pins') {
+    setSearchMode('albums');
+    return;
+  }
+  pushFilterState();
+  renderFacets();
+  renderRegions();
+  renderSeries();
   renderActiveFilters();
   renderSearchTrigger();
   void loadResults(true);
@@ -1666,11 +1729,19 @@ function syncPlayerConfig(): void {
       if (error) showPlayerError(error);
       else if (errorSource === 'player') hideError();
     },
+    onQueueNotice: (notice) => showToast(queueNoticeMessage(notice)),
   });
   if (!playerRestored && state.nativePlaybackEnabled) {
     playerRestored = true;
     player.restore();
   }
+}
+
+function queueNoticeMessage(notice: QueueNotice): string {
+  if (notice.action === 'append') {
+    return `Added “${notice.title}” to the play queue`;
+  }
+  return notice.label ? `Playing ${notice.label}` : 'Play queue replaced';
 }
 
 async function checkPlayerSession(): Promise<boolean | null> {
@@ -1767,7 +1838,11 @@ function cancelPendingPlayAll(): void {
 }
 
 function updatePlayAllButton(): void {
-  if (state.searchMode === 'playlists' || state.searchMode === 'pins') {
+  if (
+    state.searchMode === 'artists' ||
+    state.searchMode === 'playlists' ||
+    state.searchMode === 'pins'
+  ) {
     playAllButton.hidden = true;
     return;
   }
@@ -1791,24 +1866,24 @@ function updatePlayAllButton(): void {
   playAllButton.title = label;
 }
 
-async function playAllSearchResults(): Promise<void> {
+/** Start a Play-all queue for an arbitrary album/track query. */
+async function playQueryAll(
+  query: string,
+  mode: 'albums' | 'tracks',
+  label: string,
+): Promise<void> {
   if (playAllStarting) return;
   if (!state.nativePlaybackEnabled) return;
 
   if (!state.session.authenticated) {
-    state.pendingPlayAction = () => playAllSearchResults();
+    state.pendingPlayAction = () => playQueryAll(query, mode, label);
     openLoginDialog();
     return;
   }
-  if (state.searchMode === 'playlists' || state.searchMode === 'pins') return;
-
-  const count =
-    state.searchMode === 'tracks' ? state.trackTotal : state.total;
-  if (count <= 0) return;
 
   const descriptor = {
-    mode: state.searchMode,
-    q: state.q,
+    mode,
+    q: query,
     sort: state.sort,
     order: state.order,
     seed: state.seed,
@@ -1835,7 +1910,7 @@ async function playAllSearchResults(): Promise<void> {
       total: response.total,
       libraryVersion: response.libraryVersion,
     });
-    player.playAll(source, tracks, 0);
+    player.playAll(source, tracks, 0, label);
   } catch (error) {
     if (token === playAllToken) showError(describe(error));
   } finally {
@@ -1844,6 +1919,26 @@ async function playAllSearchResults(): Promise<void> {
       updatePlayAllButton();
     }
   }
+}
+
+async function playAllSearchResults(): Promise<void> {
+  if (
+    state.searchMode === 'artists' ||
+    state.searchMode === 'playlists' ||
+    state.searchMode === 'pins'
+  ) {
+    return;
+  }
+  const mode = state.searchMode === 'tracks' ? 'tracks' : 'albums';
+  const count = mode === 'tracks' ? state.trackTotal : state.total;
+  if (count <= 0) return;
+  const label = state.q.trim() ? 'all matching tracks' : 'all tracks';
+  await playQueryAll(state.q, mode, label);
+}
+
+/** Artist card Play: current search AND artist. */
+async function playArtistQuery(name: string): Promise<void> {
+  await playQueryAll(artistQueryFor(name), 'albums', `artist “${name}”`);
 }
 
 async function loadAlbumTracks(
@@ -1882,6 +1977,7 @@ async function playAlbumNatively(
         ),
       ),
       0,
+      `album “${album.album}”`,
     );
   } catch (error) {
     showError(describe(error));
@@ -2067,11 +2163,13 @@ function applyFilterParams(
   state.searchMode =
     view === 'tracks'
       ? 'tracks'
-      : view === 'playlists'
-        ? 'playlists'
-        : view === 'pins'
-          ? 'pins'
-          : 'albums';
+      : view === 'artists'
+        ? 'artists'
+        : view === 'playlists'
+          ? 'playlists'
+          : view === 'pins'
+            ? 'pins'
+            : 'albums';
   state.selectedPlaylistId =
     state.searchMode === 'playlists'
       ? params.get('playlist')?.trim() || null
@@ -2155,6 +2253,8 @@ function buildFilterUrl(): string {
   }
   if (state.searchMode === 'tracks') {
     params.set('view', 'tracks');
+  } else if (state.searchMode === 'artists') {
+    params.set('view', 'artists');
   } else if (state.searchMode === 'playlists') {
     params.set('view', 'playlists');
     if (state.selectedPlaylistId) {
@@ -2388,6 +2488,239 @@ async function loadAlbums(reset: boolean): Promise<number | null> {
       updateRefreshControl();
     }
   }
+}
+
+/** Keep the Artists tab in sync with the current album search. */
+async function refreshArtistAvailability(): Promise<void> {
+  artistCountAbort?.abort();
+  if (state.searchMode === 'playlists' || state.searchMode === 'pins') {
+    state.artistTotal = 0;
+    renderSearchMode();
+    return;
+  }
+
+  const q = state.q;
+  const sequence = ++artistCountSequence;
+  const controller = new AbortController();
+  artistCountAbort = controller;
+  try {
+    const response = await api.artists(
+      { q, offset: 0, limit: 1 },
+      controller.signal,
+    );
+    const mode: SearchMode = state.searchMode;
+    if (
+      sequence !== artistCountSequence ||
+      controller.signal.aborted ||
+      state.q !== q ||
+      (mode !== 'albums' && mode !== 'tracks' && mode !== 'artists')
+    ) {
+      return;
+    }
+    state.artistTotal = response.total;
+    renderSearchMode();
+  } catch {
+    // Transient count failures leave the previous tab state in place.
+  } finally {
+    if (artistCountAbort === controller) artistCountAbort = null;
+  }
+}
+
+/** Load one page of the Artists view. */
+async function loadArtists(reset: boolean): Promise<number | null> {
+  artistAbort?.abort();
+  const controller = new AbortController();
+  artistAbort = controller;
+  const sequence = ++requestSequence;
+
+  resultsLoading = true;
+  updatePlayAllButton();
+  if (reset) {
+    state.artists = [];
+    loadMoreButton.hidden = true;
+    emptyState.hidden = true;
+    renderArtistSkeletons();
+  }
+  setSummary(reset ? 'Loading…' : `Loading more of ${formatCount(state.artistTotal)}…`);
+  loadMoreButton.disabled = true;
+
+  try {
+    const response = await api.artists(
+      {
+        q: state.q,
+        offset: reset ? 0 : state.artists.length,
+        limit: state.pageSize,
+      },
+      controller.signal,
+    );
+    if (sequence !== requestSequence) return null;
+
+    state.artistTotal = response.total;
+    state.artists = reset
+      ? response.artists
+      : [...state.artists, ...response.artists];
+    state.libraryReady = true;
+    if (
+      state.serverVersion === null ||
+      response.libraryVersion > state.serverVersion
+    ) {
+      state.serverVersion = response.libraryVersion;
+    }
+    // The tab is only useful with at least two artists.
+    if (state.artistTotal <= 1) {
+      setSearchMode('albums');
+      return response.libraryVersion;
+    }
+    renderArtists();
+    renderSearchMode();
+    hideError();
+    updateRefreshControl();
+    return response.libraryVersion;
+  } catch (error) {
+    if (sequence !== requestSequence || controller.signal.aborted) {
+      return null;
+    }
+    showError(describe(error));
+    if (reset) {
+      state.artists = [];
+      state.artistTotal = 0;
+      renderArtists();
+      // An API failure is not an empty result set.
+      emptyState.hidden = true;
+    }
+    updateRefreshControl();
+    return null;
+  } finally {
+    if (artistAbort === controller) artistAbort = null;
+    if (sequence === requestSequence) {
+      resultsLoading = false;
+      updatePlayAllButton();
+      artistsView.removeAttribute('aria-busy');
+      loadMoreButton.disabled = false;
+      updateRefreshControl();
+    }
+  }
+}
+
+/** Query that applies this artist on top of the current search. */
+function artistQueryFor(name: string): string {
+  const escaped = name.replaceAll('\\', '\\\\').replaceAll('"', '\\"');
+  const term = `artist:"${escaped}"`;
+  const current = state.q.trim();
+  return current ? `(${current}) AND ${term}` : term;
+}
+
+/** Artist card click: keep the search, add artist:, and show Albums. */
+function openArtistSearch(name: string): void {
+  const query = artistQueryFor(name);
+  if (state.searchMode !== 'albums') {
+    state.q = query;
+    searchInput.value = query;
+    syncSelectionsFromQuery();
+    rememberSearchQuery(query);
+    setSearchMode('albums');
+    return;
+  }
+  navigateToSearch(query);
+}
+
+function renderArtistSkeletons(count = SKELETON_COUNT): void {
+  artistsView.hidden = false;
+  if (count === 0) {
+    artistsView.replaceChildren();
+    artistsView.removeAttribute('aria-busy');
+    return;
+  }
+
+  artistsView.setAttribute('aria-busy', 'true');
+  artistsView.replaceChildren(
+    el(
+      'div',
+      { class: 'album-grid artists-grid' },
+      ...Array.from({ length: count }, () =>
+        el(
+          'div',
+          { class: 'album-card skeleton-card', 'aria-hidden': 'true' },
+          el('div', { class: 'skeleton-cover' }),
+          el(
+            'div',
+            { class: 'skeleton-lines' },
+            el('div', { class: 'skeleton-line skeleton-line-lg' }),
+            el('div', { class: 'skeleton-line skeleton-line-sm' }),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+function renderArtistCard(artist: ArtistFacet): HTMLElement {
+  const cover = el('span', { class: 'cover' });
+  cover.style.setProperty('--cover-hue', String(hashString(artist.name) % 360));
+  cover.append(
+    el('span', {
+      class: 'cover-initials',
+      text: playlistInitials(artist.name),
+    }),
+  );
+
+  const info = el(
+    'span',
+    { class: 'album-info' },
+    el('span', { class: 'album-title', text: artist.name }),
+    el('span', {
+      class: 'album-meta',
+      text: `${formatCount(artist.albumCount)} ${artist.albumCount === 1 ? 'album' : 'albums'} · ${formatCount(artist.trackCount)} ${artist.trackCount === 1 ? 'track' : 'tracks'}`,
+    }),
+  );
+  const open = el(
+    'button',
+    {
+      class: 'album-open',
+      type: 'button',
+      title: `Search for ${artist.name}`,
+      'aria-label': `Search for ${artist.name}`,
+    },
+    cover,
+    info,
+  );
+  open.addEventListener('click', () => openArtistSearch(artist.name));
+
+  const tags = el('div', { class: 'album-genres tag-list' });
+  if (playbackActionsAvailable() && state.nativePlaybackEnabled) {
+    const play = el(
+      'button',
+      {
+        class: 'chip album-play',
+        type: 'button',
+        title: `Play ${artist.name}`,
+        'aria-label': `Play ${artist.name}`,
+      },
+      playIcon(),
+      el('span', { text: 'Play' }),
+    );
+    play.addEventListener('click', () => void playArtistQuery(artist.name));
+    tags.append(play);
+  }
+
+  return el('article', { class: 'album-card artist-card' }, open, tags);
+}
+
+function renderArtists(): void {
+  artistsView.hidden = false;
+  artistsView.removeAttribute('aria-busy');
+  artistsView.replaceChildren(
+    el(
+      'div',
+      { class: 'album-grid artists-grid' },
+      ...state.artists.map(renderArtistCard),
+    ),
+  );
+  emptyState.hidden = state.artists.length > 0;
+  loadMoreButton.hidden =
+    state.artists.length === 0 || state.artists.length >= state.artistTotal;
+  updateSummary();
+  updatePlayAllButton();
 }
 
 function hslToHex(hue: number, saturation: number, lightness: number): string {
@@ -2911,6 +3244,13 @@ function updateSummary(): void {
   }
 
   resultSummary.hidden = false;
+  if (state.searchMode === 'artists') {
+    setSummary(
+      `Showing ${formatCount(state.artists.length)} of ${formatCount(state.artistTotal)} artists`,
+    );
+    updatePlayAllButton();
+    return;
+  }
   if (state.searchMode === 'tracks') {
     setSummary(
       `Showing ${formatCount(state.tracks.length)} of ${formatCount(state.trackTotal)} tracks`,
@@ -3524,7 +3864,12 @@ function playPlaylist(playlist: PlaylistSummary, startIndex: number): void {
     total: state.playlistTotal,
     libraryVersion: state.serverVersion ?? 0,
   });
-  player.playAll(source, queue, Math.min(queueStart, queue.length - 1));
+  player.playAll(
+    source,
+    queue,
+    Math.min(queueStart, queue.length - 1),
+    `playlist “${playlist.name}”`,
+  );
 }
 
 async function playPlaylistFromCard(
@@ -3569,7 +3914,7 @@ async function playPlaylistFromCard(
       libraryVersion: state.serverVersion ?? 0,
     });
     cancelPendingPlayAll();
-    player.playAll(source, queue, 0);
+    player.playAll(source, queue, 0, `playlist “${playlist.name}”`);
   } catch (error) {
     showError(describe(error));
   } finally {
@@ -3660,7 +4005,7 @@ async function playPinQuery(
       libraryVersion: response.libraryVersion,
     });
     cancelPendingPlayAll();
-    player.playAll(source, tracks, 0);
+    player.playAll(source, tracks, 0, `pin “${pin.name}”`);
   } catch (error) {
     showError(describe(error));
   } finally {
@@ -3947,6 +4292,8 @@ function resetToHome(): void {
 
   albumAbort?.abort();
   trackAbort?.abort();
+  artistAbort?.abort();
+  artistCountAbort?.abort();
   playlistAbort?.abort();
   pinAbort?.abort();
   playlistHistoryPushed = false;
@@ -3963,6 +4310,8 @@ function resetToHome(): void {
   state.playlistTracks = [];
   state.playlistTotal = 0;
   state.pins = [];
+  state.artists = [];
+  state.artistTotal = 0;
 
   searchInput.value = '';
   syncSelectionsFromQuery();
@@ -4004,6 +4353,17 @@ function activateRegion(name: string): void {
   );
   closeDialogWithoutHistory();
   setRegionSelected(name, true);
+  if (!changed) pushFilterState();
+  window.scrollTo({ top: 0 });
+}
+
+function activateSerie(name: string): void {
+  const key = serieKey(name);
+  const changed = !state.selectedSeries.some(
+    (value) => serieKey(value) === key,
+  );
+  closeDialogWithoutHistory();
+  setSerieSelected(name, true);
   if (!changed) pushFilterState();
   window.scrollTo({ top: 0 });
 }
@@ -4108,20 +4468,20 @@ function createGenreChip(name: string): HTMLElement {
   return chip;
 }
 
-/** Series/label chip shared by album cards and track rows. */
+/** Series/label chip shared by album cards, track rows, and the dialog. */
 function createSerieChip(name: string): HTMLElement {
-  const query = facetTerm('serie', name);
+  const selected = selectedSeriesKeys().has(serieKey(name));
   const chip = el(
     'button',
     {
-      class: 'chip chip-small chip-serie',
+      class: `chip chip-small chip-serie${selected ? ' is-active' : ''}`,
       type: 'button',
-      title: `Search for ${query}`,
-      'aria-label': `Search for ${query}`,
+      title: `Filter by series: ${name}`,
+      'aria-pressed': selected ? 'true' : 'false',
     },
     el('span', { text: name }),
   );
-  chip.addEventListener('click', () => navigateToSearch(query));
+  chip.addEventListener('click', () => activateSerie(name));
   return chip;
 }
 
@@ -4620,81 +4980,26 @@ function clearFilters(): void {
 
 function renderActiveFilters(): void {
   const chips: HTMLElement[] = [];
+  const clauses = splitTopLevelAnd(state.q);
 
-  for (const name of state.selectedGenres) {
-    const term = facetTerm('genre', name);
+  clauses.forEach((clause, index) => {
+    const label = simplifyQueryClause(clause);
+    const isRegion = /\bregion:/i.test(clause);
     chips.push(
       el(
         'button',
         {
-          class: 'chip is-active',
+          class: `chip is-active${isRegion ? ' chip-region' : ''}`,
           type: 'button',
-          'data-remove-genre': name,
-          'aria-label': `Remove ${term}`,
-          title: `Remove ${term}`,
+          'data-remove-clause': String(index),
+          'aria-label': `Remove ${label}`,
+          title: `Remove ${label}`,
         },
-        el('span', { text: term }),
+        el('span', { text: label }),
         el('span', { class: 'chip-x', 'aria-hidden': 'true', text: '×' }),
       ),
     );
-  }
-
-  for (const name of state.selectedRegions) {
-    const term = facetTerm('region', name);
-    chips.push(
-      el(
-        'button',
-        {
-          class: 'chip is-active chip-region',
-          type: 'button',
-          'data-remove-region': name,
-          'aria-label': `Remove ${term}`,
-          title: `Remove ${term}`,
-        },
-        el('span', { text: term }),
-        el('span', { class: 'chip-x', 'aria-hidden': 'true', text: '×' }),
-      ),
-    );
-  }
-
-  for (const name of state.selectedSeries) {
-    const term = facetTerm('serie', name);
-    chips.push(
-      el(
-        'button',
-        {
-          class: 'chip is-active',
-          type: 'button',
-          'data-remove-serie': name,
-          'aria-label': `Remove ${term}`,
-          title: `Remove ${term}`,
-        },
-        el('span', { text: term }),
-        el('span', { class: 'chip-x', 'aria-hidden': 'true', text: '×' }),
-      ),
-    );
-  }
-
-  const hasFacets =
-    state.selectedGenres.length > 0 ||
-    state.selectedRegions.length > 0 ||
-    state.selectedSeries.length > 0;
-  if (state.q && !hasFacets) {
-    chips.push(
-      el(
-        'button',
-        {
-          class: 'chip is-active',
-          type: 'button',
-          'data-remove-query': 'true',
-          'aria-label': 'Clear search',
-          title: 'Clear search',
-        },
-        el('span', { text: `${state.q}` }),
-        el('span', { class: 'chip-x', 'aria-hidden': 'true', text: '×' }),
-      ),
-    );
-  }
+  });
 
   if (chips.length > 0) {
     chips.push(
@@ -4889,6 +5194,9 @@ function renderDialog(
   const showAllTracks =
     tracks === null || state.dialogShowAllTracks || allTracksMatch;
 
+  // The track filter gets its own full-width strip between the header and
+  // the track list, and is absent when every track matches.
+  let trackTools: HTMLElement | null = null;
   if (tracks && query && !allTracksMatch) {
     const modeButton = (showAll: boolean, label: string) => {
       const button = el('button', {
@@ -4911,7 +5219,9 @@ function renderDialog(
       return button;
     };
 
-    heading.append(
+    trackTools = el(
+      'div',
+      { class: 'dialog-track-tools' },
       el(
         'div',
         {
@@ -4922,8 +5232,6 @@ function renderDialog(
         modeButton(false, 'Matching tracks'),
         modeButton(true, 'Show all'),
       ),
-    );
-    heading.append(
       el('p', {
         class: 'dialog-track-summary',
         text: state.dialogShowAllTracks
@@ -5062,7 +5370,15 @@ function renderDialog(
     );
   }
 
-  dialog.replaceChildren(el('div', { class: 'dialog-inner' }, header, body));
+  dialog.replaceChildren(
+    el(
+      'div',
+      { class: 'dialog-inner' },
+      header,
+      ...(trackTools ? [trackTools] : []),
+      body,
+    ),
+  );
   if (dialog.open && focusClose) closeButton.focus();
 }
 
@@ -5698,6 +6014,7 @@ function bindEvents(): void {
 
   modeAlbumsButton.addEventListener('click', () => setSearchMode('albums'));
   modeTracksButton.addEventListener('click', () => setSearchMode('tracks'));
+  modeArtistsButton.addEventListener('click', () => setSearchMode('artists'));
   modePlaylistsButton.addEventListener('click', () =>
     setSearchMode('playlists'),
   );
@@ -5820,38 +6137,18 @@ function bindEvents(): void {
     const target = event.target;
     if (!(target instanceof Element)) return;
 
-    const removeGenre = target.closest<HTMLElement>('[data-remove-genre]');
-    if (removeGenre) {
-      const name = removeGenre.dataset.removeGenre;
-      if (name) setGenreSelected(name, false);
-      return;
-    }
-
-    const removeRegion = target.closest<HTMLElement>('[data-remove-region]');
-    if (removeRegion) {
-      const name = removeRegion.dataset.removeRegion;
-      if (name) setRegionSelected(name, false);
-      return;
-    }
-
-    const removeSerie = target.closest<HTMLElement>('[data-remove-serie]');
-    if (removeSerie) {
-      const name = removeSerie.dataset.removeSerie;
-      if (name) setSerieSelected(name, false);
-      return;
-    }
-
-    if (target.closest('[data-remove-query]')) {
-      state.q = '';
-      searchInput.value = '';
-      syncSelectionsFromQuery();
-      pushFilterState();
-      renderFacets();
-      renderRegions();
-      renderSeries();
-      renderActiveFilters();
-      renderSearchTrigger();
-      void loadResults(true);
+    const removeClause = target.closest<HTMLElement>('[data-remove-clause]');
+    if (removeClause) {
+      const index = Number(removeClause.dataset.removeClause);
+      const clauses = splitTopLevelAnd(state.q);
+      if (
+        Number.isInteger(index) &&
+        index >= 0 &&
+        index < clauses.length
+      ) {
+        clauses.splice(index, 1);
+        applyQueryClauses(clauses);
+      }
       return;
     }
 

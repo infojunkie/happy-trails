@@ -36,12 +36,20 @@ design and current status.
 - Multi-CD albums whose titles differ only by a whitespace-separated
   ` // <disc label>` suffix are merged into one album; the original titles
   (including the labels) remain searchable.
-- An **Albums / Tracks / Playlists / Pins** switch in the header changes the
-  result list; Pins is shown only while signed in. Track results are compact
-  rows with album artwork, title and artist, album name, the track's own
-  genre/region pills, duration, and (when signed in) a per-track Play control.
-  The mode is stored in the URL (`view=tracks`, `view=playlists`, `view=pins`)
-  and in browser history.
+- An **Albums / Tracks / Artists / Playlists / Pins** switch in the header
+  changes the result list; Pins is shown only while signed in. Track results
+  are compact rows with album artwork, title and artist, album name, the
+  track's own genre/region pills, duration, and (when signed in) a per-track
+  Play control. The mode is stored in the URL (`view=tracks`,
+  `view=artists`, `view=playlists`, `view=pins`) and in browser history.
+- **Artists** appears in Albums and Tracks modes when the current album search
+  matches more than one parsed album artist. It aggregates the matching albums
+  by artist, sorted A–Z with Load more, and shows album-sized cards with the
+  artist name, album/track counts, and a Play action. Clicking a card appends
+  `artist:"<name>"` to the current search (wrapped in parentheses when needed)
+  and switches back to Albums; Play queues the current search combined with the
+  artist. The tab is hidden in Playlists/Pins modes and when zero or one artist
+  matches.
 - Clicking the header title or icon returns to the default Albums listing:
   the query and facet selections are cleared, the mode switches back to
   Albums, the album view resets to the grid (and saves that as the view
@@ -88,9 +96,17 @@ design and current status.
   continues to playback after a successful login. The footer appears once a
   session is established and playback starts. Album Play queues the album and
   reads **Play**. A track Play appends just that track to the play queue
-  without interrupting active playback, or starts the track when nothing is
-  playing; this applies to the album dialog, track results, and playlist rows.
-  The queue supports
+  without interrupting active playback or resuming a paused player; it starts
+  the track only when the queue is empty, playback has finished, or the
+  current track failed. A paused player keeps its current track, position,
+  and pause state. This applies to the album dialog, track results, and
+  playlist rows. Every queue change shows a transient toast at the bottom of
+  the screen,
+  above the player bar and any open dialog, naming the appended track or the
+  album, playlist, artist, pin, or Play all context when the queue is
+  replaced; it clears itself after four seconds and repeated actions reuse the
+  same toast. The
+  queue supports
   removing, reordering, clearing, and click-to-play, keeps the playing row
   scrolled into view (centered where possible) as tracks change, advances
   automatically with a preloaded next track, and survives a page reload paused
@@ -146,7 +162,8 @@ design and current status.
   the album dialog, and track rows. It expands the list to every tag and
   switches to **Show less** to collapse it again. Album cards and track rows
   also show their series/label pills after the genre/region pills; clicking
-  one searches `serie:"<name>"`.
+  one activates that series facet, adding `serie:"<name>"` to the current
+  query instead of replacing it.
 - Genre facet with facet search and multi-select. Counts follow the result
   mode: number of albums in Albums mode, number of tracks in Tracks mode. Each
   selection adds a `genre:"<name>"` term to the search bar.
@@ -164,6 +181,13 @@ design and current status.
 - Genre and region facets each have **Match any** / **Match all** modes. Any
   joins the selected terms with `OR` in the search bar; All joins them with
   `AND`. The two facet groups are combined with `AND`.
+- Active-filter pills mirror the query's **top-level `AND` clauses**, one pill
+  per clause. Deleting a pill removes only that clause and re-derives the facet
+  checkboxes from the remaining query; `Clear all` clears the query and facets.
+  Facet changes append or replace their own facet clause instead of discarding
+  unrelated search terms, and a top-level `OR` group stays one pill. Pill labels
+  drop redundant doubled parentheses and parentheses around a single term, while
+  the underlying query keeps the original grouping.
 - Genre, region, and series sections are collapsible and start collapsed;
   toggling one does not affect the others. Each list shows about seven rows by
   default, and **Show all** expands it to roughly three times that height.
@@ -241,7 +265,8 @@ design and current status.
   frequently collide across the source titles.
 - The album dialog header shows a pill for each series the album belongs to,
   on the same wrapping row as the genre/region tags, after the regions.
-  Clicking a pill runs the equivalent `serie:"<name>"` search.
+  Clicking a pill activates the series facet, adding `serie:"<name>"` to the
+  current search.
 - Track comments are aggregated across an album's tracks, deduplicated, and
   shown in the album dialog header above the tag and series pills. Absolute
   `http(s)` URLs inside comments are clickable and open in a new tab.
@@ -597,7 +622,7 @@ All variables are optional; see [`.env.example`](.env.example).
 | `MAX_PAGE_SIZE` | `200` | Upper bound for any API `limit`; `PAGE_SIZE` is clamped to it. |
 | `COVERFLOW_INTERVAL_MS` | `6000` | Time each album stays visible in the full-screen Cover Flow slideshow, in milliseconds (minimum 500). Exposed to the browser through `/api/status`. |
 | `SEARCH_HISTORY_LIMIT` | `50` | Recent searches kept in the browser's localStorage. Set to `0` to disable search history; values above 200 are capped. |
-| `ARTIST_SEPARATOR_WORDS` | `feat., com, part., avec, with, et, e, con, vs., mit` | Additional comma-separated words that separate multiple artists; appended to the defaults. One-letter words match case-sensitively. |
+| `ARTIST_SEPARATOR_WORDS` | `feat., com, part., avec, with, et, e, con, vs., mit` | Additional comma-separated words that separate multiple artists; appended to the defaults. Longest words match first; one-letter words match case-sensitively. |
 | `ARTIST_EXCEPTIONS` | `Earth, Wind & Fire; Florence + The Machine; Simon & Garfunkel; Crosby, Stills, Nash & Young` | Additional artist names kept intact. Entries are separated by a vertical-bar character because the names contain commas; appended to the defaults. |
 | `REGION_TAGS` | — | Additional genre tags to classify as countries/regions, separated by a vertical-bar character. ISO country names, macro-regions, and common subnational regions are detected automatically. |
 | `SERIES_DENYLIST` | — | Series names that remove an album from all series when found anywhere in its title. Separate entries with a vertical-bar character; matching ignores case, accents, and apostrophes. |
@@ -835,8 +860,9 @@ preserved.
 Words listed in `ARTIST_SEPARATOR_WORDS` are separators when they are
 standalone words surrounded by whitespace; the defaults are
 `feat., com, part., avec, with, et, e, con, vs., mit`, and
-`ARTIST_SEPARATOR_WORDS` adds more. One-letter words are matched
-case-sensitively, so `E Street Band` is not
+`ARTIST_SEPARATOR_WORDS` adds more. Longer separators are tried first, so
+`y sus` wins over `y su` and `y` when all three are configured. One-letter
+words are matched case-sensitively, so `E Street Band` is not
 split. Parsed names are exposed as
 `artists` in the API and rendered as separate search links (joined by ` · `);
 the original string remains in `artist`/`albumArtist`.
@@ -1358,6 +1384,37 @@ artist:beatles NOT(genre:"Jazz")
 Unknown field names are treated as ordinary text, so titles containing colons
 still work. An incomplete or malformed expression, including a `NOT` without
 its closing parenthesis, falls back to the previous all-field token search.
+
+### `GET /api/artists`
+
+Aggregates the albums matched by an album-mode search by their parsed album
+artists. Artists are ordered by name; the response is paginated.
+
+| Parameter | Description |
+| --- | --- |
+| `q` | Search expression, same syntax and limits as `/api/albums`. |
+| `offset` | Default `0`. |
+| `limit` | Default `PAGE_SIZE` (48), maximum `MAX_PAGE_SIZE` (200). |
+
+```json
+{
+  "total": 22,
+  "offset": 0,
+  "limit": 48,
+  "libraryVersion": 1,
+  "artists": [
+    {
+      "name": "The Beatles",
+      "albumCount": 5,
+      "trackCount": 48
+    }
+  ]
+}
+```
+
+`albumCount` counts distinct matching albums credited to the artist;
+`trackCount` sums those albums' track counts. Multi-artist credits count toward
+every listed artist.
 
 ### `GET /api/tracks`
 

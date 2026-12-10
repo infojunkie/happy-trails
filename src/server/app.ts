@@ -10,6 +10,7 @@ import {
   isSortOrder,
   MAX_RANDOM_SEED,
   type AlbumsResponse,
+  type ArtistsResponse,
   type GenresResponse,
   type PlaylistSummary,
   type SessionResponse,
@@ -77,6 +78,7 @@ export interface AppDependencies {
     | 'series'
     | 'queryAlbums'
     | 'queryTracks'
+    | 'queryArtists'
     | 'queryAlbumTracks'
     | 'albumForKey'
     | 'sourceAlbumsFor'
@@ -584,6 +586,32 @@ export function createApp(
       offset,
       limit,
       albums: result.albums,
+      libraryVersion: result.libraryVersion,
+    };
+    res.json(body);
+  });
+
+  app.get('/api/artists', (req, res) => {
+    if (!dependencies.library.status().ready) {
+      unavailable(res, dependencies);
+      return;
+    }
+    const q = (stringParam(req.query.q) ?? '')
+      .slice(0, MAX_SEARCH_LENGTH)
+      .trim();
+    const offset = integerParam(req.query.offset, 0, 0, MAX_OFFSET);
+    const limit = integerParam(
+      req.query.limit,
+      dependencies.config.defaultPageSize,
+      1,
+      dependencies.config.maxPageSize,
+    );
+    const result = dependencies.library.queryArtists({ q, offset, limit });
+    const body: ArtistsResponse = {
+      total: result.total,
+      offset,
+      limit,
+      artists: result.artists,
       libraryVersion: result.libraryVersion,
     };
     res.json(body);

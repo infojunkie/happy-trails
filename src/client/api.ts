@@ -3,6 +3,7 @@ import type {
   AlbumPdfsResponse,
   AlbumSummary,
   AlbumsResponse,
+  ArtistsResponse,
   GenresResponse,
   PinsResponse,
   PlaybackTrackMode,
@@ -152,6 +153,20 @@ export const api = {
     params.set('limit', String(request.limit));
     return getJson<AlbumsResponse>(
       `/api/albums?${params.toString()}`,
+      signal ? { signal } : {},
+    );
+  },
+
+  artists: (
+    request: { q: string; offset: number; limit: number },
+    signal?: AbortSignal,
+  ): Promise<ArtistsResponse> => {
+    const params = new URLSearchParams();
+    if (request.q) params.set('q', request.q);
+    params.set('offset', String(request.offset));
+    params.set('limit', String(request.limit));
+    return getJson<ArtistsResponse>(
+      `/api/artists?${params.toString()}`,
       signal ? { signal } : {},
     );
   },

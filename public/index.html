@@ -54,6 +54,15 @@
             Tracks
           </button>
           <button
+            id="mode-artists"
+            class="search-mode-option"
+            type="button"
+            aria-pressed="false"
+            hidden
+          >
+            Artists
+          </button>
+          <button
             id="mode-playlists"
             class="search-mode-option"
             type="button"
@@ -471,6 +480,7 @@
           </div>
         </div>
         <ul id="track-list" class="track-results" aria-label="Tracks" hidden></ul>
+        <div id="artists-view" class="artists-view" hidden></div>
         <div id="playlist-view" class="playlist-view" hidden></div>
         <div id="pins-view" class="pins-view" hidden></div>
 
@@ -1053,6 +1063,15 @@
 
       <div id="player-audio" class="player-audio" aria-hidden="true"></div>
     </footer>
+
+    <div
+      id="toast"
+      class="toast"
+      popover="manual"
+      role="status"
+      aria-live="polite"
+      aria-atomic="true"
+    ></div>
 
     <noscript>
       <p class="noscript">This app requires JavaScript to browse the library.</p>
