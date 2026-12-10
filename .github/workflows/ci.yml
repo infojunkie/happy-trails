@@ -39,6 +39,21 @@ jobs:
       - name: Install Playwright browsers
         run: npx playwright install --with-deps chromium firefox webkit
 
+      # Headless Firefox fails media playback with MEDIASINK_ERR on runners
+      # without an audio server. A PulseAudio null sink gives the media clock
+      # a device so the player tests can exercise real playback.
+      - name: Start a dummy audio output
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pulseaudio
+          runtime="$(mktemp -d)"
+          export XDG_RUNTIME_DIR="$runtime"
+          pulseaudio --daemonize=yes --exit-idle-time=-1 --disallow-exit
+          pactl load-module module-null-sink sink_name=ci-dummy
+          pactl set-default-sink ci-dummy
+          echo "XDG_RUNTIME_DIR=$runtime" >> "$GITHUB_ENV"
+          echo "PULSE_SERVER=unix:$runtime/pulse/native" >> "$GITHUB_ENV"
+
       - name: UI tests
         run: npm run test:ui
 
