@@ -1105,6 +1105,12 @@ class Player {
 
   private handlePlayRejection(error: unknown): void {
     if (error instanceof DOMException && error.name === 'NotAllowedError') {
+      // Firefox can reject the promise even when the element is already
+      // playing; keep the UI in sync instead of marking it paused.
+      if (!this.currentAudio.paused) {
+        this.handlePlaying();
+        return;
+      }
       this.mode = 'paused';
       this.buffering = false;
       this.renderState();

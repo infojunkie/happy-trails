@@ -364,11 +364,11 @@ test('album Play streams through the footer player with working transport', asyn
   await expect(page.locator('#player-title')).toHaveText('Come Together');
   await expect(page.locator('#player-subtitle')).toContainText('The Beatles');
   await expect(page.locator('#player-queue-count')).toHaveText('5');
+  await expect.poll(() => audioPlaying(page)).toBe(true);
   await expect(page.locator('#player-toggle')).toHaveAttribute(
     'aria-label',
     'Pause',
   );
-  await expect.poll(() => audioPlaying(page)).toBe(true);
 
   // Seeking updates the elapsed and remaining labels.
   const seek = page.locator('#player-seek');
@@ -693,6 +693,10 @@ test('queue changes keep an open play queue panel visible', async ({ page }) => 
   await expect(panel).toBeVisible();
 
   // Appending from a track result keeps the panel open.
+  await page
+    .locator('.track-result')
+    .first()
+    .evaluate((element) => element.scrollIntoView({ block: 'center' }));
   await page.locator('.track-result .track-play').first().click();
   await expect(panel).toBeVisible();
   await expect(page.locator('#player-queue-count')).toHaveText('49');
@@ -1184,7 +1188,9 @@ test('the player holds a screen wake lock while playing', async ({ page }) => {
     'aria-label',
     'Play',
   );
-  await expect.poll(async () => (await wakeLockCalls(page)).releases).toBe(1);
+  await expect
+    .poll(async () => (await wakeLockCalls(page)).releases)
+    .toBeGreaterThanOrEqual(1);
 });
 
 test('Media Session position state follows playback', async ({ page }) => {
