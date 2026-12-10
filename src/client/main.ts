@@ -8,6 +8,7 @@ import type { AlbumMapHandle, AlbumMapPlacement } from './map.js';
 import {
   player,
   type PlayerTrack,
+  type QueueNotice,
   type QueuePageFetcher,
 } from './player.js';
 import {
@@ -58,6 +59,7 @@ import {
   splitTopLevelAnd,
 } from './facets.js';
 import { linkifiedText } from './linkify.js';
+import { showToast } from './toast.js';
 import {
   formatCount,
   formatDate,
@@ -1727,11 +1729,19 @@ function syncPlayerConfig(): void {
       if (error) showPlayerError(error);
       else if (errorSource === 'player') hideError();
     },
+    onQueueNotice: (notice) => showToast(queueNoticeMessage(notice)),
   });
   if (!playerRestored && state.nativePlaybackEnabled) {
     playerRestored = true;
     player.restore();
   }
+}
+
+function queueNoticeMessage(notice: QueueNotice): string {
+  if (notice.action === 'append') {
+    return `Added “${notice.title}” to the play queue`;
+  }
+  return notice.label ? `Playing ${notice.label}` : 'Play queue replaced';
 }
 
 async function checkPlayerSession(): Promise<boolean | null> {
@@ -1860,12 +1870,13 @@ function updatePlayAllButton(): void {
 async function playQueryAll(
   query: string,
   mode: 'albums' | 'tracks',
+  label: string,
 ): Promise<void> {
   if (playAllStarting) return;
   if (!state.nativePlaybackEnabled) return;
 
   if (!state.session.authenticated) {
-    state.pendingPlayAction = () => playQueryAll(query, mode);
+    state.pendingPlayAction = () => playQueryAll(query, mode, label);
     openLoginDialog();
     return;
   }
@@ -1899,7 +1910,7 @@ async function playQueryAll(
       total: response.total,
       libraryVersion: response.libraryVersion,
     });
-    player.playAll(source, tracks, 0);
+    player.playAll(source, tracks, 0, label);
   } catch (error) {
     if (token === playAllToken) showError(describe(error));
   } finally {
@@ -1921,12 +1932,13 @@ async function playAllSearchResults(): Promise<void> {
   const mode = state.searchMode === 'tracks' ? 'tracks' : 'albums';
   const count = mode === 'tracks' ? state.trackTotal : state.total;
   if (count <= 0) return;
-  await playQueryAll(state.q, mode);
+  const label = state.q.trim() ? 'all matching tracks' : 'all tracks';
+  await playQueryAll(state.q, mode, label);
 }
 
 /** Artist card Play: current search AND artist. */
 async function playArtistQuery(name: string): Promise<void> {
-  await playQueryAll(artistQueryFor(name), 'albums');
+  await playQueryAll(artistQueryFor(name), 'albums', `artist “${name}”`);
 }
 
 async function loadAlbumTracks(
@@ -1965,6 +1977,7 @@ async function playAlbumNatively(
         ),
       ),
       0,
+      `album “${album.album}”`,
     );
   } catch (error) {
     showError(describe(error));
@@ -3851,7 +3864,12 @@ function playPlaylist(playlist: PlaylistSummary, startIndex: number): void {
     total: state.playlistTotal,
     libraryVersion: state.serverVersion ?? 0,
   });
-  player.playAll(source, queue, Math.min(queueStart, queue.length - 1));
+  player.playAll(
+    source,
+    queue,
+    Math.min(queueStart, queue.length - 1),
+    `playlist “${playlist.name}”`,
+  );
 }
 
 async function playPlaylistFromCard(
@@ -3896,7 +3914,7 @@ async function playPlaylistFromCard(
       libraryVersion: state.serverVersion ?? 0,
     });
     cancelPendingPlayAll();
-    player.playAll(source, queue, 0);
+    player.playAll(source, queue, 0, `playlist “${playlist.name}”`);
   } catch (error) {
     showError(describe(error));
   } finally {
@@ -3987,7 +4005,7 @@ async function playPinQuery(
       libraryVersion: response.libraryVersion,
     });
     cancelPendingPlayAll();
-    player.playAll(source, tracks, 0);
+    player.playAll(source, tracks, 0, `pin “${pin.name}”`);
   } catch (error) {
     showError(describe(error));
   } finally {

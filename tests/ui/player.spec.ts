@@ -534,7 +534,17 @@ test('track Play starts playback when the queue is empty and keeps the dialog op
   await expect(page.locator('#album-dialog')).toBeVisible();
   await expect(page.locator('#player-title')).toHaveText('Something');
   await expect(page.locator('#player-queue-count')).toHaveText('1');
+  const toast = page.locator('#toast');
+  await expect(toast).toHaveText('Added “Something” to the play queue');
+  await expect(toast).toBeVisible();
+  // The popover sits in the top layer, above the open modal dialog.
+  await expect
+    .poll(() => toast.evaluate((node) => node.matches(':popover-open')))
+    .toBe(true);
   await expect.poll(() => audioPlaying(page)).toBe(true);
+
+  // The confirmation is transient and clears itself.
+  await expect(toast).toBeHidden({ timeout: 6_000 });
 
   await page.locator('#album-dialog .dialog-close').click();
   await page.locator('#player-queue-toggle').click();
@@ -548,6 +558,46 @@ test('track Play starts playback when the queue is empty and keeps the dialog op
   ).toHaveText('Something');
 });
 
+test('track Play while paused only queues and stays paused', async ({
+  page,
+}) => {
+  await signIn(page);
+  await routeAudio(page);
+  await page.goto(`/?q=${encodeURIComponent('album:"abbey road"')}`);
+  await albumCard(page, 'Abbey Road').first().locator('.album-play').click();
+  await expect(page.locator('#player-title')).toHaveText('Come Together');
+  await expect(page.locator('#player-queue-count')).toHaveText('5');
+  await expect.poll(() => audioPlaying(page)).toBe(true);
+
+  await page.locator('#player-toggle').click();
+  await expect(page.locator('#player-toggle')).toHaveAttribute(
+    'aria-label',
+    'Play',
+  );
+  await expect.poll(() => audioPlaying(page)).toBe(false);
+
+  await albumCard(page, 'Abbey Road').first().locator('.album-title').click();
+  await expect(page.locator('#album-dialog')).toBeVisible();
+  await page
+    .locator('#album-dialog .track-row')
+    .filter({ has: page.locator('.track-title', { hasText: /^Something$/ }) })
+    .first()
+    .locator('.track-play')
+    .click();
+
+  // The track is queued, but the paused track and position are untouched.
+  await expect(page.locator('#player-queue-count')).toHaveText('6');
+  await expect(page.locator('#player-title')).toHaveText('Come Together');
+  await expect(page.locator('#player-toggle')).toHaveAttribute(
+    'aria-label',
+    'Play',
+  );
+  await expect(page.locator('#toast')).toHaveText(
+    'Added “Something” to the play queue',
+  );
+  await expect.poll(() => audioPlaying(page)).toBe(false);
+});
+
 test('track Play in the album dialog appends while playback continues', async ({
   page,
 }) => {
@@ -557,6 +607,9 @@ test('track Play in the album dialog appends while playback continues', async ({
   await albumCard(page, 'Abbey Road').first().locator('.album-play').click();
   await expect(page.locator('#player-title')).toHaveText('Come Together');
   await expect(page.locator('#player-queue-count')).toHaveText('5');
+  await expect(page.locator('#toast')).toHaveText(
+    'Playing album “Abbey Road”',
+  );
   await expect.poll(() => audioPlaying(page)).toBe(true);
 
   await albumCard(page, 'Abbey Road').first().locator('.album-title').click();
@@ -571,6 +624,9 @@ test('track Play in the album dialog appends while playback continues', async ({
   await expect(page.locator('#album-dialog')).toBeVisible();
   await expect(page.locator('#player-queue-count')).toHaveText('6');
   await expect(page.locator('#player-title')).toHaveText('Come Together');
+  await expect(page.locator('#toast')).toHaveText(
+    'Added “Something” to the play queue',
+  );
   await expect.poll(() => audioPlaying(page)).toBe(true);
 });
 
@@ -588,11 +644,15 @@ test('track Play in track results appends while playback continues', async ({
   await page.locator('#play-all').click();
   await expect(page.locator('#player-title')).toHaveText(firstTitle);
   await expect(page.locator('#player-queue-count')).toHaveText('48');
+  await expect(page.locator('#toast')).toHaveText('Playing all tracks');
   await expect.poll(() => audioPlaying(page)).toBe(true);
 
   await page.locator('.track-result .track-play').first().click();
   await expect(page.locator('#player-queue-count')).toHaveText('49');
   await expect(page.locator('#player-title')).toHaveText(firstTitle);
+  await expect(page.locator('#toast')).toHaveText(
+    `Added “${firstTitle}” to the play queue`,
+  );
   await expect.poll(() => audioPlaying(page)).toBe(true);
 });
 
@@ -606,6 +666,9 @@ test('track Play in a playlist appends while playback continues', async ({
   await expect(card).toBeVisible();
   await card.locator('.playlist-play').click();
   await expect(page.locator('#player-queue-count')).toHaveText('3');
+  await expect(page.locator('#toast')).toHaveText(
+    'Playing playlist “Boogie Nite”',
+  );
   await expect.poll(() => audioPlaying(page)).toBe(true);
   const playingTitle = await page.locator('#player-title').innerText();
 

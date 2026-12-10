@@ -96,9 +96,17 @@ design and current status.
   continues to playback after a successful login. The footer appears once a
   session is established and playback starts. Album Play queues the album and
   reads **Play**. A track Play appends just that track to the play queue
-  without interrupting active playback, or starts the track when nothing is
-  playing; this applies to the album dialog, track results, and playlist rows.
-  The queue supports
+  without interrupting active playback or resuming a paused player; it starts
+  the track only when the queue is empty, playback has finished, or the
+  current track failed. A paused player keeps its current track, position,
+  and pause state. This applies to the album dialog, track results, and
+  playlist rows. Every queue change shows a transient toast at the bottom of
+  the screen,
+  above the player bar and any open dialog, naming the appended track or the
+  album, playlist, artist, pin, or Play all context when the queue is
+  replaced; it clears itself after four seconds and repeated actions reuse the
+  same toast. The
+  queue supports
   removing, reordering, clearing, and click-to-play, keeps the playing row
   scrolled into view (centered where possible) as tracks change, advances
   automatically with a preloaded next track, and survives a page reload paused

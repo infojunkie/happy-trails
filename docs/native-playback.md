@@ -18,7 +18,7 @@ playback, and Play all result sources). Stage 4 (polish and hardening) remains.
 
 | Topic | Decision |
 | --- | --- |
-| Track Play | Append just the clicked track to the play queue without interrupting active playback; start it when nothing is playing. Album Play queues the whole album from track 1. |
+| Track Play | Append just the clicked track to the play queue without interrupting active playback; start it only when the queue is empty, playback has finished, or the current track failed. A paused player stays paused on its current track and position. Album Play queues the whole album from track 1. |
 | Media/playback errors | Stop on the failed track and surface the error in the sticky header banner; never auto-advance. |
 | Server unreachable | A failed session probe stops playback with a connection error in the header and does not skip tracks. |
 | Deleting the playing item | Advance to the next queue item; stop if the queue becomes empty. |
@@ -176,8 +176,10 @@ apply to the fallback redirect.
 ### Stage 3 — Album playback and queue (done)
 
 - Album Play queues all tracks and reads **Play**. A track Play appends
-  just that track to the play queue without interrupting active playback, or
-  starts it when nothing is playing.
+  just that track to the play queue without interrupting active playback.
+  It starts it only when the queue is empty, playback has finished, or the
+  current track failed; a paused player stays paused on its current track
+  and position.
 - Album-dialog Album Play respects the active track filter and closes the
   dialog so the footer is reachable; track Play keeps the dialog open while
   appending.

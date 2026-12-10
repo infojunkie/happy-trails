@@ -95,6 +95,7 @@ test('artist Play queues the current search combined with the artist', async ({
 
   await expect(page.locator('#player')).toBeVisible();
   await expect(page.locator('#player-queue-count')).toHaveText('7');
+  await expect(page.locator('#toast')).toHaveText('Playing artist “Ketama”');
   await expect.poll(() => requests.length).toBeGreaterThan(0);
   const request = requests[0];
   expect(request?.searchParams.get('mode')).toBe('albums');

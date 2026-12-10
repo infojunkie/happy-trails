@@ -50,6 +50,17 @@ export type QueuePageFetcher = (
   signal: AbortSignal,
 ) => Promise<QueuePage>;
 
+/**
+ * One queue change worth confirming in the app UI. Appends carry the track
+ * title; replacements carry the caller's context label, such as
+ * `album “Kind of Blue”`.
+ */
+export interface QueueNotice {
+  action: 'append' | 'replace';
+  title: string;
+  label: string;
+}
+
 interface PlayerConfig {
   nativeEnabled: boolean;
   fallbackEnabled: boolean;
@@ -79,6 +90,8 @@ interface PlayerConfig {
   onError: (
     error: { message: string; fallbackHref: string | null } | null,
   ) => void;
+  /** Report queue changes so the app can confirm them in a toast. */
+  onQueueNotice: (notice: QueueNotice) => void;
 }
 
 type PlaybackMode =
@@ -243,6 +256,7 @@ class Player {
     checkSession: async () => true,
     onSessionExpired: () => {},
     onError: () => {},
+    onQueueNotice: () => {},
   };
 
   constructor() {
@@ -425,33 +439,50 @@ class Player {
   }
 
   /**
-   * Append a track without interrupting active playback. The appended track
-   * starts immediately when the player is idle, paused, or finished.
+   * Append a track without interrupting active playback or a paused player.
+   * The appended track starts immediately only when there is no paused
+   * playback to preserve; a paused player keeps its current track and
+   * position. An empty player can report mode `paused` before the session
+   * status resolves, so a current item distinguishes real paused playback.
    */
   appendTrack(track: PlayerTrack): void {
     const item: QueueItem = { ...track, uid: ++this.uidSequence };
     this.queue.push(item);
 
-    if (this.mode === 'playing' || this.mode === 'loading') {
+    const pausedPlayback = this.mode === 'paused' && this.currentItem !== null;
+    const startAppended =
+      !pausedPlayback &&
+      this.mode !== 'playing' &&
+      this.mode !== 'loading';
+    if (startAppended) {
+      this.goToUid(item.uid, true);
+      this.save();
+    } else {
       this.renderQueue();
       this.renderState();
       this.preloadNext();
       this.save();
-      return;
     }
-
-    this.goToUid(item.uid, true);
-    this.save();
+    this.config.onQueueNotice({
+      action: 'append',
+      title: track.title,
+      label: '',
+    });
   }
 
   /** Replace the queue and start playing at `startIndex`. */
-  playTracks(tracks: PlayerTrack[], startIndex = 0): void {
+  playTracks(
+    tracks: PlayerTrack[],
+    startIndex = 0,
+    label = '',
+  ): void {
     this.cancelRefill();
     this.source = null;
     this.adoptQueue(tracks, startIndex);
     this.save();
     if (!this.currentItem) return;
     if (!this.guardAuth()) return;
+    this.config.onQueueNotice({ action: 'replace', title: '', label });
     this.startCurrent(0, true);
   }
 
@@ -463,6 +494,7 @@ class Player {
     source: QueueSourceState,
     tracks: PlayerTrack[],
     startIndex = 0,
+    label = '',
   ): void {
     this.cancelRefill();
     this.adoptQueue(tracks, startIndex);
@@ -470,6 +502,7 @@ class Player {
     this.save();
     if (!this.currentItem) return;
     if (!this.guardAuth()) return;
+    this.config.onQueueNotice({ action: 'replace', title: '', label });
     this.startCurrent(0, true);
   }
 
