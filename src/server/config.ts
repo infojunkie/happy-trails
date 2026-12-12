@@ -99,23 +99,59 @@ function artistSeparatorWords(): string[] {
   return [...DEFAULT_ARTIST_SEPARATOR_WORDS, ...extra];
 }
 
-/** Artist names whose punctuation must not be treated as a separator. */
-const DEFAULT_ARTIST_EXCEPTIONS = [
-  'Earth, Wind & Fire',
-  'Simon & Garfunkel',
-  'Crosby, Stills, Nash & Young',
-];
+function resolveConfigFilePath(rawValue: string | undefined): string | null {
+  const raw = rawValue?.trim();
+  if (!raw) return null;
+  return path.isAbsolute(raw) ? raw : path.resolve(projectRoot, raw);
+}
 
-function artistExceptions(): string[] {
-  const raw = process.env.ARTIST_EXCEPTIONS?.trim();
-  // Exceptions contain commas, so this list uses "|" as its separator.
-  const extra = raw
-    ? raw
-        .split('|')
-        .map((value) => value.trim())
-        .filter(Boolean)
-    : [];
-  return [...DEFAULT_ARTIST_EXCEPTIONS, ...extra];
+const warnedMissingConfigFiles = new Set<string>();
+
+/** Read a config file path from the environment, or null when unset. */
+function readConfigFile(
+  rawValue: string | undefined,
+  envName: string,
+): string | null {
+  const filePath = resolveConfigFilePath(rawValue);
+  if (filePath === null) return null;
+
+  try {
+    return fs.readFileSync(filePath, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      if (!warnedMissingConfigFiles.has(filePath)) {
+        warnedMissingConfigFiles.add(filePath);
+        console.warn(
+          `[config] ${envName} not found (${filePath}); ` +
+            'using an empty list.',
+        );
+      }
+      return null;
+    }
+    throw new Error(
+      `Could not read ${envName} (${filePath}): ` +
+        (error instanceof Error ? error.message : String(error)),
+      { cause: error },
+    );
+  }
+}
+
+/**
+ * Artist names whose punctuation must not be treated as a separator, one per
+ * line in ARTIST_ALLOWLIST_FILE. The file is read verbatim, so a leading '#'
+ * or any other punctuation is part of the name. Blank lines are ignored and
+ * relative paths resolve from the project root.
+ */
+export function parseArtistAllowlistFile(
+  rawValue: string | undefined,
+): string[] {
+  const contents = readConfigFile(rawValue, 'ARTIST_ALLOWLIST_FILE');
+  if (contents === null) return [];
+  return contents
+    .replace(/^\uFEFF/u, '')
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter(Boolean);
 }
 
 /** Extra genre tags to classify as countries/regions; REGION_TAGS adds more. */
@@ -144,18 +180,21 @@ function seriesDenylist(): string[] {
 }
 
 /**
- * Parse `SERIES_ALLOWLIST`: `|`-separated `Series Name=title substring`
- * entries. Entries without "=" keep the old behaviour (name and match are the
- * same). The split is on the last "=" so a series name may contain "=".
+ * Series names matched in album titles without `{...}`, one `Series
+ * Name=title substring` entry per line in SERIES_ALLOWLIST_FILE. Entries
+ * without "=" keep the old behaviour (name and match are the same). The split
+ * is on the last "=" so a series name may contain "=". Blank lines are ignored
+ * and relative paths resolve from the project root.
  */
-export function parseSeriesAllowlist(
+export function parseSeriesAllowlistFile(
   rawValue: string | undefined,
 ): SeriesAllowlistEntry[] {
-  const raw = (rawValue ?? '').trim();
-  if (!raw) return [];
+  const contents = readConfigFile(rawValue, 'SERIES_ALLOWLIST_FILE');
+  if (contents === null) return [];
+
   const entries: SeriesAllowlistEntry[] = [];
-  for (const rawEntry of raw.split('|')) {
-    const entry = rawEntry.trim();
+  for (const line of contents.replace(/^\uFEFF/u, '').split(/\r?\n/u)) {
+    const entry = line.trim();
     if (!entry) continue;
     const separator = entry.lastIndexOf('=');
     const name = (separator >= 0 ? entry.slice(0, separator) : entry).trim();
@@ -167,11 +206,6 @@ export function parseSeriesAllowlist(
     });
   }
   return entries;
-}
-
-/** Additional series names matched anywhere in an album title without {...}. */
-function seriesAllowlist(): SeriesAllowlistEntry[] {
-  return parseSeriesAllowlist(process.env.SERIES_ALLOWLIST);
 }
 
 /**
@@ -470,14 +504,26 @@ export const config = {
   trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
   /** Words that separate multiple artists; ARTIST_SEPARATOR_WORDS adds more. */
   artistSeparatorWords: artistSeparatorWords(),
-  /** Names kept intact; ARTIST_EXCEPTIONS adds more, separated by "|". */
-  artistExceptions: artistExceptions(),
+  /** Names kept intact, one per line in ARTIST_ALLOWLIST_FILE. */
+  artistAllowlist: parseArtistAllowlistFile(
+    process.env.ARTIST_ALLOWLIST_FILE,
+  ),
+  /** Resolved artist allowlist path, watched for changes at runtime. */
+  artistAllowlistPath: resolveConfigFilePath(
+    process.env.ARTIST_ALLOWLIST_FILE,
+  ),
   /** Additional genre tags to treat as countries/regions. */
   regionTags: regionTags(),
   /** Series names that remove an album from all series when matched. */
   seriesDenylist: seriesDenylist(),
   /** Additional series names matched anywhere in a title without {...}. */
-  seriesAllowlist: seriesAllowlist(),
+  seriesAllowlist: parseSeriesAllowlistFile(
+    process.env.SERIES_ALLOWLIST_FILE,
+  ),
+  /** Resolved series allowlist path, watched for changes at runtime. */
+  seriesAllowlistPath: resolveConfigFilePath(
+    process.env.SERIES_ALLOWLIST_FILE,
+  ),
   /** Shared smart-playlist definitions. */
   smartPlaylistFile:
     process.env.SMART_PLAYLIST_FILE?.trim() || '/etc/mt-daapd.playlist',

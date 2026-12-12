@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {
   formatOriginTarget,
   parseAllowedFrontendOrigins,
+  parseArtistAllowlistFile,
   parseDsmFrontendUrl,
   parseIgnoreFolders,
   parseIndexDbDir,
-  parseSeriesAllowlist,
+  parseSeriesAllowlistFile,
   parseTracksFolders,
   parseTrustProxy,
   resolveDsmFrontendBase,
@@ -192,20 +194,35 @@ test('resolveDsmFrontendBase selects fixed or origin-based targets', () => {
   );
 });
 
-test('SERIES_ALLOWLIST maps series names to title substrings', () => {
-  assert.deepEqual(parseSeriesAllowlist(undefined), []);
-  assert.deepEqual(parseSeriesAllowlist('   '), []);
-  assert.deepEqual(
-    parseSeriesAllowlist(' Rock Candy=Rock Candy Edition | Millennium | A = B=title '),
-    [
+test('SERIES_ALLOWLIST_FILE maps series names to title substrings', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'happy-trails-series-'));
+  const file = path.join(dir, 'series.txt');
+  try {
+    fs.writeFileSync(
+      file,
+      '﻿Rock Candy=Rock Candy Edition\r\n\r\n' +
+        'Millennium\r\nA = B=title\r\n=only match\r\n',
+      'utf8',
+    );
+    assert.deepEqual(parseSeriesAllowlistFile(file), [
       { name: 'Rock Candy', match: 'Rock Candy Edition' },
       { name: 'Millennium', match: 'Millennium' },
       { name: 'A = B', match: 'title' },
-    ],
+      { name: 'only match', match: 'only match' },
+    ]);
+    assert.deepEqual(parseSeriesAllowlistFile(undefined), []);
+    assert.deepEqual(parseSeriesAllowlistFile('   '), []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('SERIES_ALLOWLIST_FILE treats a missing file as empty', () => {
+  const missing = path.join(
+    os.tmpdir(),
+    `happy-trails-missing-series-${process.pid}.txt`,
   );
-  assert.deepEqual(parseSeriesAllowlist('=only match'), [
-    { name: 'only match', match: 'only match' },
-  ]);
+  assert.deepEqual(parseSeriesAllowlistFile(missing), []);
 });
 
 test('TRACKS_FOLDERS maps series names to folder prefixes', () => {
@@ -267,4 +284,38 @@ test('INDEX_DB_DIR resolves a directory, a default, and :memory:', () => {
     path.resolve('/var/lib/happy-trails/index'),
   );
   assert.equal(parseIndexDbDir('./index'), path.resolve('./index'));
+});
+
+test('ARTIST_ALLOWLIST_FILE reads names verbatim, one per line', () => {
+  const dir = fs.mkdtempSync(
+    path.join(os.tmpdir(), 'happy-trails-allowlist-'),
+  );
+  const file = path.join(dir, 'artists.txt');
+  try {
+    fs.writeFileSync(
+      file,
+      '﻿Simon & Garfunkel\r\n\r\n  ' +
+        "Gichy Dan's Beachwood # 9  \r\n" +
+        'Tyler, The Creator | Band\r\n',
+      'utf8',
+    );
+    assert.deepEqual(parseArtistAllowlistFile(file), [
+      'Simon & Garfunkel',
+      "Gichy Dan's Beachwood # 9",
+      'Tyler, The Creator | Band',
+    ]);
+    assert.deepEqual(parseArtistAllowlistFile(''), []);
+    assert.deepEqual(parseArtistAllowlistFile(undefined), []);
+    assert.deepEqual(parseArtistAllowlistFile('   '), []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('ARTIST_ALLOWLIST_FILE treats a missing file as empty', () => {
+  const missing = path.join(
+    os.tmpdir(),
+    `happy-trails-missing-${process.pid}.txt`,
+  );
+  assert.deepEqual(parseArtistAllowlistFile(missing), []);
 });

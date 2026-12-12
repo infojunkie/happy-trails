@@ -612,6 +612,8 @@ export async function createFixtureContext(
     libraryVersion: 1,
     lastRefreshed: '2026-01-01T00:00:00.000Z',
     lastCheckedAt: '2026-01-01T00:00:00.000Z',
+    lastChangeReasons: [],
+    allowlistWarnings: [],
     refreshing: false,
     checkIntervalMs: 60_000,
     coverflowIntervalMs: options.coverflowIntervalMs ?? 6_000,

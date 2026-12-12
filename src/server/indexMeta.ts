@@ -3,6 +3,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
+import {
+  currentArtistAllowlist,
+  currentSeriesAllowlist,
+} from './allowlistState.js';
 import { config } from './config.js';
 
 /**
@@ -43,10 +47,10 @@ function buildConfigPayload(): string {
     trackTable: config.trackTable,
     ignoreFolders: config.ignoreFolders,
     tracksFolders: config.tracksFolders,
-    seriesAllowlist: config.seriesAllowlist,
+    seriesAllowlist: currentSeriesAllowlist(),
     seriesDenylist: config.seriesDenylist,
     artistSeparatorWords: config.artistSeparatorWords,
-    artistExceptions: config.artistExceptions,
+    artistAllowlist: currentArtistAllowlist(),
     regionTags: config.regionTags,
   });
 }

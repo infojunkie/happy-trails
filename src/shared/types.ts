@@ -237,6 +237,10 @@ export interface LibraryStatus {
   libraryVersion: number;
   lastRefreshed: string | null;
   lastCheckedAt: string | null;
+  /** Human-readable reasons for the most recent rebuild decision. */
+  lastChangeReasons: string[];
+  /** Configuration warnings, such as a missing allowlist file. */
+  allowlistWarnings: string[];
   /** True while a change-triggered rebuild is running. */
   refreshing: boolean;
   checkIntervalMs: number;

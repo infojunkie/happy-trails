@@ -9,6 +9,7 @@ import type {
   TrackSummary,
 } from '../shared/types.js';
 import { regionKey } from '../shared/text.js';
+import { currentSeriesAllowlist } from './allowlistState.js';
 import { parseArtists } from './artists.js';
 import { config } from './config.js';
 import { isPlayableAudioExtension } from './audio.js';
@@ -1250,7 +1251,7 @@ export class SqliteIndex {
       for (const [key, acc] of accumulators) {
         const values = detectSeries(
           acc.album,
-          options.seriesAllowlist ?? config.seriesAllowlist,
+          options.seriesAllowlist ?? currentSeriesAllowlist(),
           options.seriesDenylist ?? config.seriesDenylist,
         );
         if (values.length === 0) continue;

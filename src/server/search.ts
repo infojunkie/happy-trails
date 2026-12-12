@@ -55,7 +55,7 @@ export function normalizeAlbumName(album: string): string {
   return base.length > 0 ? base : album;
 }
 
-/** One `SERIES_ALLOWLIST` entry: a display name and its title substring. */
+/** One `SERIES_ALLOWLIST_FILE` entry: a display name and its title substring. */
 export interface SeriesAllowlistEntry {
   name: string;
   match: string;
@@ -109,7 +109,7 @@ export function bracedSeries(album: string): string[] {
  *
  * - Albums with `{...}` tokens use only those tokens; the allowlist is not
  *   consulted for them.
- * - Otherwise, the first `SERIES_ALLOWLIST` entry (configured order) whose
+ * - Otherwise, the first `SERIES_ALLOWLIST_FILE` entry (configured order) whose
  *   folded match substring occurs anywhere in the album title contributes its
  *   display name. Different entries may map to the same name; the index keys
  *   series by that name, so those albums aggregate into one series.

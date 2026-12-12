@@ -42,7 +42,14 @@ changes and `.env` edits also force a rebuild. A rejected or missing file is
 rebuilt from scratch. When the file is accepted, `Library` adopts its stored
 fingerprint, version, counts, and `built_at`, and the normal change checker
 runs immediately so changes made while the server was down are picked up in
-the background.
+the background. The checker also hashes `ARTIST_ALLOWLIST_FILE` and
+`SERIES_ALLOWLIST_FILE`: a meaningful edit reloads the live allowlists,
+updates the build signature, and triggers the same rebuild. Rebuild reasons
+are written to the console/build log and exposed as `lastChangeReasons` in
+`/api/status`; whitespace-only edits update the stored hash without a rebuild.
+Missing allowlist files are warnings (`allowlistWarnings` in `/api/status`),
+not startup failures; a file that disappears at runtime keeps its last loaded
+list until it returns.
 
 In file-backed mode the build runs in a Node worker thread
 ([`src/server/indexWorker.ts`](../src/server/indexWorker.ts)); the main thread
@@ -273,11 +280,11 @@ totals agree with the series facet counts. Values are assembled at build time:
 - every `{...}` group is split on `/` (spaces optional) and each token is a
   distinct series; multiple groups each contribute. No other tokenizing is
   applied, so commas, separator words, and punctuation stay in the name.
-- albums with no braced series may match `SERIES_ALLOWLIST`: entries have the
-  form `Series Name=title substring` (no `=` means both are the same). They are
-  checked in configured order as substrings anywhere in the album title, and
-  only the first match is retained. Series are keyed by the display name, so
-  entries sharing a name aggregate.
+- albums with no braced series may match `SERIES_ALLOWLIST_FILE`: the file has
+  one `Series Name=title substring` entry per line (no `=` means both are the
+  same). They are checked in configured order as substrings anywhere in the
+  album title, and only the first match is retained. Series are keyed by the
+  display name, so entries sharing a name aggregate.
 - `SERIES_DENYLIST` is applied
   last: if any entry is a substring of the album title, the album is removed
   from all series.

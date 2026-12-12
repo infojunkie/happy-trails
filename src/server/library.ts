@@ -8,6 +8,18 @@ import type {
   LibraryStatus,
 } from '../shared/types.js';
 import {
+  allowlistChangeReasons,
+  checkAllowlists,
+  createAllowlistWatch,
+  type AllowlistCheckResult,
+  type AllowlistWatchState,
+} from './allowlistWatch.js';
+import {
+  setArtistAllowlist,
+  setSeriesAllowlist,
+} from './allowlistState.js';
+import { reloadArtistAllowlist } from './artists.js';
+import {
   buildEnvironment,
   createBuildLogger,
   resourceSnapshot,
@@ -70,9 +82,18 @@ export class Library {
   private timer: NodeJS.Timeout | null = null;
   private worker: Worker | null = null;
   private buildSignature = '';
+  private allowlistWatch: AllowlistWatchState | null = null;
+  private lastChangeReasons: string[] = [];
 
   async start(): Promise<void> {
     this.prepareIndexStorage();
+    this.allowlistWatch = createAllowlistWatch({
+      artistPath: config.artistAllowlistPath,
+      seriesPath: config.seriesAllowlistPath,
+    });
+    setArtistAllowlist(this.allowlistWatch.artistEntries);
+    setSeriesAllowlist(this.allowlistWatch.seriesEntries);
+    reloadArtistAllowlist();
     this.buildSignature = indexBuildSignature();
     const log = createBuildLogger(randomUUID(), 'main');
     log.event('build', 'startup', {
@@ -94,7 +115,8 @@ export class Library {
       return;
     }
 
-    await this.rebuild('startup', log);
+    this.lastChangeReasons = ['startup: no reusable index'];
+    await this.rebuild('startup', log, this.lastChangeReasons);
     this.lastCheckedAt = new Date();
     this.schedule(this.index ? config.checkIntervalMs : 15_000);
   }
@@ -118,6 +140,8 @@ export class Library {
       libraryVersion: this.version,
       lastRefreshed: index?.refreshedAt.toISOString() ?? null,
       lastCheckedAt: this.lastCheckedAt?.toISOString() ?? null,
+      lastChangeReasons: [...this.lastChangeReasons],
+      allowlistWarnings: this.allowlistWarnings(),
       refreshing: this.rebuilding,
       checkIntervalMs: config.checkIntervalMs,
       coverflowIntervalMs: config.coverflowIntervalMs,
@@ -131,6 +155,23 @@ export class Library {
       audioStationFallbackEnabled: config.audioStationFallbackEnabled,
       screenWakeLockEnabled: config.screenWakeLockEnabled,
     };
+  }
+
+  private allowlistWarnings(): string[] {
+    const watch = this.allowlistWatch;
+    if (!watch) return [];
+    const warnings: string[] = [];
+    if (watch.artistMissing) {
+      warnings.push(
+        `artist allowlist not found${watch.artistPath ? ` (${watch.artistPath})` : ''}`,
+      );
+    }
+    if (watch.seriesMissing) {
+      warnings.push(
+        `series allowlist not found${watch.seriesPath ? ` (${watch.seriesPath})` : ''}`,
+      );
+    }
+    return warnings;
   }
 
   genres(): GenreFacet[] {
@@ -430,8 +471,9 @@ export class Library {
   private async rebuild(
     trigger: 'startup' | 'change' | 'retry' = 'change',
     existingLog?: BuildLogger,
-  ): Promise<void> {
-    if (this.rebuilding) return;
+    reasons: string[] = [trigger],
+  ): Promise<boolean> {
+    if (this.rebuilding) return false;
     this.rebuilding = true;
     const started = Date.now();
     const log =
@@ -441,6 +483,7 @@ export class Library {
       const version = this.version + 1;
       log.event('build', 'trigger', {
         trigger,
+        reasons,
         version,
         storage: config.indexDbDir === null ? 'memory' : 'file',
         buildSignature: this.buildSignature,
@@ -469,6 +512,7 @@ export class Library {
       const durationMs = Date.now() - started;
       log.event('build', 'success', {
         trigger,
+        reasons,
         version,
         durationMs,
         albums: index.albumCount,
@@ -484,16 +528,19 @@ export class Library {
           `(SQLite ${Math.round(index.databaseBytes / 1024 / 1024)} MB ` +
           `${storage}, RSS ${Math.round(memory.rss / 1024 / 1024)} MB)`,
       );
+      return true;
     } catch (error) {
       this.lastError = describeError(error);
       log.event('build', 'error', {
         trigger,
+        reasons,
         durationMs: Date.now() - started,
         message: this.lastError,
         stack: error instanceof Error ? error.stack : undefined,
         ...resourceSnapshot(),
       });
       console.error('[library] rebuild failed:', error);
+      return false;
     } finally {
       this.rebuilding = false;
       this.lastCheckedAt = new Date();
@@ -503,23 +550,108 @@ export class Library {
   private async checkForChanges(): Promise<void> {
     if (this.rebuilding) return;
     this.lastCheckedAt = new Date();
+    const checkStarted = performance.now();
+
+    const reasons: string[] = [];
+    let allowlistCheck: AllowlistCheckResult | null = null;
+    if (this.allowlistWatch) {
+      try {
+        allowlistCheck = checkAllowlists(this.allowlistWatch);
+      } catch (error) {
+        console.warn(
+          '[library] allowlist check failed:',
+          describeError(error),
+        );
+      }
+    }
+
+    if (allowlistCheck) {
+      const previous = this.allowlistWatch;
+      if (allowlistCheck.state.artistMissing && !previous?.artistMissing) {
+        console.warn(
+          `[library] artist allowlist not found` +
+            `${previous?.artistPath ? ` (${previous.artistPath})` : ''}; ` +
+            'keeping the previously loaded list.',
+        );
+      } else if (
+        !allowlistCheck.state.artistMissing &&
+        previous?.artistMissing
+      ) {
+        console.log(
+          `[library] artist allowlist found again` +
+            `${previous.artistPath ? ` (${previous.artistPath})` : ''}.`,
+        );
+      }
+      if (allowlistCheck.state.seriesMissing && !previous?.seriesMissing) {
+        console.warn(
+          `[library] series allowlist not found` +
+            `${previous?.seriesPath ? ` (${previous.seriesPath})` : ''}; ` +
+            'keeping the previously loaded list.',
+        );
+      } else if (
+        !allowlistCheck.state.seriesMissing &&
+        previous?.seriesMissing
+      ) {
+        console.log(
+          `[library] series allowlist found again` +
+            `${previous.seriesPath ? ` (${previous.seriesPath})` : ''}.`,
+        );
+      }
+
+      if (allowlistCheck.changed.length === 0) {
+        // Hash-only edits (whitespace, blank lines) update the snapshot
+        // without rebuilding.
+        this.allowlistWatch = allowlistCheck.state;
+      } else {
+        setArtistAllowlist(allowlistCheck.state.artistEntries);
+        setSeriesAllowlist(allowlistCheck.state.seriesEntries);
+        reloadArtistAllowlist();
+        this.buildSignature = indexBuildSignature();
+        reasons.push(
+          ...allowlistChangeReasons(
+            allowlistCheck.changed,
+            allowlistCheck.state,
+          ),
+        );
+      }
+    }
 
     try {
-      const checkStarted = performance.now();
       const current = await loadLibraryFingerprint();
-      if (this.index && current === this.fingerprint) {
+      const databaseChanged =
+        this.index === null || current !== this.fingerprint;
+      if (databaseChanged) {
+        reasons.push(
+          this.index === null
+            ? 'no index available'
+            : 'database fingerprint changed',
+        );
+      }
+      if (reasons.length === 0) {
         this.lastError = null;
         return;
       }
 
+      this.lastChangeReasons = reasons;
       const log = createBuildLogger(randomUUID(), 'main');
-      log.event('build', 'fingerprint_change', {
-        hadIndex: this.index !== null,
+      log.event('build', 'change_detected', {
+        reasons,
+        databaseChanged,
+        allowlistChanges: allowlistCheck?.changed ?? [],
         fingerprintCheckMs: Math.round(performance.now() - checkStarted),
         ...resourceSnapshot(),
       });
-      console.log('[library] change detected; rebuilding index');
-      await this.rebuild(this.index ? 'change' : 'retry', log);
+      console.log(`[library] rebuilding index (${reasons.join('; ')})`);
+      const ok = await this.rebuild(
+        this.index ? 'change' : 'retry',
+        log,
+        reasons,
+      );
+      // Keep the previous hashes until the rebuild succeeds so a failed
+      // rebuild is retried on the next interval.
+      if (ok && allowlistCheck && allowlistCheck.changed.length > 0) {
+        this.allowlistWatch = allowlistCheck.state;
+      }
     } catch (error) {
       this.lastError = describeError(error);
       console.error('[library] change check failed:', error);

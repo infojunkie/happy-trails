@@ -171,7 +171,7 @@ design and current status.
   Catalonia, …) are detected and exposed as a separate **Regions** facet, with
   their own filter. Selections add `region:"<name>"` terms. The genre facet
   contains only non-location tags.
-- A **Series** facet lists braced series names, `SERIES_ALLOWLIST` names, and
+- A **Series** facet lists braced series names, names from `SERIES_ALLOWLIST_FILE`, and
   track-only folder series with album or track counts, ordered by occurrence.
   Series are identified by their display name, so several allowlist substrings
   mapping to the same name aggregate into one facet row. Track-only folder
@@ -238,13 +238,14 @@ design and current status.
   `region:"<name>"` term everywhere. Name links clear facet selections, while
   tag chips add to them.
 - Multi-artist values are parsed into individual artists, including
-  comma-separated lists; a configurable exception list keeps names such as
+  comma-separated lists; a configurable allowlist keeps names such as
   `Earth, Wind & Fire` together. Each detected name is its own search link in
   cards, the dialog header, and track artist lines.
-- The server checks for database changes every 60 seconds by default and
-  silently rebuilds the snapshot when needed. The header **Refresh** control
-  enables when a newer snapshot is available and reloads the current view; it
-  never triggers a rebuild itself.
+- The server checks for database and allowlist-file changes every 60 seconds
+  by default and rebuilds the snapshot when needed. The rebuild reasons are
+  logged and exposed as `lastChangeReasons` in `/api/status`. The header
+  **Refresh** control enables when a newer snapshot is available and reloads
+  the current view; it never triggers a rebuild itself.
 - A two-section **Sort** menu: **Sort by** (Added on, Released on, Artist
   name, Album name, Random) and **Order** (Ascending / Descending), each with a
   check mark on the active choice. Changing one preserves the other. The
@@ -353,6 +354,7 @@ Other useful scripts:
 | `npm run build` | Build server (`dist/`) and the client bundle (`public/client/`) |
 | `npm run build:places` | Regenerate the map country lookup and world basemap from Natural Earth |
 | `npm run audit:places` | Audit live region tags against the place catalog (requires database access) |
+| `npm run audit:artists` | Audit raw artist tags against a Discogs artists dump and atomically overwrite `ARTIST_ALLOWLIST_FILE` (requires database access) |
 | `npm run typecheck` | Type-check both targets without emitting |
 | `npm start` | Run the built server |
 | `npm run dev` | Watch client, typecheck, and server |
@@ -386,6 +388,13 @@ The `/data` volume holds the persistent SQLite search index; the image sets
 [Index storage](#index-storage) for named volumes, host bind mounts, and the
 `:memory:` alternative.
 
+If the allowlists are used, mount the directory containing them read-only at
+`/config` and point the server at the mounted paths, for example
+`-v "$PWD:/config:ro" -e ARTIST_ALLOWLIST_FILE=/config/artist-allowlist.txt
+-e SERIES_ALLOWLIST_FILE=/config/series-allowlist.txt`. Mounting the directory
+(rather than each file) keeps replacement/atomic-save edits visible to the
+container.
+
 ### NAS helper script
 
 The script is expected to sit outside the `happy-trails/` directory that holds
@@ -396,6 +405,8 @@ happy-trails.sh
 happy-trails-4.21.0.tar.gz
 happy-trails/
   happy-trails.env.txt
+  artist-allowlist.txt
+  series-allowlist.txt
   index/
 ```
 
@@ -411,14 +422,16 @@ first, otherwise the highest `happy-trails:vX.Y.Z` tag. Set
 ./happy-trails.sh
 ```
 
-It mounts `happy-trails/happy-trails.env.txt` as `/app/.env`, persists the
-index in `happy-trails/index` (created automatically), and mounts the default
-smart-playlist locations read-only:
+It mounts `happy-trails/happy-trails.env.txt` as `/app/.env`, mounts the
+whole `happy-trails/` directory read-only at `/config` (the server is pointed
+at `/config/artist-allowlist.txt` and `/config/series-allowlist.txt` when
+those files exist), persists the index in `happy-trails/index` (created
+automatically), and mounts the default smart-playlist locations read-only:
 
 - `/etc/mt-daapd.playlist`
 - `/volume1/@appdata/AudioStation`
 
-Override the host paths with `HAPPY_TRAILS_SMART_PLAYLIST_FILE` and
+Override the smart-playlist paths with `HAPPY_TRAILS_SMART_PLAYLIST_FILE` and
 `HAPPY_TRAILS_SMART_PLAYLIST_FOLDER`. The container is named `happy-trails`;
 override that with `HAPPY_TRAILS_CONTAINER`, the index directory with
 `HAPPY_TRAILS_DATA_DIR`, or the env file with `HAPPY_TRAILS_ENV_FILE`. Missing
@@ -581,10 +594,11 @@ around 920 MB RSS. Query latency is effectively the same once the file is in
 page cache.
 
 Every build appends JSONL diagnostics to `INDEX_BUILD_LOG_FILE` (by default
-`index-build.log` beside the index). The log records whether an existing index
-was reused or why it was rejected, PostgreSQL and SQLite phase timings, row
-counts, FTS rebuild times, progress/resource snapshots, and errors. It contains
-no library contents or credentials.
+`happy-trails-index-build.log` beside the index). The log records whether an
+existing index was reused or why it was rejected, the rebuild reasons
+(database fingerprint and/or allowlist file changes), PostgreSQL and SQLite
+phase timings, row counts, FTS rebuild times, progress/resource snapshots, and
+errors. It contains no library contents or credentials.
 
 ## Configuration
 
@@ -603,7 +617,7 @@ All variables are optional; see [`.env.example`](.env.example).
 | `MUSIC_TABLE` | `music` | Table to read. Must be a plain identifier. |
 | `TRACK_TABLE` | `track` | Table used to map a music path to an AudioStation cover id. |
 | `INDEX_DB_DIR` | `$TMPDIR/happy-trails-index` | Directory for the on-disk SQLite search index. The index is stored as `happy-trails-index.sqlite` and reused across restarts while its fingerprint and build signature are current. Must be writable and on a local filesystem; use a dedicated directory per running instance. Set to `:memory:` to keep the index in RAM (rebuilt every start). See [Index storage](#index-storage). |
-| `INDEX_BUILD_LOG_FILE` | `INDEX_DB_DIR/index-build.log` | Append-only JSONL diagnostics for index builds: trigger/restore reason, query and SQLite phase timings, row counts, FTS rebuild times, memory/CPU/disk snapshots, and errors. Contains no library contents or credentials. |
+| `INDEX_BUILD_LOG_FILE` | `INDEX_DB_DIR/happy-trails-index-build.log` | Append-only JSONL diagnostics for index builds: trigger/restore reason, query and SQLite phase timings, row counts, FTS rebuild times, memory/CPU/disk snapshots, and errors. Contains no library contents or credentials. |
 | `DSM_URL` | — | Synology DSM base URL; required for user sign-in, native streaming, and album covers. Falls back to `DSADDR`. |
 | `NATIVE_PLAYBACK_ENABLED` | `true` | Expose `GET /api/stream/:id` for the native player. Requires `DSM_URL`. Set to `false` to use the Audio Station handoff only. |
 | `AUDIO_STATION_FALLBACK_ENABLED` | `true` | Keep the Audio Station handoff available as a fallback. Also requires a resolved `DSM_FRONTEND_URL` (or `DSM_URL`). |
@@ -617,16 +631,16 @@ All variables are optional; see [`.env.example`](.env.example).
 | `DSM_TIMEOUT_MS` | `10000` | Timeout for Synology requests. |
 | `COVER_CACHE_TTL_MS` | `86400000` | Server-side cover cache TTL. |
 | `COVER_CACHE_ENTRIES` | `500` | Maximum cached covers (LRU); `0` disables the cache. |
-| `LIBRARY_CHECK_MS` | `60000` | Delay between checks of the `music` table for changes; a detected change triggers a silent rebuild. When a persisted index is reused, the first check runs immediately at startup, then this interval applies. The next check is scheduled after the previous check and any rebuild finish, so a rebuild longer than this interval delays the next check rather than overlapping it. `LIBRARY_REFRESH_MS` is accepted as a legacy fallback. |
+| `LIBRARY_CHECK_MS` | `60000` | Delay between checks of the `music` table and the allowlist files for changes; a detected change triggers a silent rebuild whose reasons are logged. When a persisted index is reused, the first check runs immediately at startup, then this interval applies. The next check is scheduled after the previous check and any rebuild finish, so a rebuild longer than this interval delays the next check rather than overlapping it. `LIBRARY_REFRESH_MS` is accepted as a legacy fallback. |
 | `PAGE_SIZE` | `48` | Results per page for the Albums and Tracks views and playlist track pages, the default `limit` for API requests that omit it, and the visible Play all queue window. The client reads the effective value from `/api/status`. |
 | `MAX_PAGE_SIZE` | `200` | Upper bound for any API `limit`; `PAGE_SIZE` is clamped to it. |
 | `COVERFLOW_INTERVAL_MS` | `6000` | Time each album stays visible in the full-screen Cover Flow slideshow, in milliseconds (minimum 500). Exposed to the browser through `/api/status`. |
 | `SEARCH_HISTORY_LIMIT` | `50` | Recent searches kept in the browser's localStorage. Set to `0` to disable search history; values above 200 are capped. |
 | `ARTIST_SEPARATOR_WORDS` | `feat., com, part., avec, with, et, e, con, vs., mit` | Additional comma-separated words that separate multiple artists; appended to the defaults. Longest words match first; one-letter words match case-sensitively. |
-| `ARTIST_EXCEPTIONS` | `Earth, Wind & Fire; Florence + The Machine; Simon & Garfunkel; Crosby, Stills, Nash & Young` | Additional artist names kept intact. Entries are separated by a vertical-bar character because the names contain commas; appended to the defaults. |
+| `ARTIST_ALLOWLIST_FILE` | — | Path to a UTF-8 text file of artist names kept intact, one per line; there are no built-in entries. Blank lines are ignored and a leading `#` is part of the name, so any punctuation is safe. Relative paths resolve from the project root. A missing file is logged as a warning (`allowlistWarnings` in `/api/status`) and treated as empty. |
 | `REGION_TAGS` | — | Additional genre tags to classify as countries/regions, separated by a vertical-bar character. ISO country names, macro-regions, and common subnational regions are detected automatically. |
 | `SERIES_DENYLIST` | — | Series names that remove an album from all series when found anywhere in its title. Separate entries with a vertical-bar character; matching ignores case, accents, and apostrophes. |
-| `SERIES_ALLOWLIST` | — | Additional series for album titles without `{...}`. Entries are `Series Name=title substring`, separated by a vertical-bar character; an entry without `=` uses the same text for both. Entries are checked in configured order and only the first match per album is retained; several entries may share a name to aggregate albums. Matching ignores case, accents, and apostrophes. The split is on the last `=`, so a series name may contain `=`. |
+| `SERIES_ALLOWLIST_FILE` | — | Path to a UTF-8 text file of additional series for album titles without `{...}`, one entry per line in the file. Each entry is `Series Name=title substring`; an entry without `=` uses the same text for both. Entries are checked in configured order and only the first match per album is retained; several entries may share a name to aggregate albums. Matching ignores case, accents, and apostrophes. The split is on the last `=`, so a series name may contain `=`. Relative paths resolve from the project root. A missing file is logged as a warning (`allowlistWarnings` in `/api/status`) and treated as empty. |
 | `TRACKS_FOLDERS` | — | Folders holding loose tracks, such as covers collections and random-track folders. Entries are `Series Name=folder prefix`, separated by a vertical-bar character; an entry without `=` uses the folder's basename as the series name. Tracks under them stay fully indexed and searchable in Tracks mode and carry that track-only series; the albums they name are hidden from the Albums view, album-mode Play all, and album facet counts. Prefixes cover the whole subtree; trailing slashes are ignored; the first matching folder wins. |
 | `IGNORE_FOLDERS` | — | Plain folder prefixes excluded from the index entirely: their files appear nowhere (Albums, Tracks, search, facets, album dialogs, playback), and the change fingerprint ignores them, so edits there do not trigger rebuilds. Subtree prefixes separated by a vertical-bar character; an ignore entry wins when a path matches a `TRACKS_FOLDERS` entry. |
 | `DB_STATEMENT_TIMEOUT_MS` | `30000` | Per-query statement timeout. |
@@ -824,7 +838,7 @@ distinct series; no other tokenizing is applied, so `{A, B}`, `{A feat. B}`,
 and `{Earth, Wind & Fire}` stay one name each. Every group in a title
 contributes its tokens.
 
-`SERIES_ALLOWLIST` adds series for album titles that have no `{...}` tokens.
+`SERIES_ALLOWLIST_FILE` adds series for album titles that have no `{...}` tokens.
 Each entry has the form `Series Name=title substring` (an entry without `=`
 uses the same text for both). The substring is matched anywhere in the title,
 ignoring case, accents, and apostrophes; entries are checked in configured
@@ -849,13 +863,56 @@ while `AC/DC`, `Jay-Z`, and `R.E.M.` stay intact. A comma followed by
 whitespace is also a separator, so `A, B, C` becomes three names; `A,B`
 without the following space is left intact.
 
-Names listed in `ARTIST_EXCEPTIONS` are masked before separator processing and
-restored verbatim, so `Earth, Wind & Fire` and `Florence + The Machine` stay
-intact. The defaults also include Simon & Garfunkel and Crosby, Stills, Nash &
-Young; `ARTIST_EXCEPTIONS` adds more (separated by a vertical-bar character
-because the names contain commas).
+Names listed one per line in `ARTIST_ALLOWLIST_FILE` are masked before
+separator processing and restored verbatim, so configured names such as
+`Earth, Wind & Fire` and `Florence + The Machine` stay intact. There are no
+built-in entries. The file format is literal: blank lines are ignored and
+a leading `#` is part of the name, so commas, quotes, apostrophes, and pipes
+need no escaping.
 Matching is case-insensitive and whole-name only, but the original spelling is
-preserved.
+preserved. The artist and series allowlist files are re-read on every change
+check; a meaningful edit triggers an index rebuild whose reason is recorded in
+the build log and `/api/status`, so a container can pick up edits without a
+restart when the files come from a directory mount. A missing allowlist file
+is not fatal: it is logged, treated as empty at startup, and, if a watched
+file disappears later, the last loaded list is kept until the file returns.
+Current missing-file warnings are exposed as `allowlistWarnings` in
+`/api/status`.
+`npm run audit:artists -- path/to/discogs_artists.xml.gz`
+streams a Discogs artists dump, finds primary artist names and name variations
+that the current rules split, prints the merged allowlist sorted
+alphabetically with duplicates removed, and atomically replaces
+`ARTIST_ALLOWLIST_FILE` with it. The script reads the current entries before
+writing, so nothing is truncated; manual additions, deletions, and name edits
+are preserved (the file is de-duplicated and re-sorted), including review
+names you chose to add. Run the
+underlying node command without `--write-allowlist` to preview the merged
+list on stdout instead. The match report (raw tags, occurrence counts,
+Discogs spelling) including the review list goes to stderr. Names already in
+`ARTIST_ALLOWLIST_FILE` are excluded from suggestions. An optional
+`ARTIST_DENYLIST_FILE` (defaults to `artist-denylist.txt` at the project root
+when present) lists names that must never be suggested again, one per line.
+Missing allowlist or denylist files are warnings; the audit continues with
+empty lists. Matches are classified before output: if a split part exactly
+matches one of the Discogs entry's members, the tag is
+a member billing and is held for review (for example
+`Alison Krauss & Union Station`); if a split part is independently established
+in the library, the name is also held back because masking it would hide that
+artist's discography (for example `Béla Fleck & The Flecktones` vs a solo
+`Béla Fleck`, or `Anat Cohen & Trio Brasileiro`); other entries with members
+are asserted groups/duos; splits on name-internal punctuation are kept;
+unverified collaboration billings (`uncertain`) are also held for review. A
+candidate that matches only a Discogs name variation, not the entry's primary
+name, is held for review as `name variation`. Only asserted groups and
+name-punctuation names are printed to stdout. Candidates whose own name,
+matched Discogs primary name, or matched name variation is already in the
+allowlist are listed under an **overridden by ARTIST_ALLOWLIST_FILE** report
+section instead of the review list. Candidates that are only a nested
+sub-span of a larger raw tag whose full string also matches a Discogs entry
+are listed as ignored fragments and never added (for example `Wind & Fire`
+inside `Earth, Wind & Fire`). The allowlist is re-read after scanning, so
+entries added or removed while the audit runs are reflected in the report and
+the rewritten file.
 
 Words listed in `ARTIST_SEPARATOR_WORDS` are separators when they are
 standalone words surrounded by whitespace; the defaults are
@@ -889,9 +946,18 @@ in the SQLite index at build time and read back when a persisted index is
 reused. If it differs from the live fingerprint, the server rebuilds in the
 background, swaps the snapshot atomically, and increments `libraryVersion`.
 The first check runs immediately at startup, so a database that changed while
-the server was down is picked up without waiting for the first interval.
-`/api/status` exposes `libraryVersion`, `lastCheckedAt`, `refreshing`, and
-`checkIntervalMs`; `/api/albums` and `/api/genres` include the
+the server was down is picked up without waiting for the first interval. The
+same check hashes `ARTIST_ALLOWLIST_FILE` and `SERIES_ALLOWLIST_FILE`: a
+meaningful edit reloads the allowlists, rebuilds the artist masking patterns,
+recomputes the build signature, and triggers the same atomic rebuild.
+Whitespace-only edits update the stored hash without rebuilding; unreadable
+files are logged and retried on the next interval. The rebuild reasons
+(`database fingerprint changed`, `artist allowlist changed (path)`,
+`series allowlist changed (path)`, `startup: no reusable index`,
+`no index available`) are written to the console and the build log and
+exposed as `lastChangeReasons` in `/api/status`.
+`/api/status` also exposes `libraryVersion`, `lastCheckedAt`, `refreshing`,
+and `checkIntervalMs`; `/api/albums` and `/api/genres` include the
 `libraryVersion` of the snapshot they served.
 
 Checks are serial: the next check is scheduled only after the previous check
@@ -1129,7 +1195,7 @@ check keeps retrying in the background.
 
 ## Tests
 
-The suite is deterministic and does not require PostgreSQL, DSM, or network access. It uses synthetic album/track fixtures and fake cover, session, and playback services. `tests/helpers/test-env.ts` is loaded with `node --import` before the app config, clearing the search-related overrides (`SERIES_ALLOWLIST`, `SERIES_EXCEPTIONS`, `ARTIST_SEPARATOR_WORDS`, `ARTIST_EXCEPTIONS`, `REGION_TAGS`, `TRACKS_FOLDERS`, `IGNORE_FOLDERS`) so a developer `.env` cannot change fixture results.
+The suite is deterministic and does not require PostgreSQL, DSM, or network access. It uses synthetic album/track fixtures and fake cover, session, and playback services. `tests/helpers/test-env.ts` is loaded with `node --import` before the app config, clearing the search-related overrides (`SERIES_ALLOWLIST_FILE`, `SERIES_EXCEPTIONS`, `ARTIST_SEPARATOR_WORDS`, `ARTIST_ALLOWLIST_FILE`, `REGION_TAGS`, `TRACKS_FOLDERS`, `IGNORE_FOLDERS`) so a developer `.env` cannot change fixture results.
 
 ```bash
 npm run test:install-browsers  # once per machine/CI
@@ -1173,7 +1239,7 @@ check.
 - Search tests cover bare and fielded terms, quoted phrases, `AND`/`OR`/`NOT`, parentheses, aliases, accent folding, composer search, genre/region modes, combinations, the album and track indexes, `track:`-in-Albums matching, and file-backed index creation/cleanup plus the worker handoff (`persist`/`open`).
 - Artwork tests cover the `/volumeN/share` to `/share` path conversion used by FileStation.
 - UI tests use a fixture server with expanded sample data, so facet counts, artist punctuation, composer links, Play controls and sign-in continuation, album PDF pill visibility, recent-search recall and limits, the Albums/Tracks/Playlists/Pins switch, compact track rows, playlist lists/details/paging/Play, pinned playlist sections, Pins grid/album/artist/genre actions, and smart-query click-through, Back/Forward search/mode/dialog restoration, help popups, the full-screen Cover Flow slideshow (auto-advance, lazy page loading, looping, dialog pause/resume, and exit-stops), and the sticky error banner are checked against stable data. The player tests cover album and track-started album queues, transport controls, seeking, queue reorder/removal, volume/mute, keyboard shortcuts, unsupported-format warnings, reload persistence, playback continuing while album dialogs open, and Play all in both modes including page-size-based refills after the visible query changes.
-- Pure client tests cover the Play all window/cursor arithmetic in `src/client/queueSource.ts` and recent-search sanitizing, deduplication, and limits in `src/client/searchHistory.ts`; backend tests cover the album-mode flattening order and pagination.
+- Pure client tests cover the Play all window/cursor arithmetic in `src/client/queueSource.ts` and recent-search sanitizing, deduplication, and limits in `src/client/searchHistory.ts`; backend tests cover the album-mode flattening order and pagination. The artist-allowlist audit tests cover candidate generation, Discogs primary/variation matching, classification precedence, merged output, and denylist files.
 - Assertions use set relationships (unions/intersections), field membership, ordering, pagination slices, and UI-versus-API totals instead of fixed catalogue result counts.
 - Playwright is configured in `playwright.config.ts` with Chromium, Firefox, and WebKit projects; it starts `tests/fixtures/ui-server.ts` on port 4173 and builds the client before running. The player tests use a silent synthetic WAV, so local runs do not produce sound.
 - `.github/workflows/ci.yml` runs lint, typecheck, backend tests, and Playwright tests on every push and pull request.
@@ -1215,7 +1281,10 @@ the Albums view (loose-track collections are excluded); `trackCount` counts
 every indexed track. `pageSize` is the effective `PAGE_SIZE` (clamped by
 `MAX_PAGE_SIZE`), which the client uses for paging and the Play all queue
 window. `coverflowIntervalMs` is the full-screen Cover Flow album duration.
-`lastCheckedAt` and `refreshing` describe the change-detection loop. `playbackEnabled` is true when a DSM URL is
+`lastCheckedAt` and `refreshing` describe the change-detection loop;
+`lastChangeReasons` lists why the most recent rebuild was triggered, and
+`allowlistWarnings` lists missing allowlist files.
+`playbackEnabled` is true when a DSM URL is
 configured, i.e. when users can sign in and use the Play links.
 `screenWakeLockEnabled` controls whether the native player may hold a screen
 wake lock while it is playing. `authenticated` and `account` report whether
@@ -1230,6 +1299,8 @@ watchdog. Status polling does not renew the session.
   "libraryVersion": 1,
   "lastRefreshed": "2026-11-02T12:00:00.000Z",
   "lastCheckedAt": "2026-11-02T12:00:30.000Z",
+  "lastChangeReasons": ["database fingerprint changed"],
+  "allowlistWarnings": [],
   "refreshing": false,
   "checkIntervalMs": 60000,
   "pageSize": 48,
@@ -1345,7 +1416,7 @@ quoted value is matched as a contiguous phrase rather than as separate words.
 | `track` | Track titles. In Albums mode, returns albums that contain a matching track. |
 | `genre` | Genre tags, excluding country/region tags, matched exactly (`genres` is an alias). |
 | `region` | Country/region tags from the genre column, matched exactly (`regions` is an alias). |
-| `serie` | Series/label names from `{...}` groups split on `/`, the first matching `SERIES_ALLOWLIST` entry for a title without braces, and (in Tracks mode) a track's `TRACKS_FOLDERS` series. Matched exactly. Albums whose title contains a `SERIES_DENYLIST` entry are omitted entirely. `label` is an alias. |
+| `serie` | Series/label names from `{...}` groups split on `/`, the first matching `SERIES_ALLOWLIST_FILE` entry for a title without braces, and (in Tracks mode) a track's `TRACKS_FOLDERS` series. Matched exactly. Albums whose title contains a `SERIES_DENYLIST` entry are omitted entirely. `label` is an alias. |
 | `composer` | Composer tag values from the FLAC/ID3 metadata (`composers` is an alias). |
 | `source` | Raw source titles only, such as multi-CD labels (`disc` is an alias). In Tracks mode, this track's raw source title. |
 | `all` / `any` | All indexed fields, equivalent to a bare term. |

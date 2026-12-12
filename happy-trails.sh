@@ -7,8 +7,14 @@
 #
 #   <parent>/happy-trails.sh
 #   <parent>/happy-trails-X.Y.Z.tar.gz          release archive (newest is loaded)
-#   <parent>/happy-trails/happy-trails.env.txt  -> /app/.env
-#   <parent>/happy-trails/index                 persistent SQLite index
+#   <parent>/happy-trails/
+#     happy-trails.env.txt                      -> /app/.env
+#     artist-allowlist.txt, series-allowlist.txt } read from /config
+#     index/                                     -> /data/index
+#
+# The whole app directory is mounted read-only at /config so allowlist edits
+# are visible to the container as directory changes; the server is pointed at
+# /config/artist-allowlist.txt and /config/series-allowlist.txt.
 #
 # The two default NAS smart-playlist paths can be overridden on the host with
 # HAPPY_TRAILS_SMART_PLAYLIST_FILE and HAPPY_TRAILS_SMART_PLAYLIST_FOLDER.
@@ -130,6 +136,7 @@ set -- docker run -d \
   --restart unless-stopped \
   --network host \
   -v "$ENV_FILE:/app/.env:ro" \
+  -v "$APP_DIR:/config:ro" \
   -v "$DATA_DIR:/data/index"
 
 if [ -f "$SHARED_FILE_HOST" ] && [ -r "$SHARED_FILE_HOST" ]; then
@@ -142,6 +149,21 @@ if [ -d "$PERSONAL_ROOT_HOST" ] && [ -r "$PERSONAL_ROOT_HOST" ] && [ -x "$PERSON
   set -- "$@" -v "$PERSONAL_ROOT_HOST:$PERSONAL_ROOT_CONTAINER:ro"
 else
   echo "warning: personal smart-playlist root not found/readable: $PERSONAL_ROOT_HOST" >&2
+fi
+
+# The allowlists are read from the read-only /config mount. Point the server
+# at them explicitly so a relative path in the env file cannot resolve to
+# /app instead.
+if [ -f "$APP_DIR/artist-allowlist.txt" ] && [ -r "$APP_DIR/artist-allowlist.txt" ]; then
+  set -- "$@" -e ARTIST_ALLOWLIST_FILE=/config/artist-allowlist.txt
+else
+  echo "warning: artist allowlist file not found/readable: $APP_DIR/artist-allowlist.txt" >&2
+fi
+
+if [ -f "$APP_DIR/series-allowlist.txt" ] && [ -r "$APP_DIR/series-allowlist.txt" ]; then
+  set -- "$@" -e SERIES_ALLOWLIST_FILE=/config/series-allowlist.txt
+else
+  echo "warning: series allowlist file not found/readable: $APP_DIR/series-allowlist.txt" >&2
 fi
 
 set -- "$@" "$IMAGE"

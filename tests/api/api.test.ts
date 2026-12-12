@@ -132,6 +132,8 @@ test('GET /api/status exposes library and playback state', async () => {
   assert.ok(body.libraryVersion >= 1);
   assert.equal(typeof body.lastRefreshed, 'string');
   assert.equal(typeof body.lastCheckedAt, 'string');
+  assert.ok(Array.isArray(body.lastChangeReasons));
+  assert.ok(Array.isArray(body.allowlistWarnings));
   assert.equal(body.refreshing, false);
   assert.ok(body.checkIntervalMs > 0);
   assert.equal(body.pageSize, 48);
