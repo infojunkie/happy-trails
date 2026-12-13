@@ -16,6 +16,7 @@ import type {
   TrackSearchResponse,
   TracksResponse,
 } from '../../src/shared/types.js';
+import { encodePlaylistKey } from '../../src/shared/urlKeys.js';
 import {
   createFixtureContext,
   type FixtureContext,
@@ -1550,4 +1551,214 @@ test('unknown API routes return JSON 404 and static files are served', async () 
   assert.equal(root.status, 200);
   assert.match(root.headers.get('content-type') ?? '', /text\/html/);
   assert.match(await root.text(), /Happy Trails/);
+});
+
+test('unknown non-API paths return the trail-ends page', async () => {
+  for (const path of ['/kofta', '/kofta/with/more']) {
+    const response = await fetch(`${main.server.baseUrl}${path}`);
+    assert.equal(response.status, 404, path);
+    assert.match(response.headers.get('content-type') ?? '', /text\/html/);
+    const html = await response.text();
+    assert.match(html, /Page not found/);
+    assert.match(html, /src="\/trail-ends\.webp"/);
+  }
+});
+
+test('entity routes serve the app shell and reject malformed keys', async () => {
+  const abbey = await findAlbum(main.server.baseUrl, 'Abbey Road');
+  const albumPage = await fetch(
+    `${main.server.baseUrl}/album/${encodeURIComponent(abbey.key)}`,
+  );
+  assert.equal(albumPage.status, 200);
+  assert.equal(albumPage.headers.get('cache-control'), 'no-cache');
+  assert.match(albumPage.headers.get('content-type') ?? '', /text\/html/);
+  assert.match(await albumPage.text(), /Happy Trails/);
+
+  const playlistKey = encodePlaylistKey('playlist_shared_normal/boogie');
+  const playlistPage = await fetch(
+    `${main.server.baseUrl}/playlist/${playlistKey}`,
+  );
+  assert.equal(playlistPage.status, 200);
+  assert.match(playlistPage.headers.get('content-type') ?? '', /text\/html/);
+  assert.match(await playlistPage.text(), /Happy Trails/);
+
+  for (const path of ['/album/not-a-valid-key', '/playlist/not-a-key']) {
+    const response = await fetch(`${main.server.baseUrl}${path}`);
+    assert.equal(response.status, 404, path);
+    assert.match(response.headers.get('content-type') ?? '', /text\/html/);
+    assert.match(await response.text(), /Page not found/);
+  }
+});
+
+test('album share pages expose Open Graph metadata', async () => {
+  const abbey = await findAlbum(main.server.baseUrl, 'Abbey Road');
+  const response = await fetch(
+    `${main.server.baseUrl}/album/${encodeURIComponent(abbey.key)}`,
+  );
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('cache-control'), 'no-cache');
+  const html = await response.text();
+  assert.ok(html.includes('<title>Abbey Road — The Beatles</title>'));
+  assert.ok(html.includes('property="og:type" content="music.album"'));
+  assert.ok(
+    html.includes(
+      `property="og:url" content="${main.server.baseUrl}/album/${abbey.key}"`,
+    ),
+  );
+  assert.ok(
+    html.includes(
+      `property="og:image" content="${main.server.baseUrl}/api/albums/${abbey.key}/cover"`,
+    ),
+  );
+  assert.ok(
+    html.includes(
+      `rel="canonical" href="${main.server.baseUrl}/album/${abbey.key}"`,
+    ),
+  );
+  assert.ok(html.includes('Album by The Beatles'));
+  assert.ok(html.includes('name="twitter:card" content="summary_large_image"'));
+});
+
+test('search share pages canonicalize parameters', async () => {
+  const response = await fetch(
+    `${main.server.baseUrl}/?q=${encodeURIComponent('album:"abbey road"')}&sort=artist&order=asc&view=tracks&utm_source=feed&login=1`,
+  );
+  assert.equal(response.status, 200);
+  const html = await response.text();
+  assert.ok(
+    html.includes(
+      '<title>Search: album:&quot;abbey road&quot; — Happy Trails</title>',
+    ),
+  );
+
+  const canonical = `${main.server.baseUrl}/?q=album%3A%22abbey+road%22&sort=artist&order=asc&view=tracks`;
+  const escaped = canonical.replace(/&/g, '&amp;');
+  assert.ok(html.includes(`rel="canonical" href="${escaped}"`));
+  assert.ok(html.includes(`property="og:url" content="${escaped}"`));
+  assert.ok(!html.includes('utm_source'));
+  assert.ok(!html.includes('login=1'));
+});
+
+test('shared playlist share pages use the resolved name', async () => {
+  const key = encodePlaylistKey('playlist_shared_normal/boogie');
+  const response = await fetch(`${main.server.baseUrl}/playlist/${key}`);
+  assert.equal(response.status, 200);
+  const html = await response.text();
+  assert.ok(html.includes('<title>Boogie Nite — Playlist</title>'));
+  assert.ok(html.includes('property="og:type" content="music.playlist"'));
+  assert.ok(
+    html.includes(
+      `property="og:image" content="${main.server.baseUrl}/share-default.png"`,
+    ),
+  );
+});
+
+test('unresolved shared playlists fall back to a generic card', async () => {
+  const key = encodePlaylistKey('playlist_shared_normal/missing');
+  const response = await fetch(`${main.server.baseUrl}/playlist/${key}`);
+  assert.equal(response.status, 200);
+  const html = await response.text();
+  assert.ok(html.includes('<title>Playlist — Happy Trails</title>'));
+  assert.ok(html.includes('property="og:type" content="music.playlist"'));
+  assert.ok(!html.includes('missing'));
+});
+
+test('personal playlist share pages require the signed-in owner', async () => {
+  const key = encodePlaylistKey('playlist_personal_normal/fixme');
+
+  const anonymous = await fetch(`${main.server.baseUrl}/playlist/${key}`);
+  assert.equal(anonymous.status, 404);
+  assert.match(await anonymous.text(), /Page not found/);
+
+  const login = await json<{ account: string }>(
+    main.server.baseUrl,
+    '/api/session/login',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'alice', password: 'secret' }),
+    },
+  );
+  const cookie = cookieFrom(login.response);
+  assert.ok(cookie);
+
+  const response = await fetch(`${main.server.baseUrl}/playlist/${key}`, {
+    headers: { Cookie: cookie },
+  });
+  assert.equal(response.status, 200);
+  const html = await response.text();
+  assert.ok(html.includes('<title>Playlist — Happy Trails</title>'));
+  assert.ok(html.includes('name="robots" content="noindex, nofollow"'));
+  assert.ok(!html.includes('property="og:'));
+  assert.ok(!html.includes('name="twitter:'));
+  assert.ok(!html.includes('FIXME'));
+});
+
+test('a well-formed but unknown album key returns 404', async () => {
+  const key = Buffer.from(
+    JSON.stringify(['No Such Album', 'Nobody']),
+  ).toString('base64url');
+  const response = await fetch(`${main.server.baseUrl}/album/${key}`);
+  assert.equal(response.status, 404);
+  const html = await response.text();
+  assert.match(html, /Page not found/);
+  assert.match(html, /src="\/trail-ends\.webp"/);
+  assert.match(html, /name="robots" content="noindex/);
+
+  const image = await fetch(`${main.server.baseUrl}/trail-ends.webp`);
+  assert.equal(image.status, 200);
+  assert.match(image.headers.get('content-type') ?? '', /image\/webp/);
+});
+
+test('album share pages stay generic while the library is not ready', async () => {
+  const fixture = await runFixture({ ready: false });
+  try {
+    const key = Buffer.from(
+      JSON.stringify(['Abbey Road', 'The Beatles']),
+    ).toString('base64url');
+    const response = await fetch(`${fixture.server.baseUrl}/album/${key}`);
+    assert.equal(response.status, 200);
+    const html = await response.text();
+    assert.ok(html.includes('<title>Happy Trails</title>'));
+    assert.ok(html.includes('property="og:url"'));
+    assert.ok(html.includes('/share-default.png'));
+  } finally {
+    await closeFixture(fixture);
+  }
+});
+
+test('legacy playlist query links redirect to the entity path', async () => {
+  const id = 'playlist_shared_normal/boogie';
+  const response = await fetch(
+    `${main.server.baseUrl}/?view=playlists&playlist=${encodeURIComponent(id)}`,
+    { redirect: 'manual' },
+  );
+  assert.equal(response.status, 301);
+  assert.equal(
+    response.headers.get('location'),
+    `/playlist/${encodePlaylistKey(id)}`,
+  );
+});
+
+test('PUBLIC_BASE_URL sets absolute card URLs', async () => {
+  const fixture = await runFixture({ publicBaseUrl: 'https://share.example' });
+  try {
+    const abbey = await findAlbum(fixture.server.baseUrl, 'Abbey Road');
+    const response = await fetch(
+      `${fixture.server.baseUrl}/album/${encodeURIComponent(abbey.key)}`,
+    );
+    const html = await response.text();
+    assert.ok(
+      html.includes(
+        `property="og:url" content="https://share.example/album/${abbey.key}"`,
+      ),
+    );
+    assert.ok(
+      html.includes(
+        `property="og:image" content="https://share.example/api/albums/${abbey.key}/cover"`,
+      ),
+    );
+  } finally {
+    await closeFixture(fixture);
+  }
 });

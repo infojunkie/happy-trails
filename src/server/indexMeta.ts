@@ -1,8 +1,5 @@
 import { createHash } from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { fileURLToPath } from 'node:url';
 import {
   currentArtistAllowlist,
   currentSeriesAllowlist,
@@ -10,10 +7,10 @@ import {
 import { config } from './config.js';
 
 /**
- * Version of the SQLite schema written by `SqliteIndex.build()`. Bump this
- * whenever a table, column, index, or FTS trigger changes. The build signature
- * below also covers the server/shared source, so build-logic changes
- * invalidate a persisted index without relying on a manual bump alone.
+ * Version of the SQLite schema and indexed output. Bump this whenever a table,
+ * column, index, or FTS trigger changes, and whenever a change to the build
+ * logic alters the indexed data without a schema change. A persisted index is
+ * reused until this value or the build-affecting configuration changes.
  */
 export const SCHEMA_VERSION = 17;
 
@@ -30,9 +27,7 @@ export interface IndexMeta {
   builtAt: string;
 }
 
-const SIGNATURE_PREFIX = 'happy-trails-index-signature-v1';
-const SOURCE_DIRECTORIES = ['server', 'shared'] as const;
-const SOURCE_EXTENSIONS = new Set(['.ts', '.js', '.mjs']);
+const SIGNATURE_PREFIX = 'happy-trails-index-signature-v2';
 
 /**
  * Build-affecting configuration. The database fingerprint only covers the
@@ -55,67 +50,20 @@ function buildConfigPayload(): string {
   });
 }
 
-interface SourceFile {
-  name: string;
-  data: Buffer;
-}
-
-function collectSourceFiles(
-  root: string,
-  directory: string,
-  files: SourceFile[],
-): void {
-  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-    const fullPath = path.join(directory, entry.name);
-    if (entry.isDirectory()) {
-      collectSourceFiles(root, fullPath, files);
-      continue;
-    }
-    if (!entry.isFile()) continue;
-    if (!SOURCE_EXTENSIONS.has(path.extname(entry.name))) continue;
-    files.push({
-      name: path.relative(root, fullPath).split(path.sep).join('/'),
-      data: fs.readFileSync(fullPath),
-    });
-  }
-}
-
 /**
- * Signature of everything that determines the index contents: schema version,
- * build-affecting configuration, and the server/shared source that performs
- * the parsing and aggregation. Source hashing is deliberate: it also covers
- * development restarts and releases that change build logic without a schema
- * bump. The source files are the sibling `server`/`shared` directories in
- * both `src/` (tsx) and `dist/` (compiled) layouts.
+ * Signature of the inputs that determine the index contents: the schema
+ * version and build-affecting configuration (including the loaded allowlists).
+ * Source files are deliberately excluded, so building or upgrading the code
+ * does not invalidate a persisted index by itself. Bump `SCHEMA_VERSION` when
+ * a build-logic change alters the indexed output.
  */
 export function indexBuildSignature(): string {
-  const hash = createHash('sha256');
-  hash.update(`${SIGNATURE_PREFIX}\n`);
-  hash.update(String(SCHEMA_VERSION));
-  hash.update('\n');
-  hash.update(buildConfigPayload());
-  hash.update('\n');
-
-  const root = path.resolve(
-    path.dirname(fileURLToPath(import.meta.url)),
-    '..',
-  );
-  const files: SourceFile[] = [];
-  for (const directory of SOURCE_DIRECTORIES) {
-    const fullPath = path.join(root, directory);
-    if (fs.existsSync(fullPath)) collectSourceFiles(root, fullPath, files);
-  }
-  files.sort((left, right) =>
-    left.name < right.name ? -1 : left.name > right.name ? 1 : 0,
-  );
-  for (const file of files) {
-    hash.update(file.name);
-    hash.update('\0');
-    hash.update(file.data);
-    hash.update('\0');
-  }
-
-  return hash.digest('hex');
+  return createHash('sha256')
+    .update(`${SIGNATURE_PREFIX}\n`)
+    .update(String(SCHEMA_VERSION))
+    .update('\n')
+    .update(buildConfigPayload())
+    .digest('hex');
 }
 
 /** Rows written to the index's `meta` table. */

@@ -17,6 +17,7 @@ const TEST_ENV_DEFAULTS = [
   'REGION_TAGS',
   'TRACKS_FOLDERS',
   'IGNORE_FOLDERS',
+  'PUBLIC_BASE_URL',
 ] as const;
 
 for (const name of TEST_ENV_DEFAULTS) {

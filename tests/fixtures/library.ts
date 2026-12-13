@@ -545,6 +545,8 @@ export interface FixtureOptions {
   loginRateLimiter?: AppDependencies['loginRateLimiter'];
   /** Express "trust proxy" value; false by default in fixtures. */
   trustProxy?: boolean | number | string;
+  /** Canonical origin used for social-card URLs; null uses the request. */
+  publicBaseUrl?: string | null;
   /** Build the fixture index at this path instead of `:memory:`. */
   indexDbPath?: string;
   /** Build overrides, including the stored fingerprint and build signature. */
@@ -991,6 +993,7 @@ export async function createFixtureContext(
       dsmFrontendAllowedOrigins: options.allowedFrontendOrigins ?? [],
       nativePlaybackEnabled:
         options.nativePlaybackEnabled ?? (options.authEnabled ?? true),
+      publicBaseUrl: options.publicBaseUrl ?? null,
       trustProxy: options.trustProxy ?? false,
     },
     loginRateLimiter:

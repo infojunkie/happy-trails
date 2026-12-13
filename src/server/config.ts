@@ -395,6 +395,39 @@ export function parseAllowedFrontendOrigins(
   return [...origins];
 }
 
+/**
+ * Parse PUBLIC_BASE_URL: the canonical origin used for social-card URLs.
+ * Empty means the request origin is used instead. A configured value must be
+ * an absolute http(s) origin with no path, query, hash, or credentials.
+ */
+export function parsePublicBaseUrl(
+  rawValue: string | undefined,
+): string | null {
+  const raw = (rawValue ?? '').trim();
+  if (!raw) return null;
+
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error(
+      `PUBLIC_BASE_URL must be an absolute http(s) origin, got "${raw}"`,
+    );
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new Error(`PUBLIC_BASE_URL must use http or https, got "${raw}"`);
+  }
+  if (url.username || url.password) {
+    throw new Error('PUBLIC_BASE_URL must not include credentials');
+  }
+  if (url.pathname !== '/' || url.search || url.hash) {
+    throw new Error(
+      `PUBLIC_BASE_URL must be an origin without a path, got "${raw}"`,
+    );
+  }
+  return url.origin;
+}
+
 /** Apply a configured port to an HTTP(S) origin. */
 export function formatOriginTarget(
   origin: string,
@@ -502,6 +535,11 @@ export const config = {
   ),
   /** Express "trust proxy" value; off unless the app is behind a proxy. */
   trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
+  /**
+   * Canonical origin for social-card URLs. Unset falls back to the request
+   * origin, which is fine locally but should be configured behind a proxy.
+   */
+  publicBaseUrl: parsePublicBaseUrl(process.env.PUBLIC_BASE_URL),
   /** Words that separate multiple artists; ARTIST_SEPARATOR_WORDS adds more. */
   artistSeparatorWords: artistSeparatorWords(),
   /** Names kept intact, one per line in ARTIST_ALLOWLIST_FILE. */

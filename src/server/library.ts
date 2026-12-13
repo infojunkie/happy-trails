@@ -61,6 +61,21 @@ function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** Why the persisted index could not be reused at startup. */
+type RestoreOutcome = 'reused' | 'memory' | 'missing' | 'incompatible';
+
+/** Startup reasons, phrased like the periodic change-detection reasons. */
+const RESTORE_REASONS: Record<Exclude<RestoreOutcome, 'reused'>, string> = {
+  memory: 'in-memory index',
+  missing: 'no persisted index',
+  incompatible: 'persisted index is incomplete or incompatible',
+};
+
+/** Shared console line for every rebuild, whether detected or at startup. */
+function logRebuild(reasons: readonly string[]): void {
+  console.log(`[library] rebuilding index (${reasons.join('; ')})`);
+}
+
 /**
  * Owns the current library index.
  *
@@ -104,7 +119,8 @@ export class Library {
     // Reuse the persisted index when it was built by this code and
     // configuration, and let the normal change checker decide whether the
     // database moved while the app was down.
-    if (this.restoreIndex(log)) {
+    const restored = this.restoreIndex(log);
+    if (restored === 'reused') {
       log.event('build', 'reuse', {
         albums: this.index?.albumCount,
         tracks: this.index?.trackCount,
@@ -115,8 +131,10 @@ export class Library {
       return;
     }
 
-    this.lastChangeReasons = ['startup: no reusable index'];
-    await this.rebuild('startup', log, this.lastChangeReasons);
+    const reasons = [RESTORE_REASONS[restored]];
+    this.lastChangeReasons = reasons;
+    logRebuild(reasons);
+    await this.rebuild('startup', log, reasons);
     this.lastCheckedAt = new Date();
     this.schedule(this.index ? config.checkIntervalMs : 15_000);
   }
@@ -232,7 +250,8 @@ export class Library {
   /**
    * Create the index directory and remove stale build files from a previous
    * process (and files left by older versions, which used unique names). The
-   * persistent index itself is kept so the next start can reuse it.
+   * persistent index and the configured build log are kept so the next start
+   * can reuse the index and retain its history.
    */
   private prepareIndexStorage(): void {
     const dir = config.indexDbDir;
@@ -243,10 +262,15 @@ export class Library {
 
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     console.log(`[library] index storage: ${dir}`);
+    const logFile = path.resolve(config.indexBuildLogFile);
     for (const name of fs.readdirSync(dir)) {
       if (!name.startsWith(INDEX_FILE_PREFIX)) continue;
+      const filePath = path.join(dir, name);
+      // The configured build log may live in this directory and may also
+      // match the prefix; never sweep it away, whatever it is called.
+      if (path.resolve(filePath) === logFile) continue;
       try {
-        fs.rmSync(path.join(dir, name), { force: true });
+        fs.rmSync(filePath, { force: true });
       } catch (error) {
         console.warn(`[library] could not remove stale index file ${name}:`, error);
       }
@@ -255,13 +279,13 @@ export class Library {
 
   /**
    * Adopt the persisted index when it was built by this code and
-   * configuration. Returns false when there is no usable file, in which case
-   * the caller performs a full build.
+   * configuration. Returns the reason a full build is needed when the file is
+   * not reusable.
    */
-  private restoreIndex(logger?: BuildLogger): boolean {
+  private restoreIndex(logger?: BuildLogger): RestoreOutcome {
     if (config.indexDbDir === null) {
       logger?.event('index', 'restore_check', { result: 'memory' });
-      return false;
+      return 'memory';
     }
     const databasePath = this.indexDatabasePath();
     if (!fs.existsSync(databasePath)) {
@@ -269,7 +293,7 @@ export class Library {
         result: 'missing',
         databasePath,
       });
-      return false;
+      return 'missing';
     }
 
     const openEnd = logger?.time('index.open_existing', { databasePath });
@@ -280,10 +304,7 @@ export class Library {
         result: 'incompatible',
         databasePath,
       });
-      console.warn(
-        `[library] existing index ${databasePath} is incomplete or incompatible; rebuilding`,
-      );
-      return false;
+      return 'incompatible';
     }
 
     this.index = index;
@@ -304,7 +325,7 @@ export class Library {
         `(SQLite ${Math.round(index.databaseBytes / 1024 / 1024)} MB, ` +
         `RSS ${Math.round(memory.rss / 1024 / 1024)} MB)`,
     );
-    return true;
+    return 'reused';
   }
 
   /** Stable path of the persisted index, or `:memory:` in memory mode. */
@@ -641,7 +662,7 @@ export class Library {
         fingerprintCheckMs: Math.round(performance.now() - checkStarted),
         ...resourceSnapshot(),
       });
-      console.log(`[library] rebuilding index (${reasons.join('; ')})`);
+      logRebuild(reasons);
       const ok = await this.rebuild(
         this.index ? 'change' : 'retry',
         log,

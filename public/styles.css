@@ -1048,6 +1048,33 @@ body.player-visible .toast {
   height: 17px;
 }
 
+.share-icon-button {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition:
+    border-color 0.12s ease,
+    color 0.12s ease;
+}
+
+.share-icon-button:hover,
+.share-icon-button:focus-visible {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.share-icon-button svg {
+  width: 16px;
+  height: 16px;
+}
+
 .chip {
   display: inline-flex;
   align-items: center;
@@ -3019,6 +3046,33 @@ body.map-expanded {
 .dialog-artwork:hover {
   border-color: var(--accent);
   color: var(--accent);
+}
+
+.share-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  padding: 7px 13px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.share-action:hover,
+.share-action:focus-visible {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.share-action svg {
+  width: 15px;
+  height: 15px;
 }
 
 .dialog-close {

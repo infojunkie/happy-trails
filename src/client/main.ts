@@ -43,6 +43,7 @@ import {
   type SearchField,
 } from '../shared/searchFields.js';
 import { artistSegments, foldSearch, regionKey } from '../shared/text.js';
+import { isPlaylistId } from '../shared/urlKeys.js';
 import { api, setUnauthorizedHandler } from './api.js';
 import { $, el } from './dom.js';
 import {
@@ -50,6 +51,7 @@ import {
   rememberSearch,
   SEARCH_HISTORY_KEY,
 } from './searchHistory.js';
+import { shareLink, type ShareOutcome } from './share.js';
 import {
   buildFacetGroups,
   buildFacetQuery,
@@ -59,6 +61,13 @@ import {
   splitTopLevelAnd,
 } from './facets.js';
 import { linkifiedText } from './linkify.js';
+import {
+  albumPath,
+  isAlbumPath,
+  isPlaylistPath,
+  parseAppPath,
+  playlistPath,
+} from './urlState.js';
 import { showToast } from './toast.js';
 import {
   formatCount,
@@ -280,6 +289,7 @@ const mapUnplacedToggle = $<HTMLButtonElement>('#album-unplaced-toggle');
 const mapUnplacedCount = $('#album-unplaced-count');
 const mapUnplacedList = $<HTMLUListElement>('#album-unplaced-list');
 const viewSwitch = $('#view-switch');
+const shareSearchButton = $<HTMLButtonElement>('#share-search');
 const trackList = $<HTMLUListElement>('#track-list');
 const artistsView = $('#artists-view');
 const playlistView = $('#playlist-view');
@@ -378,6 +388,10 @@ let suppressDialogCloseHistory = false;
 let lastSyncedUrl = '';
 /** True when the open playlist detail added the current history entry. */
 let playlistHistoryPushed = false;
+/** Album currently open in the dialog, mirrored into the URL path. */
+let currentAlbum: AlbumSummary | null = null;
+/** Album key from a direct /album/ URL, opened once the library is ready. */
+let pendingAlbumKey: string | null = null;
 let playlistsLoadedAt = 0;
 let pinsLoadedAt = 0;
 let liveRefreshTimer: number | undefined;
@@ -513,6 +527,7 @@ function updateSortControl(): void {
   for (const [key, button] of sortOrderButtons) {
     updateSortOptionButton(button, key === state.order);
   }
+  updateSearchShareControl();
 }
 
 function closeSortPanel(): void {
@@ -638,6 +653,36 @@ function viewIcon(pathData: string): SVGSVGElement {
   return svg;
 }
 
+/** Share-nodes icon used by every share control. */
+function shareIcon(): SVGSVGElement {
+  const namespace = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(namespace, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('focusable', 'false');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '2');
+  svg.setAttribute('stroke-linecap', 'round');
+
+  for (const [cx, cy] of [
+    ['18', '5'],
+    ['6', '12'],
+    ['18', '19'],
+  ] as const) {
+    const circle = document.createElementNS(namespace, 'circle');
+    circle.setAttribute('cx', cx);
+    circle.setAttribute('cy', cy);
+    circle.setAttribute('r', '2.5');
+    svg.append(circle);
+  }
+
+  const lines = document.createElementNS(namespace, 'path');
+  lines.setAttribute('d', 'M8.2 10.9 15.8 6.1M8.2 13.1l7.6 4.8');
+  svg.append(lines);
+  return svg;
+}
+
 /** One icon button per available album view, driven by the mode registry. */
 function renderViewSwitch(): void {
   viewSwitch.replaceChildren(
@@ -658,6 +703,7 @@ function renderViewSwitch(): void {
       return button;
     }),
   );
+  updateSearchShareControl();
 }
 
 function syncAlbumViewVisibility(): void {
@@ -874,6 +920,7 @@ function renderSearchMode(): void {
   searchTrigger.placeholder = searchInput.placeholder;
   renderSearchTrigger();
   syncAlbumViewVisibility();
+  updateSearchShareControl();
 }
 
 /** Reflect the applied query in the header trigger and the mobile icon. */
@@ -1549,7 +1596,8 @@ function clearUserSessionUi(): void {
   renderSession();
   if (wasPins) {
     state.searchMode = 'albums';
-    syncUrl();
+    // Keep a direct album URL intact until its dialog has opened.
+    if (!isAlbumPath(location.pathname)) syncUrl();
     lastSyncedUrl = currentUrl();
     renderSearchMode();
     void loadResults(true);
@@ -1621,7 +1669,8 @@ async function loadSession(): Promise<void> {
   if (!state.session.authenticated && state.searchMode === 'pins') {
     state.searchMode = 'albums';
     state.pins = [];
-    syncUrl();
+    // Keep a direct album URL intact until its dialog has opened.
+    if (!isAlbumPath(location.pathname)) syncUrl();
     lastSyncedUrl = currentUrl();
     renderSearchMode();
   }
@@ -2190,17 +2239,63 @@ function applyFilterParams(
   renderSearchMode();
 }
 
+/**
+ * Apply the entity addressed by the pathname. Playlist paths switch the view;
+ * album paths return the key the caller should open once the library is ready.
+ */
+function applyEntityPath(options: { canonicalize?: boolean } = {}): string | null {
+  const entity = parseAppPath(location.pathname);
+
+  if (entity.kind === 'playlist') {
+    state.searchMode = 'playlists';
+    state.selectedPlaylistId = entity.id;
+    state.selectedPlaylist = null;
+    state.playlistTracks = [];
+    state.playlistTotal = 0;
+    playlistHistoryPushed = false;
+    renderSearchMode();
+    return null;
+  }
+
+  if (entity.kind === 'album') return entity.key;
+
+  if (options.canonicalize && isPlaylistPath(location.pathname)) {
+    // The key did not decode to a playlist id; fall back to the current view.
+    showError('This playlist link is not valid.');
+    history.replaceState(history.state, '', buildFilterUrl());
+  }
+  return null;
+}
+
 function readFilterState(): void {
   applyFilterParams(new URLSearchParams(location.search));
+  applyEntityPath();
 }
 
 function readUrlState(): void {
   const params = new URLSearchParams(location.search);
   applyFilterParams(params, { useStoredView: true });
 
-  // Make the initial history entry reflect the remembered view mode, without
-  // dropping deep-link parameters or adding a history entry.
-  if (!params.has('layout') && state.albumView !== 'grid') {
+  const entity = parseAppPath(location.pathname);
+  const albumKey = applyEntityPath({ canonicalize: true });
+
+  // Legacy `?view=playlists&playlist=<id>` links move the id into the path.
+  const legacyPlaylistId =
+    entity.kind === 'app' &&
+    state.searchMode === 'playlists' &&
+    state.selectedPlaylistId !== null &&
+    isPlaylistId(state.selectedPlaylistId)
+      ? state.selectedPlaylistId
+      : null;
+  if (legacyPlaylistId !== null) {
+    history.replaceState(history.state, '', playlistPath(legacyPlaylistId));
+  } else if (
+    !params.has('layout') &&
+    state.albumView !== 'grid' &&
+    entity.kind !== 'playlist'
+  ) {
+    // Make the initial history entry reflect the remembered view mode,
+    // without dropping deep-link parameters or adding a history entry.
     params.set('layout', state.albumView);
     history.replaceState(
       history.state,
@@ -2208,6 +2303,8 @@ function readUrlState(): void {
       `${location.pathname}?${params.toString()}`,
     );
   }
+
+  if (albumKey !== null) pendingAlbumKey = albumKey;
 
   const login = params.get('login') === '1';
   const playTrackId = params.get('playTrack');
@@ -2242,7 +2339,7 @@ function currentUrl(): string {
   return `${location.pathname}${location.search}`;
 }
 
-function buildFilterUrl(): string {
+function buildFilterParams(): URLSearchParams {
   const params = new URLSearchParams();
   if (state.q) params.set('q', state.q);
   if (state.sort !== 'added') params.set('sort', state.sort);
@@ -2264,8 +2361,59 @@ function buildFilterUrl(): string {
     params.set('view', 'pins');
   }
   if (state.albumView !== 'grid') params.set('layout', state.albumView);
-  const query = params.toString();
-  return query ? `${location.pathname}?${query}` : location.pathname;
+  return params;
+}
+
+/** Search URL regardless of any album currently open in the dialog. */
+function buildSearchUrl(): string {
+  const query = buildFilterParams().toString();
+  return query ? `/?${query}` : '/';
+}
+
+function absoluteUrl(path: string): string {
+  return new URL(path, window.location.origin).toString();
+}
+
+/** Whether the current listing has state worth sharing as a search link. */
+function searchShareable(): boolean {
+  if (state.searchMode === 'playlists' || state.searchMode === 'pins') {
+    return false;
+  }
+  return (
+    state.q.trim().length > 0 ||
+    state.sort !== 'added' ||
+    state.order !== 'desc' ||
+    state.seed !== 0 ||
+    state.searchMode !== 'albums' ||
+    state.albumView !== 'grid'
+  );
+}
+
+function updateSearchShareControl(): void {
+  shareSearchButton.hidden = !searchShareable();
+}
+
+function searchShareTitle(): string {
+  const query = state.q.trim();
+  return query ? `Happy Trails — ${query}` : 'Happy Trails';
+}
+
+function buildFilterUrl(): string {
+  // An open album keeps the underlying search state in the query string.
+  // A playlist detail is a whole view and carries no filter state.
+  const playlistDetail =
+    currentAlbum === null &&
+    state.searchMode === 'playlists' &&
+    state.selectedPlaylistId !== null;
+  const path =
+    currentAlbum !== null
+      ? albumPath(currentAlbum.key)
+      : playlistDetail
+        ? playlistPath(state.selectedPlaylistId as string)
+        : '/';
+  if (playlistDetail) return path;
+  const query = buildFilterParams().toString();
+  return query ? `${path}?${query}` : path;
 }
 
 interface SyncUrlOptions {
@@ -2313,9 +2461,15 @@ function handlePopState(): void {
     renderActiveFilters();
   }
 
+  const entity = parseAppPath(location.pathname);
   const album = albumFromHistoryState();
-  if (album) {
-    void openAlbum(album, { recordHistory: false });
+  if (entity.kind === 'album') {
+    if (album?.key === entity.key) {
+      void openAlbum(album, { recordHistory: false });
+    } else {
+      // A history entry created by a direct shared link carries no summary.
+      void openAlbumByKey(entity.key);
+    }
   } else if (dialog.open) {
     closeDialogWithoutHistory();
   }
@@ -2386,6 +2540,7 @@ async function loadLibrary(): Promise<void> {
       state.loadedVersion = Math.min(facetsVersion, resultsVersion);
     }
     updateRefreshControl();
+    restorePendingAlbum();
   } catch (error) {
     state.libraryReady = false;
     renderCurrentSkeletons(0);
@@ -3572,7 +3727,9 @@ function closePlaylistDetail(): void {
   state.selectedPlaylistId = null;
   state.playlistTracks = [];
   state.playlistTotal = 0;
-  pushFilterState();
+  // A direct /playlist/<key> load has no list entry behind it to go back to.
+  if (isPlaylistPath(location.pathname)) syncUrl();
+  else pushFilterState();
   renderPlaylists();
 }
 
@@ -3736,6 +3893,20 @@ function renderPlaylistDetail(): void {
       playPlaylist(playlist, 0);
     });
     actions.push(play);
+  }
+
+  if (playlist.library === 'shared') {
+    actions.push(
+      createShareButton({
+        class: 'share-action',
+        label: 'Share',
+        title: `Share ${playlist.name}`,
+        resolve: () => ({
+          title: playlist.name,
+          url: absoluteUrl(playlistPath(playlist.id)),
+        }),
+      }),
+    );
   }
 
   let queryControl: HTMLElement | null = null;
@@ -4208,6 +4379,38 @@ function playIcon(): HTMLElement {
   return el('span', { class: 'play-icon', 'aria-hidden': 'true' });
 }
 
+function reportShareOutcome(outcome: ShareOutcome): void {
+  if (outcome === 'copied') showToast('Link copied to clipboard');
+  else if (outcome === 'failed') showToast('Could not copy the link');
+}
+
+interface ShareButtonOptions {
+  class: string;
+  label: string;
+  title: string;
+  iconOnly?: boolean;
+  resolve: () => { title: string; url: string };
+}
+
+/** Build a button that shares a resolved payload, with a copy fallback. */
+function createShareButton(options: ShareButtonOptions): HTMLButtonElement {
+  const button = el(
+    'button',
+    {
+      class: options.class,
+      type: 'button',
+      title: options.title,
+      'aria-label': options.title,
+    },
+    shareIcon(),
+  );
+  if (!options.iconOnly) button.append(el('span', { text: options.label }));
+  button.addEventListener('click', () => {
+    void shareLink(options.resolve()).then(reportShareOutcome);
+  });
+  return button;
+}
+
 function artistNodes(
   artists: string[],
   original: string | null | undefined,
@@ -4250,6 +4453,7 @@ function artistNodes(
  */
 function closeDialogWithoutHistory(): void {
   if (!dialog.open) return;
+  currentAlbum = null;
   suppressDialogCloseHistory = true;
   dialog.close();
 }
@@ -4561,6 +4765,35 @@ function appendTagChips(
     more.textContent = expanded ? 'Show less' : `+${hidden} more`;
   });
   container.append(more);
+}
+
+/** Open the album addressed by a shared /album/<key> URL. */
+async function openAlbumByKey(key: string): Promise<void> {
+  try {
+    const album = await api.album(key);
+    // The user may have navigated away while the summary was loading.
+    const entity = parseAppPath(location.pathname);
+    if (entity.kind !== 'album' || entity.key !== key) return;
+    await openAlbum(album, { recordHistory: false });
+  } catch (error) {
+    const entity = parseAppPath(location.pathname);
+    if (entity.kind !== 'album' || entity.key !== key) return;
+    showError(describe(error));
+    syncUrl({ album: null });
+  }
+}
+
+/** Open the album named by a direct URL once the library is ready. */
+function restorePendingAlbum(): void {
+  const key = pendingAlbumKey;
+  if (key === null || !state.libraryReady) return;
+  pendingAlbumKey = null;
+  const fromHistory = albumFromHistoryState();
+  if (fromHistory?.key === key) {
+    void openAlbum(fromHistory, { recordHistory: false });
+    return;
+  }
+  void openAlbumByKey(key);
 }
 
 /** Open the album dialog for a track result with no track-list filter. */
@@ -5014,6 +5247,7 @@ function renderActiveFilters(): void {
 
   activeFilters.replaceChildren(...chips);
   activeFilters.hidden = chips.length === 0;
+  updateSearchShareControl();
 }
 
 /* ------------------------------------------------------------------ */
@@ -5024,6 +5258,7 @@ async function openAlbum(
   album: AlbumSummary,
   options: { recordHistory?: boolean; query?: string } = {},
 ): Promise<void> {
+  currentAlbum = album;
   if (options.recordHistory !== false) {
     syncUrl({ push: true, album });
   }
@@ -5303,6 +5538,18 @@ function renderDialog(
       ),
     );
   }
+
+  actions.push(
+    createShareButton({
+      class: 'share-action',
+      label: 'Share',
+      title: `Share ${album.album} by ${album.artist}`,
+      resolve: () => ({
+        title: `${album.album} — ${album.artist}`,
+        url: absoluteUrl(albumPath(album.key)),
+      }),
+    }),
+  );
 
   if (actions.length > 0) {
     details.append(el('div', { class: 'dialog-actions' }, ...actions));
@@ -5850,6 +6097,14 @@ function submitSearch(): void {
 
 function bindEvents(): void {
   window.addEventListener('popstate', handlePopState);
+
+  shareSearchButton.addEventListener('click', () => {
+    void shareLink({
+      title: searchShareTitle(),
+      url: absoluteUrl(buildSearchUrl()),
+    }).then(reportShareOutcome);
+  });
+
   setAllFacetsCollapsed(true);
   for (const disclosure of facetDisclosures) {
     disclosure.toggle.addEventListener('click', () => {
@@ -6224,6 +6479,7 @@ function bindEvents(): void {
     // Resume the full-screen Cover Flow slideshow paused by openCoverflowAlbum.
     ensureCoverflowSlideTimer();
     dialogSequence += 1;
+    currentAlbum = null;
     if (suppressDialogCloseHistory) {
       suppressDialogCloseHistory = false;
       return;
@@ -6232,6 +6488,10 @@ function bindEvents(): void {
     // consumes that entry so Back continues from the previous app state.
     if (albumFromHistoryState()) {
       history.back();
+    } else if (isAlbumPath(location.pathname)) {
+      // A direct /album/<key> load has no app entry to consume. Replace it
+      // with the underlying list instead of leaving the site.
+      syncUrl({ album: null });
     }
   });
 
@@ -6269,11 +6529,17 @@ async function boot(): Promise<void> {
   startStatusPolling();
   startLiveModeRefresh();
   handleLoginDeepLink();
+  restorePendingAlbum();
 
   // A reload keeps history.state, so restore a dialog that was open when the
-  // page was refreshed.
+  // page was refreshed. Direct /album/ URLs are handled above.
   const album = albumFromHistoryState();
-  if (album && state.libraryReady) {
+  if (
+    album &&
+    state.libraryReady &&
+    !dialog.open &&
+    !isAlbumPath(location.pathname)
+  ) {
     void openAlbum(album, { recordHistory: false });
   }
 }
@@ -6286,6 +6552,7 @@ setUnauthorizedHandler(() => {
   });
 });
 
+shareSearchButton.append(shareIcon());
 renderViewSwitch();
 buildSortMenu();
 renderSearchOperatorSummary();

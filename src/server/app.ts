@@ -3,15 +3,18 @@ import express, {
   type Request,
   type Response,
 } from 'express';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   isSortKey,
   isSortOrder,
   MAX_RANDOM_SEED,
+  type AlbumSummary,
   type AlbumsResponse,
   type ArtistsResponse,
   type GenresResponse,
+  type PlaylistsResponse,
   type PlaylistSummary,
   type SessionResponse,
   type StatusResponse,
@@ -36,7 +39,18 @@ import {
 } from './loginRateLimit.js';
 import { decodeAlbumKey } from './search.js';
 import { playback } from './playback.js';
+import {
+  canonicalSearchUrl,
+  renderShareHtml,
+  type ShareImage,
+  type ShareMeta,
+} from './shareMeta.js';
 import { userSessions } from './userSessions.js';
+import {
+  decodePlaylistKey,
+  encodePlaylistKey,
+  isPlaylistId,
+} from '../shared/urlKeys.js';
 
 const MAX_SEARCH_LENGTH = 200;
 const MAX_OFFSET = 1_000_000;
@@ -119,6 +133,7 @@ export interface AppDependencies {
     | 'dsmUrl'
     | 'dsmFrontendAllowedOrigins'
     | 'nativePlaybackEnabled'
+    | 'publicBaseUrl'
     | 'trustProxy'
   >;
   loginRateLimiter: Pick<LoginRateLimiter, 'check' | 'record'>;
@@ -276,6 +291,7 @@ function playErrorPage(
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
 <title>${escapeHtml(title)}</title>
 <style>
   :root { color-scheme: light dark; }
@@ -294,6 +310,84 @@ function playErrorPage(
 ${openLink}
 <p><a href="/">Back to the library</a></p>
 </main></body></html>`;
+}
+
+/** Trail-ends page for malformed or missing entity URLs. */
+function notFoundPage(): string {
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Page not found — Happy Trails</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #f5f4f0; color: #1d1c19; font-family: ui-sans-serif, system-ui, sans-serif; padding: 2rem; }
+  main { max-width: 36rem; text-align: center; }
+  img { display: block; width: min(100%, 32rem); height: auto; margin: 0 auto; border-radius: 16px; border: 1px solid #e0ded7; box-shadow: 0 12px 32px rgba(28, 26, 20, 0.18); }
+  h1 { margin: 1.5rem 0 0.5rem; font-size: 1.5rem; }
+  p { margin: 0.5rem 0 1.5rem; line-height: 1.5; color: #6f6b63; }
+  a.button { display: inline-block; padding: 0.6rem 1rem; border-radius: 999px; background: #3b5bdb; color: #fff; text-decoration: none; }
+  @media (prefers-color-scheme: dark) { body { background: #121214; color: #f0efeb; } img { border-color: #303036; } p { color: #a5a29a; } a.button { background: #8fa4ff; color: #0d1020; } }
+</style>
+</head>
+<body><main>
+<img src="/trail-ends.webp" alt="A weathered wooden sign reading TRAIL ENDS on a rocky desert trail" width="640" height="425" />
+<h1>Page not found</h1>
+<p>This trail doesn't go anywhere. The album or playlist may have moved.</p>
+<a class="button" href="/">Back to the library</a>
+</main></body></html>`;
+}
+
+/** Race a promise against a short timeout; the losing promise is observed. */
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`timed out after ${ms}ms`));
+    }, ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+}
+
+let indexHtml: string | null = null;
+
+/** Read the SPA shell once; every share route injects its own metadata. */
+function readIndexHtml(): string {
+  indexHtml ??= fs.readFileSync(path.join(publicDir, 'index.html'), 'utf8');
+  return indexHtml;
+}
+
+function defaultShareImage(origin: string): ShareImage {
+  return {
+    url: `${origin}/share-default.png`,
+    alt: 'Happy Trails',
+    width: 1200,
+    height: 630,
+  };
+}
+
+/** Short card description for an album; comments are deliberately excluded. */
+function albumShareDescription(album: AlbumSummary): string {
+  const parts = [`Album by ${album.artist}`];
+  if (album.year !== null) parts.push(String(album.year));
+  parts.push(
+    album.trackCount === 1 ? '1 track' : `${album.trackCount} tracks`,
+  );
+  if (album.genres.length > 0) {
+    parts.push(album.genres.slice(0, 3).join(', '));
+  }
+  return parts.join(' · ');
 }
 
 /** Build the Express app with injectable services (used by the API tests). */
@@ -1202,6 +1296,212 @@ export function createApp(
     }
   });
 
+  // Share pages: the SPA shell with per-URL social-card metadata. Crawlers
+  // read these tags from the initial HTML; the client restores the view.
+  const sendSharePage = (res: Response, meta: ShareMeta): void => {
+    res.setHeader('Cache-Control', 'no-cache');
+    res.type('html').send(renderShareHtml(readIndexHtml(), meta));
+  };
+
+  const sendNotFound = (res: Response): void => {
+    res.status(404).type('html').send(notFoundPage());
+  };
+
+  const shareOrigin = (req: Request): string => {
+    if (dependencies.config.publicBaseUrl) {
+      return dependencies.config.publicBaseUrl;
+    }
+    const host = normalizeHost(req.get('host')) ?? 'localhost';
+    return `${req.protocol}://${host}`;
+  };
+
+  const PLAYLIST_META_TTL_MS = 5 * 60_000;
+  const PLAYLIST_META_NEGATIVE_TTL_MS = 60_000;
+  const PLAYLIST_META_TIMEOUT_MS = 2_000;
+  const MAX_CACHED_PLAYLIST_META = 500;
+  const playlistMetaCache = new Map<
+    string,
+    { playlist: PlaylistSummary | null; expiresAt: number }
+  >();
+
+  /** Coalesce concurrent crawler requests onto one AudioStation list call. */
+  let sharedPlaylistsInFlight: Promise<PlaylistsResponse> | null = null;
+  const loadSharedPlaylists = (): Promise<PlaylistsResponse> => {
+    if (sharedPlaylistsInFlight === null) {
+      sharedPlaylistsInFlight = withTimeout(
+        dependencies.playlists.list(null, 'service', false),
+        PLAYLIST_META_TIMEOUT_MS,
+      ).finally(() => {
+        sharedPlaylistsInFlight = null;
+      });
+    }
+    return sharedPlaylistsInFlight;
+  };
+
+  const rememberPlaylistMeta = (
+    id: string,
+    playlist: PlaylistSummary | null,
+    ttlMs: number,
+  ): void => {
+    if (playlistMetaCache.size >= MAX_CACHED_PLAYLIST_META) {
+      const oldest = playlistMetaCache.keys().next().value;
+      if (oldest !== undefined) playlistMetaCache.delete(oldest);
+    }
+    playlistMetaCache.set(id, {
+      playlist,
+      expiresAt: Date.now() + ttlMs,
+    });
+  };
+
+  const resolveSharedPlaylist = async (
+    id: string,
+  ): Promise<PlaylistSummary | null> => {
+    if (!dependencies.playlists.enabled) return null;
+    const cached = playlistMetaCache.get(id);
+    if (cached && cached.expiresAt > Date.now()) return cached.playlist;
+    try {
+      const body = await loadSharedPlaylists();
+      const playlist = body.shared.find((entry) => entry.id === id) ?? null;
+      rememberPlaylistMeta(
+        id,
+        playlist,
+        playlist ? PLAYLIST_META_TTL_MS : PLAYLIST_META_NEGATIVE_TTL_MS,
+      );
+      return playlist;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.warn('[share] could not resolve playlist metadata:', message);
+      rememberPlaylistMeta(id, null, PLAYLIST_META_NEGATIVE_TTL_MS);
+      return null;
+    }
+  };
+
+  app.get('/', (req, res) => {
+    // Legacy playlist links encode the entity in the query string. Send
+    // crawlers and browsers to the canonical path so unfurls use its card.
+    const legacyPlaylist =
+      stringParam(req.query.view) === 'playlists'
+        ? stringParam(req.query.playlist)?.trim()
+        : undefined;
+    if (legacyPlaylist && isPlaylistId(legacyPlaylist)) {
+      res.redirect(301, `/playlist/${encodePlaylistKey(legacyPlaylist)}`);
+      return;
+    }
+
+    const origin = shareOrigin(req);
+    const query = (stringParam(req.query.q) ?? '')
+      .trim()
+      .slice(0, MAX_SEARCH_LENGTH);
+    const params = new URL(req.originalUrl, 'http://localhost').searchParams;
+    sendSharePage(res, {
+      title: query ? `Search: ${query} — Happy Trails` : 'Happy Trails',
+      description: query
+        ? 'Matching albums, tracks, and artists in the Happy Trails music library.'
+        : 'Browse the music library by album, filtered by genre.',
+      canonicalUrl: canonicalSearchUrl(origin, params),
+      type: 'website',
+      image: defaultShareImage(origin),
+    });
+  });
+
+  app.get('/album/:key', (req, res) => {
+    const key = req.params.key;
+    if (!decodeAlbumKey(key)) {
+      sendNotFound(res);
+      return;
+    }
+
+    const origin = shareOrigin(req);
+    const canonicalUrl = `${origin}/album/${encodeURIComponent(key)}`;
+
+    // Until the index is ready, keep the link usable with generic metadata.
+    if (!dependencies.library.status().ready) {
+      sendSharePage(res, {
+        title: 'Happy Trails',
+        description: 'Browse the music library by album, filtered by genre.',
+        canonicalUrl,
+        type: 'website',
+        image: defaultShareImage(origin),
+      });
+      return;
+    }
+
+    const album = dependencies.library.albumForKey(key);
+    if (!album) {
+      sendNotFound(res);
+      return;
+    }
+
+    const coverPath = dependencies.library.coverPathFor(
+      album.album,
+      album.artist,
+    );
+    const hasCover = coverPath !== null && coverPath.length > 0;
+    sendSharePage(res, {
+      title: `${album.album} — ${album.artist}`,
+      description: albumShareDescription(album),
+      canonicalUrl,
+      type: 'music.album',
+      image: hasCover
+        ? {
+            url: `${origin}/api/albums/${encodeURIComponent(album.key)}/cover`,
+            alt: `${album.album} cover`,
+          }
+        : defaultShareImage(origin),
+    });
+  });
+
+  app.get('/playlist/:key', async (req, res) => {
+    const key = req.params.key;
+    const id = decodePlaylistKey(key);
+    if (!id) {
+      sendNotFound(res);
+      return;
+    }
+
+    const origin = shareOrigin(req);
+    const canonicalUrl = `${origin}/playlist/${encodeURIComponent(key)}`;
+
+    // Personal playlists are not shareable. Only the signed-in owner can
+    // load the page; crawlers and other visitors get the 404. The owner's
+    // page still gets no OG/Twitter tags and no indexing.
+    if (id.startsWith('playlist_personal_')) {
+      if (!dependencies.userSessions.get(req)) {
+        sendNotFound(res);
+        return;
+      }
+      sendSharePage(res, {
+        title: 'Playlist — Happy Trails',
+        description: 'A playlist in the Happy Trails music library.',
+        canonicalUrl,
+        type: 'music.playlist',
+        noindex: true,
+        suppressSocial: true,
+      });
+      return;
+    }
+
+    const playlist = await resolveSharedPlaylist(id);
+    if (!playlist) {
+      sendSharePage(res, {
+        title: 'Playlist — Happy Trails',
+        description: 'A shared playlist in the Happy Trails music library.',
+        canonicalUrl,
+        type: 'music.playlist',
+        image: defaultShareImage(origin),
+      });
+      return;
+    }
+
+    sendSharePage(res, {
+      title: `${playlist.name} — Playlist`,
+      description: 'A shared playlist in the Happy Trails music library.',
+      canonicalUrl,
+      type: 'music.playlist',
+      image: defaultShareImage(origin),
+    });
+  });
+
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'Not found' });
   });
@@ -1213,6 +1513,12 @@ export function createApp(
       maxAge: 0,
     }),
   );
+
+  // Unknown paths get the trail-ends page. The JSON `/api` 404 is registered
+  // above so API clients keep receiving JSON.
+  app.use((_req, res) => {
+    res.status(404).type('html').send(notFoundPage());
+  });
 
   const errorHandler: ErrorRequestHandler = (error, _req, res, _next) => {
     console.error('[http] request failed:', error);

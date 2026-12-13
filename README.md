@@ -283,10 +283,15 @@ design and current status.
   blue play control that queues just that track. No audio player lives in this
   app. Play controls are always visible; when signed out, clicking one opens
   the sign-in dialog and continues to playback after a successful login.
-- Shareable URL state
-  (`?q=genre%3A%22Jazz%22+region%3A%22France%22&sort=artist&order=asc&view=tracks`).
+- Shareable URL state. Searches and filters stay in the query string
+  (`?q=genre%3A%22Jazz%22+region%3A%22France%22&sort=artist&order=asc&view=tracks`);
+  an open album is `/album/<key>` and a playlist detail is `/playlist/<key>`.
   Facet selections are encoded as `genre:` / `region:` / `serie:` terms in `q`,
   and `view=tracks` selects the track list.
+- Share controls for the current search (results toolbar), album dialogs, and
+  public playlist details. The Web Share API is used when available; otherwise
+  the canonical link is copied to the clipboard. Personal playlists and pins
+  are not shareable.
 - Browser Back/Forward replays searches, filters, sorts, and album dialogs.
   Opening an album records a history entry; closing it consumes that entry, and
   Forward reopens it.
@@ -467,17 +472,19 @@ The search index is a SQLite database built from PostgreSQL and written to
 `INDEX_DB_DIR`, which defaults to `$TMPDIR/happy-trails-index` (usually
 `/tmp/happy-trails-index`). It is stored as a single stable file,
 `happy-trails-index.sqlite`, and is **reused on the next start** when it is
-complete and was built by the same code and configuration.
+complete and its stored metadata still matches the current schema version and
+build-affecting configuration.
 
 On startup the server opens the persisted file, validates its schema version,
 build signature, and fingerprint, and starts serving it immediately. The normal
 change checker then runs once right away (and on the usual interval): if the
 `music` table changed while the server was down, the index is rebuilt in the
-background. The build signature covers the schema version, build-affecting
+background. The build signature covers the schema version and build-affecting
 configuration (folders, series lists, artist parsing, region tags, table
-names), and the server/shared source, so code changes and `.env` edits also
-trigger a rebuild instead of reusing stale results. Missing, partial, or
-incompatible files are rebuilt from scratch. With `INDEX_DB_DIR=:memory:` the
+names), so `.env` and allowlist edits trigger a rebuild instead of reusing
+stale results. Source-code changes are deliberately not part of the signature:
+bump `SCHEMA_VERSION` when a build-logic change alters the indexed output.
+Missing, partial, or incompatible files are rebuilt from scratch. With `INDEX_DB_DIR=:memory:` the
 index is rebuilt every start because it cannot be persisted.
 
 In file-backed mode the build runs in a **worker thread**: the main thread
@@ -580,12 +587,13 @@ Notes:
   SMB/NFS bind mounts.
 - The index is **persistent**. Mounting a volume lets the server reuse
   `happy-trails-index.sqlite` across restarts; it rebuilds from PostgreSQL only
-  when the change checker detects new data or the code/configuration signature
+  when the change checker detects new data or the build-affecting configuration
   changes. Without a volume, the index is rebuilt after every container
   replacement.
 - Use one running instance per index directory. The startup sweep removes
-  stale `happy-trails-index-*` build files, and two live instances would share
-  and replace the same `happy-trails-index.sqlite`.
+  stale `happy-trails-index-*` build files (but keeps the configured build
+  log), and two live instances would share and replace the same
+  `happy-trails-index.sqlite`.
 
 On a 410k-track library the on-disk index measures ~373 MB, with a ~43–46 s
 total worker build, ~560–600 MB peak build RSS, and ~75 MB steady process RSS;
@@ -598,7 +606,9 @@ Every build appends JSONL diagnostics to `INDEX_BUILD_LOG_FILE` (by default
 existing index was reused or why it was rejected, the rebuild reasons
 (database fingerprint and/or allowlist file changes), PostgreSQL and SQLite
 phase timings, row counts, FTS rebuild times, progress/resource snapshots, and
-errors. It contains no library contents or credentials.
+errors. It contains no library contents or credentials. The startup sweep never
+deletes the configured log, even when its name matches the index build-file
+prefix, so the history survives restarts.
 
 ## Configuration
 
@@ -609,6 +619,7 @@ All variables are optional; see [`.env.example`](.env.example).
 | `DATABASE_URL` | — | Full libpq URL. If unset, standard `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD` apply. |
 | `HOST` | `127.0.0.1` | Interface to bind. Use `0.0.0.0` to expose the app on the LAN. |
 | `PORT` | `3000` | First HTTP port to try. If it is already in use, the server binds the next free port and logs the actual URL at startup. |
+| `PUBLIC_BASE_URL` | — | Canonical origin used in social-card URLs (`og:url`, `og:image`, `<link rel="canonical">`). Must be an absolute `http(s)` origin with no path. When unset, each request's own origin is used, which is fine locally but should be set behind a proxy or tunnel. |
 | `TRUST_PROXY` | off | Express `trust proxy` setting. Set it to the reverse proxy's address/CIDR, a preset such as `loopback`, or a hop count when the app sits behind a trusted proxy, so `req.ip` is the real client IP for login rate limiting (and `req.secure` is correct for cookie flags). Do not enable it on a directly exposed port. |
 | `LOGIN_RATE_LIMIT_MAX` | `20` | Failed sign-ins allowed per client IP per window; further attempts get `429` with `Retry-After`. |
 | `LOGIN_ACCOUNT_LIMIT_MAX` | `5` | Failed sign-ins allowed per account per window, regardless of client IP. |
@@ -953,9 +964,10 @@ recomputes the build signature, and triggers the same atomic rebuild.
 Whitespace-only edits update the stored hash without rebuilding; unreadable
 files are logged and retried on the next interval. The rebuild reasons
 (`database fingerprint changed`, `artist allowlist changed (path)`,
-`series allowlist changed (path)`, `startup: no reusable index`,
-`no index available`) are written to the console and the build log and
-exposed as `lastChangeReasons` in `/api/status`.
+`series allowlist changed (path)`, `no index available`, `no persisted index`,
+`persisted index is incomplete or incompatible`, `in-memory index`) are
+written to the console and the build log and exposed as `lastChangeReasons` in
+`/api/status`.
 `/api/status` also exposes `libraryVersion`, `lastCheckedAt`, `refreshing`,
 and `checkIntervalMs`; `/api/albums` and `/api/genres` include the
 `libraryVersion` of the snapshot they served.
@@ -1095,15 +1107,52 @@ previous applied query rather than stepping through every keystroke. Loading
 more albums, scroll position, map pan/zoom, and full-screen changes are not part
 of the recorded state.
 
-Opening an album pushes another entry. The full album summary is stored in
-`history.state` (the URL is unchanged), so Back closes the dialog and returns to
-the previous search/filter state, while Forward reopens it even though the
-album list may have been reloaded. Closing the dialog with its close button,
-Escape, or the backdrop calls `history.back()`, which consumes the modal entry
-instead of leaving a stale one. Searches and filter changes started from inside
-the dialog close it for navigation but keep the dialog entry behind the new
-state, so Back reopens the album. A page reload also restores an open dialog
-from `history.state`.
+Opening an album pushes another entry at `/album/<key>` with the current
+search/filter query, so Back closes the dialog and returns to the previous
+state, while Forward reopens it. The full album summary is also stored in
+`history.state`, which lets a reload or Back/Forward restore the dialog without
+refetching it. Closing the dialog with its close button, Escape, or the
+backdrop calls `history.back()`, which consumes the modal entry instead of
+leaving a stale one. When the album path was opened directly (a shared link
+with no app entry behind it), closing replaces the entry with the underlying
+search list instead of leaving the app. Searches and filter changes started
+from inside the dialog close it for navigation but keep the dialog entry behind
+the new state, so Back reopens the album.
+
+Playlist details live at `/playlist/<key>`, where `<key>` is the URL-safe
+base64url form of the playlist id. Legacy
+`?view=playlists&playlist=<id>` links are rewritten to that path on load.
+
+### Social cards
+
+The server injects per-URL metadata into the SPA shell before sending it, so
+link unfurlers see the right title and image without running JavaScript:
+
+- `/album/<key>`: `Album — Artist`, a description from year, track count, and
+  genres, `og:type=music.album`, and the album cover as `og:image` (falling back
+  to the bundled `share-default.png` when the album has no cover).
+- `/?q=…`: a search title, `og:type=website`, and a canonical URL built from the
+  known search parameters (transient parameters such as `login` and tracking
+  values are dropped).
+- `/playlist/<key>`: for shared playlists, the resolved playlist name. Personal
+  playlists are not shareable: anonymous requests (including crawlers) get a
+  `404`, and the signed-in owner's page has a generic title with no Open
+  Graph/Twitter tags and `noindex`.
+
+All card URLs are absolute. Set `PUBLIC_BASE_URL` to the public origin when the
+app runs behind a proxy or tunnel; otherwise the request origin is used.
+Syntactically valid album keys that no longer exist return an HTML `404` once
+the library is ready; while the index is still building, the page serves
+generic metadata so shared links stay usable.
+
+To check cards locally, request the page with a crawler user agent and inspect
+the head, for example
+`curl -A "facebookexternalhit/1.1" http://localhost:3000/album/<key>`. Real
+platform previews require a publicly reachable HTTPS URL, so use
+`cloudflared tunnel --url http://localhost:3000` (or ngrok/Tailscale Funnel)
+and then the Facebook Sharing Debugger, LinkedIn Post Inspector, Telegram
+`@WebpageBot`, or a Slack/Discord/WhatsApp message to yourself. Platforms cache
+unfurls, so vary the URL during testing if needed.
 
 ### Sign-in and playback
 
@@ -1782,6 +1831,15 @@ an out-of-range request `416`, and a DSM failure `502`. Responses are
 `Cache-Control: private, max-age=3600`. The endpoint is unavailable (`503`) when
 `NATIVE_PLAYBACK_ENABLED=false`.
 
+### `GET /album/:key` and `GET /playlist/:key`
+
+SPA entry points for shared entity links. They return the app shell as HTML
+(`Cache-Control: no-cache`) with per-URL social metadata when the key is
+syntactically valid, and an HTML `404` page otherwise. Album keys that no longer
+exist return `404` once the library is ready, and personal playlist paths
+return `404` unless the owner is signed in. The browser restores the album
+dialog or playlist detail from the path; see [Social cards](#social-cards).
+
 ### `GET /play/:key`
 
 The Audio Station fallback target for album Play links; it is an HTML/redirect
@@ -1804,7 +1862,8 @@ failures show the standard HTML error page. This route changes playback state.
 
 Errors use `{ "error": "message" }`. Unknown API routes return `404`;
 an album key that cannot be decoded returns `400`; a valid key with no rows
-returns `404`.
+returns `404`. Any other unknown non-API path returns the HTML trail-ends `404`
+page.
 
 ## Project layout
 
@@ -1830,6 +1889,7 @@ happy-trails/
 │   │   ├── regions.ts    Country/region tag detection
 │   │   ├── search.ts     Folding, album keys, and title normalisation
 │   │   ├── searchQuery.ts  Fielded search expression parser
+│   │   ├── shareMeta.ts  Per-URL Open Graph/Twitter metadata for the shell
 │   │   ├── sqlite.ts     SQLite schema, bulk load, and query layer
 │   │   └── userSessions.ts  Per-browser DSM sign-in sessions
 │   ├── client/
@@ -1841,15 +1901,20 @@ happy-trails/
 │   │   ├── lightbox.ts   Shared full-size cover lightbox
 │   │   ├── map.ts        Lazy-loaded Leaflet map, cover pins, and full-screen
 │   │   ├── player.ts     Footer player, preload/advance, queue, and persistence
-│   │   └── queueSource.ts  Play all source cursor and sliding-window arithmetic
+│   │   ├── queueSource.ts  Play all source cursor and sliding-window arithmetic
+│   │   ├── share.ts      Web Share API with clipboard/legacy-copy fallback
+│   │   └── urlState.ts   Entity path parsing and canonical URL builders
 │   └── shared/
 │       ├── equalEarth.ts    Equal Earth projection formulas
 │       ├── placeCatalog.ts  Manual cities/regions/overrides and non-place denylist
 │       ├── placeLookup.ts   Catalog + generated country lookup resolution
 │       ├── text.ts       Folding and region keys shared with the browser
-│       └── types.ts      Shared API types and sort keys
+│       ├── types.ts      Shared API types and sort keys
+│       └── urlKeys.ts    Playlist key encoding shared by browser and server
 ├── public/
 │   ├── index.html
+│   ├── share-default.png  Default 1200×630 social-card image
+│   ├── trail-ends.webp   Illustration used by the HTML 404 page
 │   ├── styles.css        App stylesheet, linked after the generated vendor CSS
 │   ├── client/           Generated esbuild bundle (main.js) and vendor CSS
 │   └── map/              Generated country lookup and Natural Earth basemap

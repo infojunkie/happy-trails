@@ -30,15 +30,18 @@ country/region detection is in [`src/server/regions.ts`](../src/server/regions.t
 `Library.prepareIndexStorage()` creates the directory with mode `0700` if
 needed, logs the storage mode, and removes stale `happy-trails-index-*` build
 files from a previous process. The persistent `happy-trails-index.sqlite` does
-not match that prefix, so it is kept. The directory is treated as dedicated to
-one live server; do not point two running instances at the same directory.
+not match that prefix, so it is kept. The configured build log is also kept,
+whatever its name. The directory is treated as dedicated to one live server;
+do not point two running instances at the same directory.
 
 Startup calls `SqliteIndex.openExisting()`, which reads the `meta` table and
 rejects the file when the schema version, build signature, or required
 metadata does not match. The build signature is a SHA-256 over the schema
-version, build-affecting configuration (folders, series lists, artist parsing,
-region tags, table names), and the `server`/`shared` source files, so code
-changes and `.env` edits also force a rebuild. A rejected or missing file is
+version and build-affecting configuration (folders, series lists, artist
+parsing, region tags, table names), so `.env` and allowlist edits force a
+rebuild. Source files are deliberately excluded: a code change does not
+invalidate the index by itself. Bump `SCHEMA_VERSION` when a build-logic
+change alters the indexed output. A rejected or missing file is
 rebuilt from scratch. When the file is accepted, `Library` adopts its stored
 fingerprint, version, counts, and `built_at`, and the normal change checker
 runs immediately so changes made while the server was down are picked up in
@@ -709,9 +712,10 @@ reported through `/api/status`.
   the change stream or a tighter fingerprint and apply upserts; the FTS
   triggers are already in place for row-level updates.
 - The persisted index is invalidated by a build signature over the schema
-  version, build-affecting configuration, and `server`/`shared` source.
-  Deleting `happy-trails-index.sqlite` or changing `INDEX_DB_DIR` also forces
-  a fresh build; `:memory:` is never persisted.
+  version and build-affecting configuration. Source files are not part of the
+  signature, so build-logic changes must bump `SCHEMA_VERSION` when they alter
+  the indexed output. Deleting `happy-trails-index.sqlite` or changing
+  `INDEX_DB_DIR` also forces a fresh build; `:memory:` is never persisted.
 - In file-backed mode the build runs in a worker thread; `:memory:` builds in
   the main thread. The worker holds the ~400k track rows while building.
   Measured on a 410k-track library: ~373 MB on disk, ~43–46 s total worker

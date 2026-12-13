@@ -10,6 +10,7 @@ import {
   parseDsmFrontendUrl,
   parseIgnoreFolders,
   parseIndexDbDir,
+  parsePublicBaseUrl,
   parseSeriesAllowlistFile,
   parseTracksFolders,
   parseTrustProxy,
@@ -318,4 +319,28 @@ test('ARTIST_ALLOWLIST_FILE treats a missing file as empty', () => {
     `happy-trails-missing-${process.pid}.txt`,
   );
   assert.deepEqual(parseArtistAllowlistFile(missing), []);
+});
+
+test('PUBLIC_BASE_URL accepts origins and rejects paths or credentials', () => {
+  assert.equal(parsePublicBaseUrl(undefined), null);
+  assert.equal(parsePublicBaseUrl(''), null);
+  assert.equal(parsePublicBaseUrl('   '), null);
+  assert.equal(
+    parsePublicBaseUrl('https://share.example'),
+    'https://share.example',
+  );
+  assert.equal(
+    parsePublicBaseUrl('https://share.example:8443/'),
+    'https://share.example:8443',
+  );
+  assert.equal(
+    parsePublicBaseUrl('http://localhost:3000'),
+    'http://localhost:3000',
+  );
+
+  assert.throws(() => parsePublicBaseUrl('https://share.example/base'));
+  assert.throws(() => parsePublicBaseUrl('https://share.example/?x=1'));
+  assert.throws(() => parsePublicBaseUrl('https://user:pass@share.example'));
+  assert.throws(() => parsePublicBaseUrl('ftp://share.example'));
+  assert.throws(() => parsePublicBaseUrl('not a url'));
 });
