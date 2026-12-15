@@ -136,16 +136,18 @@ test('link searches are remembered but facet selections are not', async ({
     .locator('.album-card .artist-link', { hasText: 'The Beatles' })
     .first()
     .click();
-  await expectSummaryFor(page, { q: 'The Beatles' });
+  await expectSummaryFor(page, { q: 'artist:"The Beatles"' });
 
   await expandFacet(page, '#genre-toggle', '#genre-panel');
   await page.locator('#genre-list input[value="jazz"]').check();
   // The facet is appended to the link search instead of replacing it.
-  await expectSummaryFor(page, { q: 'The Beatles AND genre:"Jazz"' });
+  await expectSummaryFor(page, {
+    q: 'artist:"The Beatles" AND genre:"Jazz"',
+  });
 
   const input = await openSearch(page);
   await page.keyboard.press('ArrowUp');
-  await expect(input).toHaveValue('The Beatles');
+  await expect(input).toHaveValue('artist:"The Beatles"');
   await page.keyboard.press('ArrowUp');
   await expect(input).toHaveValue('beatles');
 });
@@ -179,9 +181,11 @@ test('the history limit and disabled state come from the server', async ({
   await page.unroute('**/api/status');
   await overrideStatus(page, { searchHistoryLimit: 0 });
   await page.reload();
-  await expect(page.locator('.album-card').first()).toBeVisible({
-    timeout: 15_000,
-  });
+  // The reloaded query has no matches; wait for the result summary so the
+  // loading skeletons (which also use .album-card) cannot mask the state.
+  await expect(page.locator('#result-summary')).toHaveText(
+    'Showing 0 of 0 albums',
+  );
   await submitSearch(page, 'beatles');
 
   const disabled = await openSearch(page);

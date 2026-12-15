@@ -52,6 +52,7 @@ import {
   SEARCH_HISTORY_KEY,
 } from './searchHistory.js';
 import { shareLink, type ShareOutcome } from './share.js';
+import { loadPages } from './pageLoader.js';
 import {
   buildFacetGroups,
   buildFacetQuery,
@@ -1455,53 +1456,151 @@ function startLiveModeRefresh(): void {
 async function reloadLibrary(): Promise<void> {
   if (state.reloadingLibrary) return;
 
-  const tracksMode = state.searchMode === 'tracks';
+  const mode = state.searchMode;
+  const playlistId = mode === 'playlists' ? state.selectedPlaylistId : null;
+  const scrollY = window.scrollY;
+  const pageSize = Math.max(1, state.pageSize);
+
   state.reloadingLibrary = true;
   albumAbort?.abort();
   trackAbort?.abort();
+  artistAbort?.abort();
+  playlistAbort?.abort();
+  pinAbort?.abort();
+
   const controller = new AbortController();
-  if (tracksMode) trackAbort = controller;
+  if (mode === 'tracks') trackAbort = controller;
+  else if (mode === 'artists') artistAbort = controller;
+  else if (mode === 'playlists') playlistAbort = controller;
+  else if (mode === 'pins') pinAbort = controller;
   else albumAbort = controller;
+
   requestSequence += 1;
   loadMoreButton.disabled = true;
   updateRefreshControl();
 
   try {
     const facets = await api.genres();
-    let libraryVersion: number;
+    if (controller.signal.aborted) return;
 
-    if (tracksMode) {
-      const response = await api.searchTracks(
-        {
-          q: state.q,
-          sort: state.sort,
-          order: state.order,
-          seed: state.seed,
-          offset: 0,
-          limit: state.pageSize,
+    let dataVersion: number | null = null;
+
+    if (mode === 'tracks') {
+      const loaded = await loadPages<TrackSummary>(
+        async (offset, limit) => {
+          const response = await api.searchTracks(
+            {
+              q: state.q,
+              sort: state.sort,
+              order: state.order,
+              seed: state.seed,
+              offset,
+              limit,
+            },
+            controller.signal,
+          );
+          return {
+            items: response.tracks,
+            total: response.total,
+            version: response.libraryVersion,
+          };
         },
-        controller.signal,
+        { pageSize, target: state.tracks.length, signal: controller.signal },
       );
-      state.trackTotal = response.total;
-      state.tracks = response.tracks;
-      libraryVersion = response.libraryVersion;
+      if (controller.signal.aborted) return;
+      state.tracks = loaded.items;
+      state.trackTotal = loaded.total;
+      dataVersion = loaded.version;
+    } else if (mode === 'artists') {
+      const loaded = await loadPages<ArtistFacet>(
+        async (offset, limit) => {
+          const response = await api.artists(
+            { q: state.q, offset, limit },
+            controller.signal,
+          );
+          return {
+            items: response.artists,
+            total: response.total,
+            version: response.libraryVersion,
+          };
+        },
+        { pageSize, target: state.artists.length, signal: controller.signal },
+      );
+      if (controller.signal.aborted) return;
+      state.artists = loaded.items;
+      state.artistTotal = loaded.total;
+      dataVersion = loaded.version;
+    } else if (mode === 'playlists' && playlistId !== null) {
+      let playlist: PlaylistSummary | null = null;
+      const loaded = await loadPages<PlaylistTrack>(
+        async (offset, limit) => {
+          const response = await api.playlistTracks(
+            playlistId,
+            offset,
+            limit,
+            controller.signal,
+            true,
+          );
+          playlist = response.playlist;
+          return { items: response.tracks, total: response.total };
+        },
+        {
+          pageSize,
+          target: state.playlistTracks.length,
+          signal: controller.signal,
+        },
+      );
+      if (controller.signal.aborted) return;
+      state.selectedPlaylist = playlist ?? state.selectedPlaylist;
+      state.playlistTracks = loaded.items;
+      state.playlistTotal = loaded.total;
+    } else if (mode === 'playlists') {
+      const response = await api.playlists(true);
+      if (controller.signal.aborted) return;
+      state.playlists = [...response.personal, ...response.shared];
+      state.pinnedPlaylists = response.pinned ?? [];
+      playlistsLoadedAt = Date.now();
+    } else if (mode === 'pins') {
+      const response = await api.pins(true);
+      if (controller.signal.aborted) return;
+      state.pins = response.pins;
+      pinsLoadedAt = Date.now();
     } else {
-      const response = await api.albums(
-        {
-          q: state.q,
-          sort: state.sort,
-          order: state.order,
-          seed: state.seed,
-          offset: 0,
-          limit: state.pageSize,
+      const loaded = await loadPages<AlbumSummary>(
+        async (offset, limit) => {
+          const response = await api.albums(
+            {
+              q: state.q,
+              sort: state.sort,
+              order: state.order,
+              seed: state.seed,
+              offset,
+              limit,
+            },
+            controller.signal,
+          );
+          return {
+            items: response.albums,
+            total: response.total,
+            version: response.libraryVersion,
+          };
         },
-        controller.signal,
+        { pageSize, target: state.albums.length, signal: controller.signal },
       );
-      state.total = response.total;
-      state.albums = response.albums;
-      libraryVersion = response.libraryVersion;
+      if (controller.signal.aborted) return;
+      state.albums = loaded.items;
+      state.total = loaded.total;
+      dataVersion = loaded.version;
     }
 
+    if (
+      controller.signal.aborted ||
+      state.searchMode !== mode ||
+      (mode === 'playlists' && state.selectedPlaylistId !== playlistId)
+    ) {
+      return;
+    }
+    const version = dataVersion ?? facets.libraryVersion;
     state.facets = facets.genres;
     state.facetByKey = new Map(
       facets.genres.map((genre) => [genre.key, genre]),
@@ -1512,9 +1611,9 @@ async function reloadLibrary(): Promise<void> {
     );
     state.seriesFacets = facets.series;
     state.totalAlbums = facets.totalAlbums;
-    state.loadedVersion = Math.min(facets.libraryVersion, libraryVersion);
+    state.loadedVersion = Math.min(facets.libraryVersion, version);
     state.libraryReady = true;
-    const newestVersion = Math.max(facets.libraryVersion, libraryVersion);
+    const newestVersion = Math.max(facets.libraryVersion, version);
     if (
       state.serverVersion === null ||
       newestVersion > state.serverVersion
@@ -1532,7 +1631,7 @@ async function reloadLibrary(): Promise<void> {
     albumGrid.removeAttribute('aria-busy');
     trackList.removeAttribute('aria-busy');
     hideError();
-    window.scrollTo({ top: 0 });
+    window.scrollTo({ top: scrollY });
     void pollStatus();
   } catch (error) {
     if (controller.signal.aborted) return;
@@ -1540,6 +1639,9 @@ async function reloadLibrary(): Promise<void> {
   } finally {
     if (albumAbort === controller) albumAbort = null;
     if (trackAbort === controller) trackAbort = null;
+    if (artistAbort === controller) artistAbort = null;
+    if (playlistAbort === controller) playlistAbort = null;
+    if (pinAbort === controller) pinAbort = null;
     state.reloadingLibrary = false;
     loadMoreButton.disabled = false;
     albumGrid.removeAttribute('aria-busy');
@@ -2757,10 +2859,15 @@ async function loadArtists(reset: boolean): Promise<number | null> {
   }
 }
 
+/** Fielded query term matching one artist exactly. */
+function artistTermFor(name: string): string {
+  const escaped = name.replaceAll('\\', '\\\\').replaceAll('"', '\\"');
+  return `artist:"${escaped}"`;
+}
+
 /** Query that applies this artist on top of the current search. */
 function artistQueryFor(name: string): string {
-  const escaped = name.replaceAll('\\', '\\\\').replaceAll('"', '\\"');
-  const term = `artist:"${escaped}"`;
+  const term = artistTermFor(name);
   const current = state.q.trim();
   return current ? `(${current}) AND ${term}` : term;
 }
@@ -4423,6 +4530,7 @@ function artistNodes(
             segment.name,
             'artist-link link-inline',
             segment.text,
+            artistTermFor(segment.name),
           )
         : segment.text,
     );
@@ -4441,7 +4549,14 @@ function artistNodes(
         }),
       );
     }
-    nodes.push(createSearchButton(name, 'artist-link link-inline'));
+    nodes.push(
+      createSearchButton(
+        name,
+        'artist-link link-inline',
+        name,
+        artistTermFor(name),
+      ),
+    );
   });
   return nodes;
 }

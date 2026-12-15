@@ -106,9 +106,12 @@ test('Cover Flow activates albums by click, keyboard, and caption links', async 
     .poll(() => page.evaluate(() => window.history.state?.album ?? null))
     .toBeNull();
   const artist = page.locator('.coverflow-caption-meta .artist-link').first();
-  const artistName = await artist.textContent();
+  const artistName = (await artist.textContent())?.trim() ?? '';
+  const escapedName = artistName
+    .replaceAll('\\', '\\\\')
+    .replaceAll('"', '\\"');
   await artist.click();
-  await expect(page.locator('#search')).toHaveValue(artistName ?? '');
+  await expect(page.locator('#search')).toHaveValue(`artist:"${escapedName}"`);
 });
 
 test('full-screen slideshow advances, loads later pages, and loops', async ({

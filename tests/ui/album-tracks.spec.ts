@@ -20,8 +20,8 @@ test('album cards and the dialog preserve artist punctuation and composer links'
     'Danny Thompson',
   ]);
   await artist.locator('.artist-link', { hasText: 'Toumani Diabaté' }).click();
-  await expect(page.locator('#search')).toHaveValue('Toumani Diabaté');
-  await expectSummaryFor(page, { q: 'Toumani Diabaté' });
+  await expect(page.locator('#search')).toHaveValue('artist:"Toumani Diabaté"');
+  await expectSummaryFor(page, { q: 'artist:"Toumani Diabaté"' });
 
   await page.goto(`/?q=${encodeURIComponent('album:"abbey road"')}`);
   await openAlbum(page, 'Abbey Road');

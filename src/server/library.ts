@@ -222,24 +222,37 @@ export class Library {
 
   queryAlbums(query: AlbumsQuery): AlbumsResult {
     if (!this.index) throw new Error('Library is not ready');
-    return this.index.queryAlbums(query);
+    return { ...this.index.queryAlbums(query), libraryVersion: this.version };
   }
 
   queryTracks(query: TracksQuery): TracksResult {
     if (!this.index) throw new Error('Library is not ready');
-    return this.index.queryTracks(query);
+    return { ...this.index.queryTracks(query), libraryVersion: this.version };
   }
 
   /** Artists aggregated from the albums matched by an album search. */
   queryArtists(query: ArtistsQuery): ArtistsResult {
     if (!this.index) throw new Error('Library is not ready');
-    return this.index.queryArtists(query);
+    return { ...this.index.queryArtists(query), libraryVersion: this.version };
   }
 
   /** Tracks belonging to the albums matched by an album-mode search. */
   queryAlbumTracks(query: TracksQuery): TracksResult {
     if (!this.index) throw new Error('Library is not ready');
-    return this.index.queryAlbumTracks(query);
+    return {
+      ...this.index.queryAlbumTracks(query),
+      libraryVersion: this.version,
+    };
+  }
+
+  /**
+   * Test hook: pretend a newer snapshot exists without rebuilding. The
+   * reported version advances for status and every version-bearing query, so
+   * the frontend sees a mismatch and enables its Refresh control.
+   */
+  fakeVersionBump(): number {
+    this.version += 1;
+    return this.version;
   }
 
   /** Full album summary for an opaque key, for the track-list dialog. */

@@ -239,8 +239,9 @@ design and current status.
   tag chips add to them.
 - Multi-artist values are parsed into individual artists, including
   comma-separated lists; a configurable allowlist keeps names such as
-  `Earth, Wind & Fire` together. Each detected name is its own search link in
-  cards, the dialog header, and track artist lines.
+  `Earth, Wind & Fire` together. Each detected name is its own
+  `artist:"<name>"` search link in cards, the dialog header, and track artist
+  lines.
 - The server checks for database and allowlist-file changes every 60 seconds
   by default and rebuilds the snapshot when needed. The rebuild reasons are
   logged and exposed as `lastChangeReasons` in `/api/status`. The header
@@ -986,10 +987,12 @@ session disappears, the client clears user-specific UI while leaving an active
 stream alone. The poll also compares the server's version with the version of
 the data it rendered.
 When they differ, the header Refresh button lights up with a dot; clicking it
-re-fetches genres and albums for the current search/filters (resetting
-pagination to the first page), clears the track cache, and updates the loaded
-version. It never triggers a rebuild. A failed rebuild keeps serving the old
-snapshot, and the button stays disabled until a newer version exists.
+reloads the current view (Albums, Tracks, Artists, Playlists, playlist detail,
+or Pins) for the current search/filters. It re-fetches as many pages as were
+already loaded and restores the scroll position, clears the track cache, and
+updates the loaded version. It never triggers a rebuild. A failed rebuild keeps
+serving the old snapshot, and the button stays disabled until a newer version
+exists.
 
 The fingerprint catches inserts/deletes (count/id), uploads (`date`), and most
 metadata/file changes (`mdate`/size). An update that changes none of those
@@ -1900,6 +1903,7 @@ happy-trails/
 │   │   ├── main.ts       State, rendering, and events
 │   │   ├── lightbox.ts   Shared full-size cover lightbox
 │   │   ├── map.ts        Lazy-loaded Leaflet map, cover pins, and full-screen
+│   │   ├── pageLoader.ts Fetch enough pages to restore pagination on refresh
 │   │   ├── player.ts     Footer player, preload/advance, queue, and persistence
 │   │   ├── queueSource.ts  Play all source cursor and sliding-window arithmetic
 │   │   ├── share.ts      Web Share API with clipboard/legacy-copy fallback

@@ -3,8 +3,10 @@ import { config } from './config.js';
 import { pool } from './db.js';
 import { library } from './library.js';
 import { listenOnFirstFreePort } from './listen.js';
+import { installFakeRefreshSignal } from './signals.js';
 
 async function main(): Promise<void> {
+  console.log(`[server] pid ${process.pid}`);
   // Listen before the index is ready so /api/status and the static UI are
   // available while a first build runs (a persisted index is usually ready
   // immediately). Data endpoints return 503 until `ready` is true. If the
@@ -40,6 +42,7 @@ async function main(): Promise<void> {
 
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
+  installFakeRefreshSignal(library);
 
   try {
     await library.start();
