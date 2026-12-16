@@ -127,11 +127,83 @@ test('commitPage advances the cursor and detects exhaustion', () => {
   assert.equal(end.exhausted, true);
 });
 
+test('createQueueSource tracks a non-zero starting offset', () => {
+  const middle = createQueueSource(
+    { mode: 'tracks', q: '', sort: 'added', order: 'desc', seed: 0 },
+    { requested: 48, received: 48, total: 100, libraryVersion: 3 },
+    48,
+  );
+  assert.equal(middle.nextOffset, 96);
+  assert.equal(middle.total, 100);
+  assert.equal(middle.exhausted, false);
+
+  const last = createQueueSource(
+    { mode: 'tracks', q: '', sort: 'added', order: 'desc', seed: 0 },
+    { requested: 48, received: 4, total: 100, libraryVersion: 3 },
+    96,
+  );
+  assert.equal(last.nextOffset, 100);
+  assert.equal(last.total, 100);
+  assert.equal(last.exhausted, true);
+
+  const shown = createQueueSource(
+    { mode: 'tracks', q: '', sort: 'added', order: 'desc', seed: 0 },
+    { requested: 48, received: 48, total: 300, libraryVersion: 3 },
+    200,
+  );
+  assert.equal(shown.nextOffset, 248);
+  assert.equal(shown.total, 300);
+  assert.equal(shown.exhausted, false);
+});
+
 test('isStoredQueueSource accepts valid state and rejects malformed state', () => {
   assert.equal(isStoredQueueSource(source()), true);
+  assert.equal(
+    isStoredQueueSource({
+      ...source(),
+      descriptor: {
+        mode: 'tracks',
+        q: '',
+        sort: 'added',
+        order: 'desc',
+        seed: 0,
+        albumKey: 'album-key',
+      },
+    }),
+    true,
+  );
   assert.equal(isStoredQueueSource(undefined), false);
   assert.equal(
     isStoredQueueSource({ ...source(), descriptor: { mode: 'bad' } }),
+    false,
+  );
+  assert.equal(
+    isStoredQueueSource({
+      ...source(),
+      descriptor: {
+        mode: 'tracks',
+        q: '',
+        sort: 'added',
+        order: 'desc',
+        seed: 0,
+        albumKey: '',
+      },
+    }),
+    false,
+  );
+  assert.equal(
+    isStoredQueueSource({
+      ...source(),
+      descriptor: {
+        mode: 'tracks',
+        q: '',
+        sort: 'added',
+        order: 'desc',
+        seed: 0,
+        albumKey: 'album-key',
+        playlistId: 'playlist_shared_normal/x',
+      },
+    }),
     false,
   );
   assert.equal(isStoredQueueSource({ ...source(), nextOffset: -1 }), false);

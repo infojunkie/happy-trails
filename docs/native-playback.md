@@ -18,7 +18,7 @@ playback, and Play all result sources). Stage 4 (polish and hardening) remains.
 
 | Topic | Decision |
 | --- | --- |
-| Track Play | Append just the clicked track to the play queue without interrupting active playback; start it only when the queue is empty, playback has finished, or the current track failed. A paused player stays paused on its current track and position. Album Play queues the whole album from track 1. |
+| Track Play | Start that view's paged queue from the clicked track: the album in an album dialog, the playlist in playlist detail, or the matching result set in Tracks results. The page containing the clicked track is fetched when it is beyond the first page, and its payload uses the `PAGE_SIZE` queue window. Replacement always starts playing; there is no paused-preservation exception. Album Play starts the paged album queue from track 1. |
 | Media/playback errors | Stop on the failed track and surface the error in the sticky header banner; never auto-advance. |
 | Server unreachable | A failed session probe stops playback with a connection error in the header and does not skip tracks. |
 | Deleting the playing item | Advance to the next queue item; stop if the queue becomes empty. |
@@ -175,14 +175,12 @@ apply to the fallback redirect.
 
 ### Stage 3 — Album playback and queue (done)
 
-- Album Play queues all tracks and reads **Play**. A track Play appends
-  just that track to the play queue without interrupting active playback.
-  It starts it only when the queue is empty, playback has finished, or the
-  current track failed; a paused player stays paused on its current track
-  and position.
+- Album Play starts the paged album queue from track 1 and reads **Play**.
+  Track Play starts the same paged queue from the clicked track; replacement
+  always starts playing immediately.
 - Album-dialog Album Play respects the active track filter and closes the
-  dialog so the footer is reachable; track Play keeps the dialog open while
-  appending.
+  dialog so the footer is reachable; track Play uses the same visible/filtered
+  track set and keeps the dialog open.
 - Queue panel: current/next highlight, click-to-play, remove, clear, move
   up/down buttons, and drag-and-drop reordering. The playing row scrolls into
   view (centered where possible) when the track changes or the panel opens;
@@ -209,13 +207,23 @@ apply to the fallback redirect.
   exactly enough to restore the window, trims items before the current track
   only after a page commits, and persists the source cursor with the queue.
 - The source remembers the original `q`, `sort`, `order`, `seed`, and `mode`; changing the
-  visible search does not change refills. Pressing Play all again, playing a
-  track/album, clearing the queue, or signing out replaces/clears it.
+  visible search does not change refills. Pressing Play all again starts a new
+  search source; track/album/playlist playback starts a new source for that
+  album, playlist, or result set; clearing the queue or signing out clears it.
 - A playlist's **Play** action uses the same cursor and window. Its descriptor
   carries a `playlistId`; refills read `/api/playlists/:id/tracks` instead of
   the search endpoint. Playlist rows whose path is not in the index cannot
   stream natively, so the cursor tracks source rows consumed separately from
   the queued track count.
+- Track Play in Tracks results, playlist detail, and the album dialog builds
+  the same paged source with the page containing the clicked track as the
+  first page (`floor(index / PAGE_SIZE) * PAGE_SIZE`) and starts at the
+  clicked track's position within it. Album queues use an `albumKey` source
+  descriptor and slice the album's track list (filtered to matching tracks
+  when the dialog filter is active). Playlist page offsets count raw source
+  rows, including unindexed rows, while the start index counts playable rows.
+  A queue source created from a non-zero page offset advances `nextOffset`
+  from that offset.
 - Refill failures leave the queue and cursor intact and retry on a later
   trigger. Library version changes are handled best-effort.
 
@@ -278,6 +286,10 @@ Remaining:
 ## Corner cases
 
 - Removing/reordering items before, at, or after the playing item.
+- Starting mid-list from a page containing the clicked track keeps that page's
+  earlier tracks as history; the existing refill trims them once the window
+  advances. A track beyond the first page starts from its page rather than
+  materializing earlier pages.
 - A preload racing a queue replacement or deletion (use a generation token).
 - Track removed or renamed in the library (stream 404 → stop on that track
   with the error in the header).

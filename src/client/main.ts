@@ -14,6 +14,7 @@ import {
 import {
   createQueueSource,
   QUEUE_REFILL_THRESHOLD,
+  type QueueSourceDescriptor,
 } from './queueSource.js';
 import {
   isFilterMode,
@@ -1819,6 +1820,10 @@ interface AlbumTrackContext extends AlbumPlaybackContext {
   albumRegions: string[];
   commonGenres: Set<string>;
   commonRegions: Set<string>;
+  /** Track order Play all uses for the current filter state. */
+  playbackTracks: Track[];
+  /** Active track-filter query used by Play all, or null for all tracks. */
+  playbackQuery: string | null;
 }
 
 const fetchQueuePage: QueuePageFetcher = async (
@@ -1841,6 +1846,26 @@ const fetchQueuePage: QueuePageFetcher = async (
       total: response.total,
       libraryVersion: state.serverVersion ?? 0,
       sourceCount: response.tracks.length,
+    };
+  }
+  if (descriptor.albumKey) {
+    const albumKey = descriptor.albumKey;
+    const response = await loadAlbumTracks(albumKey, descriptor.q);
+    const allTracks = descriptor.q
+      ? response.tracks.filter((track) => track.matches)
+      : response.tracks;
+    const page = allTracks.slice(offset, offset + limit);
+    return {
+      tracks: page.map((track) =>
+        playerTrackFromTrack(
+          track,
+          albumKey,
+          response.album,
+          response.artist,
+        ),
+      ),
+      total: allTracks.length,
+      libraryVersion: state.serverVersion ?? 0,
     };
   }
   const response = await api.playbackTracks(
@@ -1889,9 +1914,6 @@ function syncPlayerConfig(): void {
 }
 
 function queueNoticeMessage(notice: QueueNotice): string {
-  if (notice.action === 'append') {
-    return `Added “${notice.title}” to the play queue`;
-  }
   return notice.label ? `Playing ${notice.label}` : 'Play queue replaced';
 }
 
@@ -1930,13 +1952,13 @@ function playLinkLabel(): string {
   return state.nativePlaybackEnabled ? 'Play' : 'Play in Audio Station';
 }
 
-/** Track Play appends to the queue, or starts the track when idle. */
+/** Track Play starts the surrounding queue from the clicked track. */
 function trackPlayTitle(title: string): string {
   if (!state.nativePlaybackEnabled) return `Play ${title} in Audio Station`;
   if (state.audioStationFallbackEnabled) {
-    return `Play or queue ${title} (Ctrl/Cmd-click for Audio Station)`;
+    return `Play ${title} (Ctrl/Cmd-click for Audio Station)`;
   }
-  return `Play or queue ${title}`;
+  return `Play ${title}`;
 }
 
 function playerTrackFromTrack(
@@ -1982,10 +2004,104 @@ function playlistPlayerTrack(track: PlaylistTrack): PlayerTrack | null {
   };
 }
 
-function cancelPendingPlayAll(): void {
+function cancelPendingPlayAll(): number {
   playAllToken += 1;
   playAllStarting = false;
   updatePlayAllButton();
+  return playAllToken;
+}
+
+/** First source offset of the page containing `index`. */
+function pageStartForIndex(index: number): number {
+  const pageSize = Math.max(1, Math.floor(state.pageSize));
+  return Math.floor(Math.max(0, index) / pageSize) * pageSize;
+}
+
+function playlistQueueDescriptor(playlistId: string): QueueSourceDescriptor {
+  return {
+    mode: 'tracks',
+    q: '',
+    sort: 'added',
+    order: 'desc',
+    seed: 0,
+    playlistId,
+  };
+}
+
+function albumQueueDescriptor(
+  albumKey: string,
+  query: string | null,
+): QueueSourceDescriptor {
+  return {
+    mode: 'tracks',
+    q: query ?? '',
+    sort: 'added',
+    order: 'desc',
+    seed: 0,
+    albumKey,
+  };
+}
+
+interface StartPagedQueueOptions {
+  descriptor: QueueSourceDescriptor;
+  /** Source offset of the page containing the selected track. */
+  pageOffset: number;
+  /** Index within that page when `trackId` is not supplied. */
+  startIndex: number;
+  label: string;
+  emptyMessage: string;
+  /** Music id of the clicked track, located in the fetched page. */
+  trackId?: number;
+}
+
+/** Start a lazily refilled queue from one source page. */
+async function startPagedQueue(
+  options: StartPagedQueueOptions,
+): Promise<void> {
+  if (!state.nativePlaybackEnabled) return;
+  const limit = Math.max(1, Math.floor(state.pageSize));
+  const token = cancelPendingPlayAll();
+  try {
+    const page = await fetchQueuePage(
+      options.descriptor,
+      options.pageOffset,
+      limit,
+      new AbortController().signal,
+    );
+    if (token !== playAllToken) return;
+    if (page.tracks.length === 0) {
+      showError(options.emptyMessage);
+      return;
+    }
+    let startIndex = options.startIndex;
+    if (options.trackId !== undefined) {
+      const matched = page.tracks.findIndex(
+        (track) => track.musicId === options.trackId,
+      );
+      if (matched < 0) {
+        showError('The selected track is no longer available.');
+        return;
+      }
+      startIndex = matched;
+    }
+    startIndex = Math.min(
+      Math.max(Math.trunc(startIndex), 0),
+      page.tracks.length - 1,
+    );
+    const source = createQueueSource(
+      options.descriptor,
+      {
+        requested: limit,
+        received: page.sourceCount ?? page.tracks.length,
+        total: page.total,
+        libraryVersion: page.libraryVersion,
+      },
+      options.pageOffset,
+    );
+    player.playAll(source, page.tracks, startIndex, options.label);
+  } catch (error) {
+    if (token === playAllToken) showError(describe(error));
+  }
 }
 
 function updatePlayAllButton(): void {
@@ -2107,38 +2223,41 @@ async function loadAlbumTracks(
 async function playAlbumNatively(
   album: AlbumSummary,
   query: string | null = null,
+  index = 0,
+  trackId?: number,
 ): Promise<void> {
-  cancelPendingPlayAll();
-  try {
-    const response = await loadAlbumTracks(album.key, query ?? '');
-    const tracks = query
-      ? response.tracks.filter((track) => track.matches)
-      : response.tracks;
-    if (tracks.length === 0) {
-      showError('No tracks in this album match the current search.');
-      return;
-    }
-    player.playTracks(
-      tracks.map((track) =>
-        playerTrackFromTrack(
-          track,
-          album.key,
-          response.album,
-          response.artist,
-        ),
-      ),
-      0,
-      `album “${album.album}”`,
-    );
-  } catch (error) {
-    showError(describe(error));
-  }
+  const pageOffset = pageStartForIndex(index);
+  await startPagedQueue({
+    descriptor: albumQueueDescriptor(album.key, query),
+    pageOffset,
+    startIndex: index - pageOffset,
+    trackId,
+    label: `album “${album.album}”`,
+    emptyMessage: query
+      ? 'No tracks in this album match the current search.'
+      : 'No tracks were found for this album.',
+  });
 }
 
-/** Append a track without interrupting the current queue. */
-function appendTrackToQueue(track: PlayerTrack): void {
-  cancelPendingPlayAll();
-  player.appendTrack(track);
+async function playAlbumTrackFromContext(
+  context: AlbumTrackContext,
+  track: Track,
+  index: number,
+): Promise<void> {
+  const pageOffset = pageStartForIndex(index);
+  await startPagedQueue({
+    descriptor: albumQueueDescriptor(
+      context.albumKey,
+      context.playbackQuery,
+    ),
+    pageOffset,
+    startIndex: index - pageOffset,
+    trackId: track.id,
+    label: `album “${context.album}”`,
+    emptyMessage: context.playbackQuery
+      ? 'No tracks in this album match the current search.'
+      : 'No tracks were found for this album.',
+  });
 }
 
 function handlePlayLink(
@@ -2441,6 +2560,17 @@ function currentUrl(): string {
   return `${location.pathname}${location.search}`;
 }
 
+/**
+ * Compare only the search/filter portion of a URL. An album path is a modal
+ * overlay on the underlying listing, so moving between `/` and `/album/<key>`
+ * with the same query is not a filter change.
+ */
+function filterStateUrl(url: string): string {
+  const parsed = new URL(url, window.location.origin);
+  const pathname = isAlbumPath(parsed.pathname) ? '/' : parsed.pathname;
+  return `${pathname}${parsed.search}`;
+}
+
 function buildFilterParams(): URLSearchParams {
   const params = new URLSearchParams();
   if (state.q) params.set('q', state.q);
@@ -2552,7 +2682,9 @@ function handlePopState(): void {
   if (searchDialog.open) closeSearchDialog();
 
   const url = currentUrl();
-  const filtersChanged = url !== lastSyncedUrl;
+  const filtersChanged =
+    lastSyncedUrl === '' ||
+    filterStateUrl(url) !== filterStateUrl(lastSyncedUrl);
   lastSyncedUrl = url;
 
   if (filtersChanged) {
@@ -3899,6 +4031,7 @@ async function loadPlaylistTracks(
 }
 
 function playlistTrackRow(
+  playlist: PlaylistSummary,
   track: PlaylistTrack,
   index: number,
 ): HTMLElement {
@@ -3907,8 +4040,8 @@ function playlistTrackRow(
     playbackActionsAvailable() &&
     state.nativePlaybackEnabled;
   const titleRow = el('span', { class: 'track-title-row' });
-  if (canPlay) {
-    const item = playlistPlayerTrack(track);
+  if (canPlay && track.musicId !== null) {
+    const musicId = track.musicId;
     const play = el(
       'button',
       {
@@ -3920,7 +4053,7 @@ function playlistTrackRow(
       playIcon(),
     );
     play.addEventListener('click', (event) => {
-      if (item) handlePlayLink(event, () => appendTrackToQueue(item));
+      handlePlayLink(event, () => playPlaylist(playlist, index, musicId));
     });
     titleRow.append(play);
   }
@@ -3997,7 +4130,7 @@ function renderPlaylistDetail(): void {
     );
     play.addEventListener('click', () => {
       player.keepQueueOpen();
-      playPlaylist(playlist, 0);
+      void playPlaylist(playlist, 0);
     });
     actions.push(play);
   }
@@ -4082,7 +4215,7 @@ function renderPlaylistDetail(): void {
 
   const list = el('ol', { class: 'track-list' });
   state.playlistTracks.forEach((track, index) => {
-    list.append(playlistTrackRow(track, index));
+    list.append(playlistTrackRow(playlist, track, index));
   });
 
   playlistView.hidden = false;
@@ -4108,46 +4241,27 @@ function renderPlaylistDetail(): void {
   updatePlayAllButton();
 }
 
-function playPlaylist(playlist: PlaylistSummary, startIndex: number): void {
+async function playPlaylist(
+  playlist: PlaylistSummary,
+  startRowIndex: number,
+  trackId?: number,
+): Promise<void> {
   if (!state.nativePlaybackEnabled) return;
   if (!state.session.authenticated) {
-    state.pendingPlayAction = () => playPlaylist(playlist, startIndex);
+    state.pendingPlayAction = () =>
+      playPlaylist(playlist, startRowIndex, trackId);
     openLoginDialog();
     return;
   }
-  const queue: PlayerTrack[] = [];
-  let queueStart = 0;
-  state.playlistTracks.forEach((track, index) => {
-    const item = playlistPlayerTrack(track);
-    if (!item) return;
-    if (index < startIndex) queueStart += 1;
-    queue.push(item);
+  const pageOffset = pageStartForIndex(startRowIndex);
+  await startPagedQueue({
+    descriptor: playlistQueueDescriptor(playlist.id),
+    pageOffset,
+    startIndex: startRowIndex - pageOffset,
+    trackId,
+    label: `playlist “${playlist.name}”`,
+    emptyMessage: 'This playlist has no natively playable tracks.',
   });
-  if (queue.length === 0) {
-    showError('This playlist has no natively playable tracks.');
-    return;
-  }
-  cancelPendingPlayAll();
-  const descriptor = {
-    mode: 'tracks' as const,
-    q: '',
-    sort: 'added' as const,
-    order: 'desc' as const,
-    seed: 0,
-    playlistId: playlist.id,
-  };
-  const source = createQueueSource(descriptor, {
-    requested: state.playlistTracks.length,
-    received: state.playlistTracks.length,
-    total: state.playlistTotal,
-    libraryVersion: state.serverVersion ?? 0,
-  });
-  player.playAll(
-    source,
-    queue,
-    Math.min(queueStart, queue.length - 1),
-    `playlist “${playlist.name}”`,
-  );
 }
 
 async function playPlaylistFromCard(
@@ -4165,36 +4279,13 @@ async function playPlaylistFromCard(
 
   button.disabled = true;
   try {
-    const response = await api.playlistTracks(
-      playlist.id,
-      0,
-      state.pageSize,
-    );
-    const queue = response.tracks
-      .map((track) => playlistPlayerTrack(track))
-      .filter((track): track is PlayerTrack => track !== null);
-    if (queue.length === 0) {
-      showError('This playlist has no natively playable tracks.');
-      return;
-    }
-    const descriptor = {
-      mode: 'tracks' as const,
-      q: '',
-      sort: 'added' as const,
-      order: 'desc' as const,
-      seed: 0,
-      playlistId: playlist.id,
-    };
-    const source = createQueueSource(descriptor, {
-      requested: state.pageSize,
-      received: response.tracks.length,
-      total: response.total,
-      libraryVersion: state.serverVersion ?? 0,
+    await startPagedQueue({
+      descriptor: playlistQueueDescriptor(playlist.id),
+      pageOffset: 0,
+      startIndex: 0,
+      label: `playlist “${playlist.name}”`,
+      emptyMessage: 'This playlist has no natively playable tracks.',
     });
-    cancelPendingPlayAll();
-    player.playAll(source, queue, 0, `playlist “${playlist.name}”`);
-  } catch (error) {
-    showError(describe(error));
   } finally {
     button.disabled = false;
   }
@@ -4921,7 +5012,7 @@ async function openAlbumFromTrack(track: TrackSummary): Promise<void> {
   }
 }
 
-function renderTrackResult(track: TrackSummary): HTMLElement {
+function renderTrackResult(track: TrackSummary, index: number): HTMLElement {
   const openLabel = `Open ${track.album} by ${track.albumArtist}`;
 
   const coverButton = el(
@@ -4989,8 +5080,24 @@ function renderTrackResult(track: TrackSummary): HTMLElement {
       )
     : null;
   play?.addEventListener('click', (event) => {
+    const descriptor: QueueSourceDescriptor = {
+      mode: 'tracks',
+      q: state.q,
+      sort: state.sort,
+      order: state.order,
+      seed: state.seed,
+    };
+    const label = state.q.trim() ? 'all matching tracks' : 'all tracks';
+    const pageOffset = pageStartForIndex(index);
     handlePlayLink(event, () =>
-      appendTrackToQueue(playerTrackFromSummary(track)),
+      startPagedQueue({
+        descriptor,
+        pageOffset,
+        startIndex: index - pageOffset,
+        trackId: track.id,
+        label,
+        emptyMessage: 'No tracks were found for this search.',
+      }),
     );
   });
 
@@ -5724,6 +5831,8 @@ function renderDialog(
           albumRegions: album.regions,
           commonGenres,
           commonRegions,
+          playbackTracks: visibleTracks,
+          playbackQuery: playQuery,
         },
         query && !showAllTracks
           ? 'No tracks in this album match this search.'
@@ -5886,6 +5995,7 @@ function renderTrackRow(
 ): HTMLElement {
   const titleRow: Array<Node | string> = [];
   if (playbackActionsAvailable()) {
+    const startIndex = context.playbackTracks.indexOf(track);
     const playLink = el(
       'a',
       {
@@ -5899,15 +6009,9 @@ function renderTrackRow(
       playIcon(),
     );
     playLink.addEventListener('click', (event) => {
+      if (startIndex < 0) return;
       handlePlayLink(event, () =>
-        appendTrackToQueue(
-          playerTrackFromTrack(
-            track,
-            context.albumKey,
-            context.album,
-            context.artist,
-          ),
-        ),
+        playAlbumTrackFromContext(context, track, startIndex),
       );
     });
     titleRow.push(playLink);
@@ -6210,8 +6314,23 @@ function submitSearch(): void {
   closeSearchDialog();
 }
 
+/** Keep sticky sidebars clear of a wrapped header. */
+function syncHeaderHeight(): void {
+  const header = document.querySelector<HTMLElement>('.site-header');
+  if (!header) return;
+  document.documentElement.style.setProperty(
+    '--header-height',
+    `${header.getBoundingClientRect().height}px`,
+  );
+  player.syncViewport();
+}
+
 function bindEvents(): void {
   window.addEventListener('popstate', handlePopState);
+  window.addEventListener('resize', syncHeaderHeight);
+  const header = document.querySelector<HTMLElement>('.site-header');
+  if (header) new ResizeObserver(syncHeaderHeight).observe(header);
+  syncHeaderHeight();
 
   shareSearchButton.addEventListener('click', () => {
     void shareLink({

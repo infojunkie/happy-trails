@@ -94,18 +94,20 @@ design and current status.
   page from being hidden at a track boundary on Android. Play controls are
   always shown; clicking one while signed out opens the sign-in dialog and
   continues to playback after a successful login. The footer appears once a
-  session is established and playback starts. Album Play queues the album and
-  reads **Play**. A track Play appends just that track to the play queue
-  without interrupting active playback or resuming a paused player; it starts
-  the track only when the queue is empty, playback has finished, or the
-  current track failed. A paused player keeps its current track, position,
-  and pause state. This applies to the album dialog, track results, and
-  playlist rows. Every queue change shows a transient toast at the bottom of
-  the screen,
-  above the player bar and any open dialog, naming the appended track or the
-  album, playlist, artist, pin, or Play all context when the queue is
-  replaced; it clears itself after four seconds and repeated actions reuse the
-  same toast. The
+  session is established and playback starts. Album Play starts the paged
+  album queue from track 1 and reads **Play**. A track Play in the album
+  dialog, playlist detail, or Tracks results replaces the queue with that
+  view's paged queue — the album, the playlist, or the matching results — and
+  starts playing at the clicked track. When the clicked track is beyond the
+  first page, the page containing it is fetched and the queue starts there,
+  keeping the page's earlier tracks as history. Album/playlist Play and track
+  clicks queue at most `PAGE_SIZE` tracks and refill lazily as playback
+  advances. Replacement always starts playing immediately. Every queue change
+  shows a transient toast at the bottom of the screen,
+  above the player bar and any open dialog, naming the album, playlist,
+  artist, pin, or Play all context;
+  it clears itself after four seconds and repeated actions reuse the same
+  toast. The
   queue supports
   removing, reordering, clearing, and click-to-play, keeps the playing row
   scrolled into view (centered where possible) as tracks change, advances
@@ -125,7 +127,8 @@ design and current status.
   matching album; in Tracks mode it queues the matching tracks. The visible
   queue stays at `PAGE_SIZE` items (48 by default), fetching more from the
   original query as playback
-  advances and dropping played history at each refill. The source keeps its own
+  advances and dropping played history at each refill. Album and playlist
+  Play use the same paged window. The source keeps its own
   query, sort, and mode even if the visible search changes, and survives a page
   reload until another Play action replaces it.
 - A **view switch** at the right of the results header offers **Grid**,
@@ -1170,9 +1173,10 @@ Play controls on album cards, the album dialog, and track rows start native
 playback. They are always shown; while signed out, clicking one opens the
 sign-in dialog and starts the pending playback after a successful login. The
 footer appears once signed in and playing. The stream endpoint independently
-returns `401` without a session. Album Play queues the whole album. A track
-Play appends just that track to the play queue without interrupting active
-playback, or starts it when nothing is playing.
+returns `401` without a session. Album and playlist Play start their paged
+queues from the first track. A track Play starts the same queue from the
+clicked track (fetching its page when it is beyond the first page) and always
+starts playing.
 Ctrl/Cmd-click (or a middle-click) on a Play link opens the Audio Station
 handoff instead. The album dialog also shows a secondary **Audio Station** link
 when the fallback is enabled, and an unplayable track's error state links to

@@ -260,7 +260,7 @@ test('Play all queues the full result set in Tracks and Albums modes', async ({
   await expect(titles.first()).toHaveText('Come Together');
 });
 
-test('Play all refills from the original query; manual playback clears the source', async ({
+test('Play all refills from the original query; another Play action replaces the source', async ({
   page,
 }) => {
   test.setTimeout(60_000);
@@ -308,7 +308,7 @@ test('Play all refills from the original query; manual playback clears the sourc
   ).toHaveText(before[36] ?? '');
   await expect(page.locator('#player-title')).toHaveText(before[36] ?? '');
 
-  // Starting an album instead drops the Play all source.
+  // Starting an album replaces the Play all source with an album source.
   await page.locator('#mode-albums').click();
   await submitSearch(page, 'album:"abbey road"');
   await albumCard(page, 'Abbey Road').first().locator('.album-play').click();
@@ -318,10 +318,14 @@ test('Play all refills from the original query; manual playback clears the sourc
     .poll(() =>
       page.evaluate(() => {
         const raw = localStorage.getItem('happy-trails.player');
-        return raw ? Boolean(JSON.parse(raw).source) : false;
+        if (!raw) return null;
+        const source = JSON.parse(raw).source as
+          | { descriptor?: { albumKey?: string } }
+          | undefined;
+        return source?.descriptor?.albumKey ?? null;
       }),
     )
-    .toBe(false);
+    .not.toBeNull();
 });
 
 test('Play controls are visible while signed out and continue after sign-in', async ({
@@ -518,7 +522,7 @@ test('player keyboard shortcuts work and stay out of the search field', async ({
   );
 });
 
-test('track Play starts playback when the queue is empty and keeps the dialog open', async ({
+test('track Play starts the album queue at the clicked track and keeps the dialog open', async ({
   page,
 }) => {
   await signIn(page);
@@ -533,9 +537,9 @@ test('track Play starts playback when the queue is empty and keeps the dialog op
 
   await expect(page.locator('#album-dialog')).toBeVisible();
   await expect(page.locator('#player-title')).toHaveText('Something');
-  await expect(page.locator('#player-queue-count')).toHaveText('1');
+  await expect(page.locator('#player-queue-count')).toHaveText('5');
   const toast = page.locator('#toast');
-  await expect(toast).toHaveText('Added “Something” to the play queue');
+  await expect(toast).toHaveText('Playing album “Abbey Road”');
   await expect(toast).toBeVisible();
   // The popover sits in the top layer, above the open modal dialog.
   await expect
@@ -550,7 +554,13 @@ test('track Play starts playback when the queue is empty and keeps the dialog op
   await page.locator('#player-queue-toggle').click();
   await expect(
     page.locator('#player-queue-list .player-queue-title'),
-  ).toHaveText(['Something']);
+  ).toHaveText([
+    'Come Together',
+    'Something',
+    'While My Guitar Gently Weeps',
+    "Maxwell's Silver Hammer",
+    'Come Together (Take 1)',
+  ]);
   await expect(
     page.locator(
       '#player-queue-list .player-queue-item[aria-current="true"] .player-queue-title',
@@ -558,7 +568,7 @@ test('track Play starts playback when the queue is empty and keeps the dialog op
   ).toHaveText('Something');
 });
 
-test('track Play while paused only queues and stays paused', async ({
+test('track Play while paused replaces the queue and starts playing', async ({
   page,
 }) => {
   await signIn(page);
@@ -585,20 +595,17 @@ test('track Play while paused only queues and stays paused', async ({
     .locator('.track-play')
     .click();
 
-  // The track is queued, but the paused track and position are untouched.
-  await expect(page.locator('#player-queue-count')).toHaveText('6');
-  await expect(page.locator('#player-title')).toHaveText('Come Together');
+  await expect(page.locator('#player-queue-count')).toHaveText('5');
+  await expect(page.locator('#player-title')).toHaveText('Something');
   await expect(page.locator('#player-toggle')).toHaveAttribute(
     'aria-label',
-    'Play',
+    'Pause',
   );
-  await expect(page.locator('#toast')).toHaveText(
-    'Added “Something” to the play queue',
-  );
-  await expect.poll(() => audioPlaying(page)).toBe(false);
+  await expect(page.locator('#toast')).toHaveText('Playing album “Abbey Road”');
+  await expect.poll(() => audioPlaying(page)).toBe(true);
 });
 
-test('track Play in the album dialog appends while playback continues', async ({
+test('track Play in the album dialog replaces the queue at the clicked track', async ({
   page,
 }) => {
   await signIn(page);
@@ -622,15 +629,13 @@ test('track Play in the album dialog appends while playback continues', async ({
     .click();
 
   await expect(page.locator('#album-dialog')).toBeVisible();
-  await expect(page.locator('#player-queue-count')).toHaveText('6');
-  await expect(page.locator('#player-title')).toHaveText('Come Together');
-  await expect(page.locator('#toast')).toHaveText(
-    'Added “Something” to the play queue',
-  );
+  await expect(page.locator('#player-queue-count')).toHaveText('5');
+  await expect(page.locator('#player-title')).toHaveText('Something');
+  await expect(page.locator('#toast')).toHaveText('Playing album “Abbey Road”');
   await expect.poll(() => audioPlaying(page)).toBe(true);
 });
 
-test('track Play in track results appends while playback continues', async ({
+test('track Play in track results replaces the queue and starts from the clicked track', async ({
   page,
 }) => {
   await signIn(page);
@@ -647,16 +652,71 @@ test('track Play in track results appends while playback continues', async ({
   await expect(page.locator('#toast')).toHaveText('Playing all tracks');
   await expect.poll(() => audioPlaying(page)).toBe(true);
 
-  await page.locator('.track-result .track-play').first().click();
-  await expect(page.locator('#player-queue-count')).toHaveText('49');
-  await expect(page.locator('#player-title')).toHaveText(firstTitle);
-  await expect(page.locator('#toast')).toHaveText(
-    `Added “${firstTitle}” to the play queue`,
-  );
+  const secondTitle = await page
+    .locator('.track-result-title')
+    .nth(1)
+    .innerText();
+  await page.locator('.track-result .track-play').nth(1).click();
+  await expect(page.locator('#player-queue-count')).toHaveText('48');
+  await expect(page.locator('#player-title')).toHaveText(secondTitle);
+  await expect(page.locator('#toast')).toHaveText('Playing all tracks');
   await expect.poll(() => audioPlaying(page)).toBe(true);
 });
 
-test('track Play in a playlist appends while playback continues', async ({
+test('track Play beyond the first page of track results uses the clicked page', async ({
+  page,
+}) => {
+  await signIn(page);
+  await routeAudio(page);
+  const playbackRequests: URL[] = [];
+  page.on('request', (request) => {
+    if (request.url().includes('/api/playback/tracks')) {
+      playbackRequests.push(new URL(request.url()));
+    }
+  });
+
+  await page.goto('/?view=tracks');
+  await expect(page.locator('.track-result').first()).toBeVisible();
+  await page.locator('#load-more').click();
+  await expect(page.locator('.track-result')).toHaveCount(96);
+
+  const pageTwoFirstTitle = await page
+    .locator('.track-result-title')
+    .nth(48)
+    .innerText();
+  const clickedTitle = await page
+    .locator('.track-result-title')
+    .nth(50)
+    .innerText();
+  await page.locator('.track-result .track-play').nth(50).click();
+
+  await expect(page.locator('#player-title')).toHaveText(clickedTitle);
+  await expect(page.locator('#player-queue-count')).toHaveText('48');
+  await expect(page.locator('#toast')).toHaveText('Playing all tracks');
+  await expect.poll(() => audioPlaying(page)).toBe(true);
+  await expect
+    .poll(() =>
+      playbackRequests.some(
+        (request) =>
+          request.searchParams.get('mode') === 'tracks' &&
+          request.searchParams.get('offset') === '48' &&
+          request.searchParams.get('limit') === '48',
+      ),
+    )
+    .toBe(true);
+
+  await page.locator('#player-queue-toggle').click();
+  await expect(
+    page.locator('#player-queue-list .player-queue-title').first(),
+  ).toHaveText(pageTwoFirstTitle);
+  await expect(
+    page.locator(
+      '#player-queue-list .player-queue-item[aria-current="true"] .player-queue-title',
+    ),
+  ).toHaveText(clickedTitle);
+});
+
+test('track Play in a playlist replaces the queue and starts from the clicked track', async ({
   page,
 }) => {
   await signIn(page);
@@ -670,14 +730,201 @@ test('track Play in a playlist appends while playback continues', async ({
     'Playing playlist “Boogie Nite”',
   );
   await expect.poll(() => audioPlaying(page)).toBe(true);
-  const playingTitle = await page.locator('#player-title').innerText();
 
   await card.locator('.playlist-open').click();
   await expect(page.locator('.playlist-view .track-play').first()).toBeVisible();
-  await page.locator('.playlist-view .track-play').first().click();
-  await expect(page.locator('#player-queue-count')).toHaveText('4');
-  await expect(page.locator('#player-title')).toHaveText(playingTitle);
+  await page.locator('.playlist-view .track-play').nth(1).click();
+  await expect(page.locator('#player-queue-count')).toHaveText('3');
+  await expect(page.locator('#player-title')).toHaveText('Something');
+  await expect(page.locator('#toast')).toHaveText(
+    'Playing playlist “Boogie Nite”',
+  );
   await expect.poll(() => audioPlaying(page)).toBe(true);
+});
+
+test('track Play in a filtered album queues only the matching tracks', async ({
+  page,
+}) => {
+  await signIn(page);
+  await routeAudio(page);
+  await page.goto(
+    `/?q=${encodeURIComponent('composer:"George Harrison"')}`,
+  );
+  await albumCard(page, 'Abbey Road').first().locator('.album-title').click();
+  await expect(page.locator('#album-dialog')).toBeVisible();
+  await expect(page.locator('#album-dialog .track-title')).toHaveText([
+    'Something',
+    'While My Guitar Gently Weeps',
+  ]);
+
+  await page
+    .locator('#album-dialog .track-row')
+    .filter({ has: page.locator('.track-title', { hasText: /^While My Guitar/ }) })
+    .locator('.track-play')
+    .click();
+
+  await expect(page.locator('#album-dialog')).toBeVisible();
+  await expect(page.locator('#player-queue-count')).toHaveText('2');
+  await expect(page.locator('#player-title')).toHaveText(
+    'While My Guitar Gently Weeps',
+  );
+  await expect(page.locator('#toast')).toHaveText('Playing album “Abbey Road”');
+  await expect.poll(() => audioPlaying(page)).toBe(true);
+
+  await page.locator('#album-dialog .dialog-close').click();
+  await page.locator('#player-queue-toggle').click();
+  await expect(
+    page.locator('#player-queue-list .player-queue-title'),
+  ).toHaveText(['Something', 'While My Guitar Gently Weeps']);
+});
+
+test('album Play and track Play use page-size windows', async ({ page }) => {
+  await signIn(page);
+  await routeAudio(page);
+  const tracks = Array.from({ length: 60 }, (_value, index) => ({
+    id: 5000 + index,
+    title: `Track ${index + 1}`,
+    artist: 'The Beatles',
+    artists: ['The Beatles'],
+    albumArtist: 'The Beatles',
+    composer: null,
+    composers: [],
+    matches: true,
+    sourceAlbum: 'Abbey Road',
+    genre: 'Rock',
+    genres: ['Rock'],
+    regions: [],
+    year: 1969,
+    track: index + 1,
+    disc: 1,
+    duration: 200,
+    bitrate: 320000,
+    frequency: 44100,
+    playable: true,
+  }));
+  await page.route(/\/api\/albums\/[^/]+\/tracks(?:\?.*)?$/, (route) =>
+    route.fulfill({
+      json: {
+        album: 'Abbey Road',
+        artist: 'The Beatles',
+        sourceAlbums: ['Abbey Road'],
+        tracks,
+      },
+    }),
+  );
+
+  await page.goto(`/?q=${encodeURIComponent('album:"abbey road"')}`);
+  await albumCard(page, 'Abbey Road').first().locator('.album-play').click();
+  await expect(page.locator('#player-title')).toHaveText('Track 1');
+  await expect(page.locator('#player-queue-count')).toHaveText('48');
+
+  await albumCard(page, 'Abbey Road').first().locator('.album-title').click();
+  await expect(page.locator('#album-dialog')).toBeVisible();
+  await expect(page.locator('#album-dialog .track-row')).toHaveCount(60);
+  await page
+    .locator('#album-dialog .track-row')
+    .filter({ has: page.locator('.track-title', { hasText: /^Track 51$/ }) })
+    .locator('.track-play')
+    .click();
+
+  await expect(page.locator('#player-title')).toHaveText('Track 51');
+  await expect(page.locator('#player-queue-count')).toHaveText('12');
+
+  await page.locator('#album-dialog .dialog-close').click();
+  await page.locator('#player-queue-toggle').click();
+  await expect(
+    page.locator('#player-queue-list .player-queue-title').first(),
+  ).toHaveText('Track 49');
+  await expect(
+    page.locator(
+      '#player-queue-list .player-queue-item[aria-current="true"] .player-queue-title',
+    ),
+  ).toHaveText('Track 51');
+});
+
+test('track Play in a paged playlist skips unindexed rows and starts on its page', async ({
+  page,
+}) => {
+  await signIn(page);
+  await routeAudio(page);
+  const tracks = Array.from({ length: 60 }, (_value, index) => ({
+    id: `music_${index + 1}`,
+    musicId: index === 49 ? null : 6000 + index,
+    title: `Track ${index + 1}`,
+    artist: 'The Beatles',
+    album: 'Abbey Road',
+    albumArtist: 'The Beatles',
+    albumKey: 'custom-abbey-road',
+    composer: null,
+    genres: [],
+    regions: [],
+    year: 1969,
+    track: index + 1,
+    disc: 1,
+    duration: 200,
+    playable: true,
+  }));
+  const playlist = {
+    id: 'playlist_shared_normal/boogie',
+    name: 'Boogie Nite',
+    library: 'shared',
+    type: 'normal',
+  };
+  const requests: URL[] = [];
+  await page.route(/\/api\/playlists\/.*\/tracks(?:\?.*)?$/, (route) => {
+    const url = new URL(route.request().url());
+    requests.push(url);
+    const offset = Number(url.searchParams.get('offset') ?? '0');
+    const limit = Number(url.searchParams.get('limit') ?? '48');
+    return route.fulfill({
+      json: {
+        playlist,
+        total: tracks.length,
+        offset,
+        limit,
+        tracks: tracks.slice(offset, offset + limit),
+      },
+    });
+  });
+
+  await page.goto('/?view=playlists');
+  const card = page.locator('.playlist-card', { hasText: 'Boogie Nite' }).first();
+  await expect(card).toBeVisible();
+  await card.locator('.playlist-open').click();
+  await expect(page.locator('.playlist-view .track-row')).toHaveCount(48);
+  await page.locator('#load-more').click();
+  await expect(page.locator('.playlist-view .track-row')).toHaveCount(60);
+
+  const target = page
+    .locator('.playlist-view .track-row')
+    .filter({ has: page.locator('.track-title', { hasText: /^Track 51$/ }) });
+  await target.locator('.track-play').click();
+
+  await expect(page.locator('#player-title')).toHaveText('Track 51');
+  await expect(page.locator('#player-queue-count')).toHaveText('11');
+  await expect(page.locator('#toast')).toHaveText(
+    'Playing playlist “Boogie Nite”',
+  );
+  await expect.poll(() => audioPlaying(page)).toBe(true);
+  await expect
+    .poll(() =>
+      requests.some(
+        (request) =>
+          request.searchParams.get('offset') === '48' &&
+          request.searchParams.get('limit') === '48',
+      ),
+    )
+    .toBe(true);
+
+  await page.locator('#player-queue-toggle').click();
+  await expect(
+    page.locator('#player-queue-list .player-queue-title').first(),
+  ).toHaveText('Track 49');
+  await expect(
+    page.locator(
+      '#player-queue-list .player-queue-item[aria-current="true"] .player-queue-title',
+    ),
+  ).toHaveText('Track 51');
 });
 
 test('queue changes keep an open play queue panel visible', async ({ page }) => {
@@ -692,14 +939,14 @@ test('queue changes keep an open play queue panel visible', async ({ page }) => 
   const panel = page.locator('#player-queue-panel');
   await expect(panel).toBeVisible();
 
-  // Appending from a track result keeps the panel open.
+  // Replacing the queue from a track result keeps the panel open.
   await page
     .locator('.track-result')
     .first()
     .evaluate((element) => element.scrollIntoView({ block: 'center' }));
   await page.locator('.track-result .track-play').first().click();
   await expect(panel).toBeVisible();
-  await expect(page.locator('#player-queue-count')).toHaveText('49');
+  await expect(page.locator('#player-queue-count')).toHaveText('48');
 
   // Resetting the queue with Play all keeps it open too.
   await page.locator('#play-all').click();

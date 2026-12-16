@@ -11,6 +11,7 @@ import {
   type QueueSourceDescriptor,
   type QueueSourceState,
 } from './queueSource.js';
+import { fixedBottomPlacement } from './visualViewport.js';
 
 /** One queue entry. `musicId` is the id consumed by `/api/stream/:id`. */
 export interface PlayerTrack {
@@ -51,13 +52,10 @@ export type QueuePageFetcher = (
 ) => Promise<QueuePage>;
 
 /**
- * One queue change worth confirming in the app UI. Appends carry the track
- * title; replacements carry the caller's context label, such as
- * `album “Kind of Blue”`.
+ * One queue replacement worth confirming in the app UI. Carries the caller's
+ * context label, such as `album “Kind of Blue”`.
  */
 export interface QueueNotice {
-  action: 'append' | 'replace';
-  title: string;
   label: string;
 }
 
@@ -209,6 +207,31 @@ const queueClose = $<HTMLButtonElement>('#player-queue-close');
 const clearButton = $<HTMLButtonElement>('#player-clear');
 const audioHost = $('#player-audio');
 
+/** Pin the footer to the visible viewport when browser chrome/overflow insets it. */
+function syncPlayerViewport(): void {
+  const viewport = window.visualViewport;
+  if (!viewport) return;
+  const placement = fixedBottomPlacement({
+    layoutWidth: window.innerWidth,
+    layoutHeight: window.innerHeight,
+    offsetLeft: viewport.offsetLeft,
+    offsetTop: viewport.offsetTop,
+    width: viewport.width,
+    height: viewport.height,
+  });
+  if (placement.adjusted) {
+    footer.style.left = `${placement.left}px`;
+    footer.style.right = 'auto';
+    footer.style.width = `${placement.width}px`;
+    footer.style.bottom = `${placement.bottom}px`;
+  } else {
+    footer.style.removeProperty('left');
+    footer.style.removeProperty('right');
+    footer.style.removeProperty('width');
+    footer.style.removeProperty('bottom');
+  }
+}
+
 class Player {
   private queue: QueueItem[] = [];
   private currentUid: number | null = null;
@@ -324,6 +347,10 @@ class Player {
     });
 
     window.addEventListener('pagehide', () => this.save());
+    window.addEventListener('resize', syncPlayerViewport);
+    window.visualViewport?.addEventListener('resize', syncPlayerViewport);
+    window.visualViewport?.addEventListener('scroll', syncPlayerViewport);
+    syncPlayerViewport();
     document.addEventListener('visibilitychange', () => this.syncWakeLock());
     this.saveTimer = window.setInterval(() => {
       if (this.mode === 'playing') this.save();
@@ -438,52 +465,9 @@ class Player {
     this.keepQueueOpenForClick = true;
   }
 
-  /**
-   * Append a track without interrupting active playback or a paused player.
-   * The appended track starts immediately only when there is no paused
-   * playback to preserve; a paused player keeps its current track and
-   * position. An empty player can report mode `paused` before the session
-   * status resolves, so a current item distinguishes real paused playback.
-   */
-  appendTrack(track: PlayerTrack): void {
-    const item: QueueItem = { ...track, uid: ++this.uidSequence };
-    this.queue.push(item);
-
-    const pausedPlayback = this.mode === 'paused' && this.currentItem !== null;
-    const startAppended =
-      !pausedPlayback &&
-      this.mode !== 'playing' &&
-      this.mode !== 'loading';
-    if (startAppended) {
-      this.goToUid(item.uid, true);
-      this.save();
-    } else {
-      this.renderQueue();
-      this.renderState();
-      this.preloadNext();
-      this.save();
-    }
-    this.config.onQueueNotice({
-      action: 'append',
-      title: track.title,
-      label: '',
-    });
-  }
-
-  /** Replace the queue and start playing at `startIndex`. */
-  playTracks(
-    tracks: PlayerTrack[],
-    startIndex = 0,
-    label = '',
-  ): void {
-    this.cancelRefill();
-    this.source = null;
-    this.adoptQueue(tracks, startIndex);
-    this.save();
-    if (!this.currentItem) return;
-    if (!this.guardAuth()) return;
-    this.config.onQueueNotice({ action: 'replace', title: '', label });
-    this.startCurrent(0, true);
+  /** Re-pin the footer after layout changes that may expand the viewport. */
+  syncViewport(): void {
+    syncPlayerViewport();
   }
 
   /**
@@ -502,7 +486,7 @@ class Player {
     this.save();
     if (!this.currentItem) return;
     if (!this.guardAuth()) return;
-    this.config.onQueueNotice({ action: 'replace', title: '', label });
+    this.config.onQueueNotice({ label });
     this.startCurrent(0, true);
   }
 
@@ -1733,6 +1717,7 @@ class Player {
     footer.hidden = !visible;
     document.body.classList.toggle('player-visible', visible);
     if (!visible) return;
+    syncPlayerViewport();
 
     const playing = this.mode === 'playing' || this.mode === 'loading';
     toggleButton.textContent = playing ? '❚❚' : '▶';

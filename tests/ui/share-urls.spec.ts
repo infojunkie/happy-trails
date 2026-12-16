@@ -44,6 +44,40 @@ test('opening an album moves the search into an entity path', async ({
   await expect(page.locator('.dialog-title')).toHaveText('Abbey Road');
 });
 
+test('closing an album dialog keeps the underlying results and scroll position', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1000, height: 640 });
+  await page.goto('/?view=tracks');
+  await expect(page.locator('.track-result')).toHaveCount(48);
+
+  const trackListRequests: string[] = [];
+  page.on('request', (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === '/api/tracks') trackListRequests.push(request.url());
+  });
+
+  await page.evaluate(() => window.scrollTo(0, 1200));
+  const scrollBeforeOpen = await page.evaluate(() => window.scrollY);
+  expect(scrollBeforeOpen).toBeGreaterThan(0);
+
+  await page.locator('.track-result-title').nth(12).click();
+  await expect(page.locator('#album-dialog')).toBeVisible();
+  await expect(page.locator('.dialog-title')).not.toBeEmpty();
+  const scrollWhileOpen = await page.evaluate(() => window.scrollY);
+  expect(scrollWhileOpen).toBeGreaterThan(0);
+
+  await page.locator('#album-dialog .dialog-close').click();
+  await expect(page.locator('#album-dialog')).toBeHidden();
+  await expect(page).toHaveURL('/?view=tracks');
+
+  await expect
+    .poll(() => page.evaluate(() => window.scrollY))
+    .toBe(scrollWhileOpen);
+  await page.waitForTimeout(150);
+  expect(trackListRequests).toEqual([]);
+});
+
 test('a shared album URL opens the dialog and survives a reload', async ({
   page,
 }) => {

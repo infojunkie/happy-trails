@@ -22,6 +22,8 @@ export interface QueueSourceDescriptor {
   seed: number;
   /** When set, refills read this playlist instead of the track search. */
   playlistId?: string;
+  /** When set, refills read this album's tracks instead of the track search. */
+  albumKey?: string;
 }
 
 /** Serializable cursor for one Play all source. */
@@ -48,20 +50,23 @@ export interface QueuePageSummary {
   libraryVersion: number;
 }
 
-/** Build the initial source state from the first Play all page. */
+/** Build the initial source state from the page at `offset`. */
 export function createQueueSource(
   descriptor: QueueSourceDescriptor,
   page: QueuePageSummary,
+  offset = 0,
 ): QueueSourceState {
+  const nextOffset = Math.max(0, offset) + page.received;
+  const total = Math.max(page.total, nextOffset);
   return {
     descriptor,
-    nextOffset: page.received,
-    total: Math.max(page.total, page.received),
+    nextOffset,
+    total,
     libraryVersion: page.libraryVersion,
     exhausted:
       page.received === 0 ||
       page.received < page.requested ||
-      page.received >= page.total,
+      nextOffset >= total,
   };
 }
 
@@ -139,6 +144,18 @@ export function isStoredQueueSource(
   if (
     descriptor.playlistId !== undefined &&
     (typeof descriptor.playlistId !== 'string' || !descriptor.playlistId)
+  ) {
+    return false;
+  }
+  if (
+    descriptor.albumKey !== undefined &&
+    (typeof descriptor.albumKey !== 'string' || !descriptor.albumKey)
+  ) {
+    return false;
+  }
+  if (
+    descriptor.playlistId !== undefined &&
+    descriptor.albumKey !== undefined
   ) {
     return false;
   }

@@ -42,6 +42,52 @@ test('error banner lives in the sticky header and stays visible while scrolling'
   await expect(banner).toBeHidden();
 });
 
+test('header wraps instead of overflowing with a long account name', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 800, height: 1180 });
+  const login = await page.request.post('/api/session/login', {
+    data: {
+      username: 'kratib-with-a-very-long-account-name',
+      password: 'secret',
+    },
+  });
+  expect(login.ok()).toBeTruthy();
+  await page.goto('/');
+  await expect(page.locator('#session-button')).toContainText('kratib');
+
+  const layout = await page.evaluate(() => {
+    const session = document
+      .querySelector<HTMLElement>('#session-button')!
+      .getBoundingClientRect();
+    const header = document
+      .querySelector<HTMLElement>('.site-header')!
+      .getBoundingClientRect();
+    const controls = document
+      .querySelector<HTMLElement>('.header-controls')!
+      .getBoundingClientRect();
+    return {
+      viewportWidth: window.innerWidth,
+      scrollWidth: document.documentElement.scrollWidth,
+      headerRight: header.right,
+      controlsRight: controls.right,
+      sessionLeft: session.left,
+      sessionRight: session.right,
+      sessionTop: session.top,
+      sessionBottom: session.bottom,
+      headerBottom: header.bottom,
+    };
+  });
+
+  expect(layout.scrollWidth).toBeLessThanOrEqual(layout.viewportWidth);
+  expect(layout.headerRight).toBeLessThanOrEqual(layout.viewportWidth);
+  expect(layout.controlsRight).toBeLessThanOrEqual(layout.viewportWidth);
+  expect(layout.sessionLeft).toBeGreaterThanOrEqual(0);
+  expect(layout.sessionRight).toBeLessThanOrEqual(layout.viewportWidth);
+  expect(layout.sessionTop).toBeGreaterThanOrEqual(0);
+  expect(layout.sessionBottom).toBeLessThanOrEqual(layout.headerBottom);
+});
+
 test('tablet text inputs stay at 16px to avoid iOS focus zoom', async ({
   page,
 }) => {
