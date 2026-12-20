@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Offline index cache prototype</title>
+  </head>
+  <body>
+    <pre id="status">Starting…</pre>
+    <script type="module">
+      const status = document.querySelector('#status');
+      const params = new URLSearchParams(location.search);
+      const reuse = params.get('reuse') === '1';
+      window.__offlineResult = undefined;
+      window.__offlineProgress = [];
+      const worker = new Worker('/worker.mjs', { type: 'module' });
+      worker.onmessage = (event) => {
+        if (event.data.type === 'log') {
+          status.textContent += `\n${event.data.message}`;
+        } else if (event.data.type === 'progress') {
+          window.__offlineProgress.push(event.data);
+        } else if (event.data.type === 'result') {
+          window.__offlineResult = event.data.result;
+          status.textContent += `\n${JSON.stringify(event.data.result)}`;
+        }
+      };
+      worker.onerror = (event) => {
+        window.__offlineResult = { error: `worker error: ${event.message}` };
+      };
+      worker.postMessage({
+        fileName: 'happy-trails-index.sqlite',
+        url: '/index',
+        reuse,
+      });
+      window.__offlineWorker = worker;
+    </script>
+  </body>
+</html>

@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Offline connectivity prototype</title>
+  </head>
+  <body>
+    <h1>Offline connectivity prototype</h1>
+    <p id="shell-version">SHELL_VERSION</p>
+    <p id="state">checking</p>
+    <pre id="events"></pre>
+    <script>
+      const stateEl = document.querySelector('#state');
+      const eventsEl = document.querySelector('#events');
+      window.__events = [];
+      window.__state = 'checking';
+
+      const log = (event) => {
+        window.__events.push({ at: Date.now(), event });
+        eventsEl.textContent = window.__events
+          .map((entry) => `${entry.event}`)
+          .join('\n');
+      };
+
+      const setState = (next) => {
+        if (window.__state === next) return;
+        window.__state = next;
+        stateEl.textContent = next;
+        log(`state:${next}`);
+      };
+
+      async function probe() {
+        log('probe:start');
+        try {
+          const response = await fetch('/api/status', { cache: 'no-store' });
+          log(`probe:${response.status}`);
+          if (response.ok) setState('online');
+          else setState('offline');
+        } catch (error) {
+          log(`probe:error:${error.name}`);
+          setState('offline');
+        }
+      }
+
+      window.addEventListener('offline', () => {
+        log('window:offline');
+        setState('offline');
+        void probe();
+      });
+      window.addEventListener('online', () => {
+        log('window:online');
+        void probe();
+      });
+
+      window.__manualProbe = probe;
+      window.__navigatorOnLine = () => navigator.onLine;
+      window.__serviceWorkerReady = navigator.serviceWorker
+        ? navigator.serviceWorker.ready.then(() => true)
+        : Promise.resolve(false);
+
+      if (navigator.serviceWorker) {
+        void navigator.serviceWorker.register('/sw.js').then(() => {
+          log('sw:registered');
+        });
+      }
+
+      setInterval(() => void probe(), 500);
+      void probe();
+    </script>
+  </body>
+</html>
