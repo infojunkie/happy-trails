@@ -92,7 +92,7 @@ test('album cards and the dialog preserve artist punctuation and composer links'
     page
       .locator('.track-row', { hasText: "Maxwell's Silver Hammer" })
       .locator('.track-composer'),
-  ).toHaveCount(0);
+  ).toHaveText('Composer The Beatles');
 
   await comeTogether
     .locator('.composer-link', { hasText: 'John Lennon' })
@@ -100,6 +100,28 @@ test('album cards and the dialog preserve artist punctuation and composer links'
   await expect(page.locator('#album-dialog')).toBeHidden();
   await expect(page.locator('#search')).toHaveValue('composer:"John Lennon"');
   await expectSummaryFor(page, { q: 'composer:"John Lennon"' });
+});
+
+test('album dialog track Play follows the duration and composer lines always render', async ({
+  page,
+}) => {
+  await page.goto(`/?q=${encodeURIComponent('album:"abbey road"')}`);
+  await openAlbum(page, 'Abbey Road');
+
+  const row = page
+    .locator('#album-dialog .track-row', { hasText: 'Come Together' })
+    .first();
+  await expect(
+    row.locator('.track-actions > .track-duration + .track-play'),
+  ).toHaveCount(1);
+  await expect(row.locator('.track-title-row .track-play')).toHaveCount(0);
+
+  // A composer matching the artist is still shown.
+  await expect(
+    page
+      .locator('#album-dialog .track-row', { hasText: "Maxwell's Silver Hammer" })
+      .locator('.track-composer'),
+  ).toHaveText('Composer The Beatles');
 });
 
 test('album dialog deduplicates comments and lists artwork PDFs', async ({

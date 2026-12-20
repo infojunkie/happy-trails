@@ -23,7 +23,7 @@ import {
 } from '../shared/types.js';
 import { about } from './about.js';
 import { artwork, isPdfFilename } from './artwork.js';
-import { pins, resolvePinnedPlaylists } from './pins.js';
+import { filterPinsByQuery, pins, resolvePinnedPlaylists } from './pins.js';
 import { playlists } from './playlists.js';
 import { isPlayableAudioExtension } from './audio.js';
 import { parseArtists, parseComposers } from './artists.js';
@@ -95,6 +95,7 @@ export interface AppDependencies {
     | 'queryArtists'
     | 'queryAlbumTracks'
     | 'albumForKey'
+    | 'albumMatchesQuery'
     | 'sourceAlbumsFor'
     | 'coverPathFor'
     | 'serieKeysFor'
@@ -624,7 +625,17 @@ export function createApp(
         (key) => dependencies.library.albumForKey(key),
         refreshRequested(req.query.refresh),
       );
-      res.json(body);
+      const q = (stringParam(req.query.q) ?? '')
+        .slice(0, MAX_SEARCH_LENGTH)
+        .trim();
+      const filtered = q
+        ? filterPinsByQuery(body.pins, q, dependencies.library)
+        : body.pins;
+      res.json({
+        total: filtered.length,
+        allTotal: body.allTotal ?? body.total,
+        pins: filtered,
+      });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       console.error('[pins] could not list pins:', message);

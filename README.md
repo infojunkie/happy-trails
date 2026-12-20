@@ -38,18 +38,18 @@ design and current status.
   (including the labels) remain searchable.
 - An **Albums / Tracks / Artists / Playlists / Pins** switch in the header
   changes the result list; Pins is shown only while signed in. Track results
-  are compact rows with album artwork, title and artist, album name, the
-  track's own genre/region pills, duration, and (when signed in) a per-track
-  Play control. The mode is stored in the URL (`view=tracks`,
+  are compact rows with album artwork, title, clickable artist names, a
+  composer line when the tag exists, album name, the track's own
+  genre/region pills, duration, and (when signed in) a per-track Play control
+  after the duration. The mode is stored in the URL (`view=tracks`,
   `view=artists`, `view=playlists`, `view=pins`) and in browser history.
-- **Artists** appears in Albums and Tracks modes when the current album search
-  matches more than one parsed album artist. It aggregates the matching albums
-  by artist, sorted A–Z with Load more, and shows album-sized cards with the
-  artist name, album/track counts, and a Play action. Clicking a card appends
+- **Artists** is always available and aggregates the albums matched by the
+  current search by parsed album artist, sorted A–Z with Load more. It shows
+  album-sized cards with the artist name, album/track counts, and a Play
+  action, including single-artist and empty results. Clicking a card appends
   `artist:"<name>"` to the current search (wrapped in parentheses when needed)
   and switches back to Albums; Play queues the current search combined with the
-  artist. The tab is hidden in Playlists/Pins modes and when zero or one artist
-  matches.
+  artist.
 - Clicking the header title or icon returns to the default Albums listing:
   the query and facet selections are cleared, the mode switches back to
   Albums, the album view resets to the grid (and saves that as the view
@@ -61,9 +61,13 @@ design and current status.
   first, then shared playlists; signed-out visitors see shared playlists
   through the optional DSM service account. Cards show the name, ownership,
   and a **Play** action that starts the playlist queue. Opening a playlist
-  shows its tracks in the regular album-style rows with a **Play** action, a
-  **Load more** pager, and a `Showing X / Y tracks` count beside the playlist
-  title. While the playlist list is visible, it quietly refreshes in the
+  shows its tracks in album-style rows with the album name in its own column,
+  clickable artist and composer links (running their search and switching to
+  Albums), a composer line when the tag exists, a **Play** action after the
+  duration, a **Load more** pager, and a `Showing X / Y tracks` count beside
+  the playlist title. Clicking an album name opens its album dialog, or shows
+  an error when the album is not in the index. While the playlist list is
+  visible, it quietly refreshes in the
   background every minute and when the page becomes visible again; an open
   playlist detail is left alone to avoid disrupting the track list. Smart
   playlists show their translated query as a clickable control that fills the
@@ -76,12 +80,18 @@ design and current status.
   removed from the My/Shared sections below it.
 - **Pins** is a signed-in-only result mode. It reads the user's AudioStation
   pins and shows albums, artists, and genres in one album-card grid in pin
-  order. Album pins use the standard album card and open the album dialog.
-  Artist and genre pins run their translated search in Albums mode and have a
-  **Play** action that queues the matching albums. The visible Pins list
-  quietly refreshes every minute, when the page becomes visible again, and
-  when the library index version changes. Genre pins use the same
-  genre/region classification as the index. Folder, playlist, and
+  order. Search, active-filter chips, and the facet sidebar work in Pins mode
+  (sort is hidden): a pin is shown when its target intersects the current
+  search, including `genre:`/`region:`/`serie:` facet terms, evaluated in
+  album space. Album pins use the standard album card and open the album
+  dialog with the current search applied to its tracks (including the
+  matching/all tracks selector). Artist and genre pins run their translated
+  search in Albums mode, combined with the current search as
+  `(current) AND (pin query)`, and have a **Play** action that queues the
+  combined query. The summary shows `Showing N of M pins` while filtered.
+  The visible Pins list quietly refreshes every minute, when the page becomes
+  visible again, and when the library index version changes. Genre pins use
+  the same genre/region classification as the index. Folder, playlist, and
   recently-added pins are not shown in Pins; playlist pins appear only in the
   Playlists tab. Search pins are not
   supported because AudioStation does not currently expose that pin type.
@@ -94,7 +104,10 @@ design and current status.
   page from being hidden at a track boundary on Android. Play controls are
   always shown; clicking one while signed out opens the sign-in dialog and
   continues to playback after a successful login. The footer appears once a
-  session is established and playback starts. Album Play starts the paged
+  session is established and playback starts. Its metadata line has clickable
+  artist names (one per parsed artist; the search switches to Albums when
+  invoked from Playlists) and a clickable album name that opens the album
+  dialog; queue rows remain plain text. Album Play starts the paged
   album queue from track 1 and reads **Play**. A track Play in the album
   dialog, playlist detail, or Tracks results replaces the queue with that
   view's paged queue — the album, the playlist, or the matching results — and
@@ -222,7 +235,7 @@ design and current status.
   opens a collapsible **Help** dialog with **Keyboard shortcuts**, **Search
   syntax**, and **About Happy Trails** sections, including clickable examples,
   the package version with the index schema version (for example
-  `4.19.0 · schema 17`), package author/contributor links, and a
+  `4.19.0 · schema 18`), package author/contributor links, and a
   bug/feedback link.
 - Recent searches: the search dialog remembers the last
   `SEARCH_HISTORY_LIMIT` explicit searches (default 50) in the browser's
@@ -257,10 +270,10 @@ design and current status.
   last. **Random** hides the Order section and uses a seed stored in the URL
   (`sort=random&seed=…`), so Load more, Back/Forward, shared links, and Play all
   keep the same shuffle; selecting Random again reshuffles.
-- Album dialog with the full track list and duration.
-  Composer tags appear as a separate italic **Composer** line when they differ
-  from the track and album artists; each composer name is a link that runs a
-  top-level search. When a track has genre or region tags beyond the set shared
+- Album dialog with the full track list and duration. Each track's Play
+  control follows its duration. Composer tags appear as a separate italic
+  **Composer** line whenever the tag exists; each composer name is a link that
+  runs a top-level search. When a track has genre or region tags beyond the set shared
   by every track in the album, those specific tags appear as clickable pills
   under the track title, while the album header keeps the full union. When a
   search narrows the tracks, the dialog defaults to matching tracks and offers
@@ -1317,7 +1330,7 @@ Package metadata for Help → **About Happy Trails**, read from the repository's
 {
   "name": "happy-trails",
   "version": "4.4.0",
-  "schemaVersion": 17,
+  "schemaVersion": 18,
   "description": "Browse the Synology mediaserver music library.",
   "author": { "name": "Karim Ratib", "url": "https://karimratib.me/" },
   "contributors": [
@@ -1690,11 +1703,14 @@ short TTL; no playlist data is written to the index.
 ### `GET /api/pins`
 
 Returns the signed-in user's AudioStation pins for the Pins mode. Anonymous
-requests receive `401`.
+requests receive `401`. An optional `q` parameter filters pins whose target
+intersects the album search for `q` (including facet terms); `total` is the
+filtered count and `allTotal` is the unfiltered pin count.
 
 ```json
 {
   "total": 3,
+  "allTotal": 3,
   "pins": [
     {
       "id": "753",
@@ -1723,8 +1739,10 @@ recently-added pins are ignored here; playlist pins are exposed through
 `/api/playlists` instead. Album pins include their resolved album summary when
 the album is in the index; otherwise they carry a fallback search query.
 Artist and genre pins carry a query. Genre pins use the same genre/region split
-as the index, so region tags become `region:` terms. `refresh=1` bypasses the
-pin-list cache.
+as the index, so region tags become `region:` terms. With `q`, a resolved
+album pin is kept when its album key matches the album search, and
+query-based pins are kept when `(q) AND (pin query)` matches at least one
+album. `refresh=1` bypasses the pin-list cache.
 
 ### `GET /api/albums/:key/tracks`
 

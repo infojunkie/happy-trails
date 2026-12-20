@@ -424,6 +424,68 @@ test('album Play streams through the footer player with working transport', asyn
     .toBeCloseTo(0.4, 2);
 });
 
+test('player footer artist and album names are links; the queue stays plain', async ({
+  page,
+}) => {
+  await signIn(page);
+  await routeAudio(page);
+  await page.goto(`/?q=${encodeURIComponent('album:"abbey road"')}`);
+  const card = albumCard(page, 'Abbey Road').first();
+  await expect(card).toBeVisible();
+  await card.locator('.album-play').click();
+  await expect(page.locator('#player-title')).toHaveText('Come Together');
+  await expect.poll(() => audioPlaying(page)).toBe(true);
+
+  const subtitleLinks = page.locator('#player-subtitle .player-link');
+  await expect(subtitleLinks).toHaveText(['The Beatles', 'Abbey Road']);
+
+  // Queue rows stay plain text with no links.
+  await page.locator('#player-queue-toggle').click();
+  await expect(
+    page.locator('#player-queue-list .player-queue-artist').first(),
+  ).toContainText('The Beatles · Abbey Road');
+  await expect(page.locator('#player-queue-list .player-link')).toHaveCount(0);
+  await page.locator('#player-queue-toggle').click();
+
+  // Album opens the album dialog.
+  await page
+    .locator('#player-subtitle .player-link', { hasText: 'Abbey Road' })
+    .click();
+  await expect(page.locator('#album-dialog .dialog-title')).toHaveText(
+    'Abbey Road',
+  );
+  await page.locator('#album-dialog .dialog-close').click();
+  await expect(page.locator('#album-dialog')).toBeHidden();
+
+  // Artist runs the artist search in the current mode.
+  await page
+    .locator('#player-subtitle .player-link', { hasText: 'The Beatles' })
+    .click();
+  await expect(page.locator('#mode-albums')).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await expect(page.locator('#search-trigger')).toHaveValue(
+    'artist:"The Beatles"',
+  );
+
+  // Multi-artist credits produce one clickable link per parsed artist.
+  await page.goto(`/?q=${encodeURIComponent('album:"abbey road"')}`);
+  await card.locator('.album-title').click();
+  const guitar = page
+    .locator('#album-dialog .track-row', { hasText: 'While My Guitar Gently Weeps' })
+    .first();
+  await guitar.locator('.track-play').click();
+  await expect(page.locator('#player-title')).toHaveText(
+    'While My Guitar Gently Weeps',
+  );
+  await expect(page.locator('#player-subtitle .player-link')).toHaveText([
+    'The Beatles',
+    'Eric Clapton',
+    'Abbey Road',
+  ]);
+});
+
 test('resuming after a pause rewinds two seconds', async ({ page }) => {
   await signIn(page);
   await routeAudio(page);
@@ -852,10 +914,12 @@ test('track Play in a paged playlist skips unindexed rows and starts on its page
     musicId: index === 49 ? null : 6000 + index,
     title: `Track ${index + 1}`,
     artist: 'The Beatles',
+    artists: ['The Beatles'],
     album: 'Abbey Road',
     albumArtist: 'The Beatles',
     albumKey: 'custom-abbey-road',
     composer: null,
+    composers: [],
     genres: [],
     regions: [],
     year: 1969,

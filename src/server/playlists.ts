@@ -7,6 +7,7 @@ import type {
   PlaylistsResponse,
 } from '../shared/types.js';
 import { isPlayableAudioExtension } from './audio.js';
+import { parseArtists, parseComposers } from './artists.js';
 import { config } from './config.js';
 import { loadMusicIdsForSharePaths } from './db.js';
 import {
@@ -291,15 +292,18 @@ function playlistTrack(
   const album =
     rawAlbum === '(Unknown Album)' ? rawAlbum : normalizeAlbumName(rawAlbum);
   const tags = splitTrackTags(tag.genre ?? null);
+  const composer = tag.composer?.trim() || null;
   return {
     id: song.id,
     musicId: musicIds.get(song.path) ?? null,
     title: song.title,
     artist,
+    artists: parseArtists(artist),
     album,
     albumArtist,
     albumKey: albumKey(album, albumArtist),
-    composer: tag.composer?.trim() || null,
+    composer,
+    composers: parseComposers(composer),
     genres: tags.genres,
     regions: tags.regions,
     year: Number.isInteger(tag.year) && (tag.year ?? 0) > 0 ? tag.year ?? null : null,

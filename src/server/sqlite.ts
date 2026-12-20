@@ -10,7 +10,7 @@ import type {
 } from '../shared/types.js';
 import { regionKey } from '../shared/text.js';
 import { currentSeriesAllowlist } from './allowlistState.js';
-import { parseArtists } from './artists.js';
+import { parseArtists, parseComposers } from './artists.js';
 import { config } from './config.js';
 import { isPlayableAudioExtension } from './audio.js';
 import type { AlbumRow, TrackIndexRow } from './db.js';
@@ -224,6 +224,7 @@ const SCHEMA_SQL = `
     album_id        INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
     title           TEXT NOT NULL,
     artist          TEXT,
+    composer        TEXT,
     source_album    TEXT NOT NULL,
     year            INTEGER,
     disc            INTEGER,
@@ -610,6 +611,7 @@ interface DbTrackRow {
   id: number;
   title: string;
   artist: string;
+  composer: string | null;
   album_artist: string;
   source_album: string;
   year: number | null;
@@ -653,6 +655,8 @@ function mapTrackSummaryRow(row: DbTrackRow): TrackSummary {
     title: row.title,
     artist: row.artist,
     artists: parseArtists(row.artist),
+    composer: row.composer,
+    composers: parseComposers(row.composer),
     albumArtist: row.album_artist,
     albumKey: row.album_key,
     album: row.album,
@@ -1211,13 +1215,13 @@ export class SqliteIndex {
       `);
       const insertTrack = db.prepare(`
         INSERT INTO tracks(
-          id, album_id, title, artist, source_album,
+          id, album_id, title, artist, composer, source_album,
           year, disc, track, duration, playable, date,
           genre_names, region_names, genre_keys, region_keys,
           track_series_names, track_series_keys,
           search_title, search_artist, search_source, search_composer,
           artist_rank, album_rank
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       const insertAlbumArtist = db.prepare(
         'INSERT INTO album_artists(album_id, position, artist) VALUES (?, ?, ?)',
@@ -1506,6 +1510,7 @@ export class SqliteIndex {
           albumMeta.id,
           row.title,
           row.artist,
+          row.composer ?? null,
           sourceAlbum,
           row.year,
           row.disc,
@@ -1857,6 +1862,18 @@ export class SqliteIndex {
     };
   }
 
+  /** Whether the album with this key matches an album search query. */
+  albumMatchesQuery(key: string, q: string): boolean {
+    if (key.length === 0 || key.length > 4096) return false;
+    const { withSql, whereSql, params } = buildAlbumFilter(q);
+    const row = this.db
+      .prepare(
+        `${withSql}SELECT 1 FROM albums a ${whereSql} AND a.key = ? LIMIT 1`,
+      )
+      .get(...params, key);
+    return row !== undefined;
+  }
+
   /** Album summary for one opaque key, used by the track-list dialog. */
   albumForKey(key: string): AlbumSummary | null {
     if (key.length === 0 || key.length > 4096) return null;
@@ -2118,6 +2135,7 @@ export class SqliteIndex {
         `${withSql}SELECT
            t.id, t.title,
            COALESCE(NULLIF(trim(t.artist), ''), al.artist) AS artist,
+           t.composer,
            al.artist AS album_artist,
            t.source_album, t.year, t.track, t.disc, t.duration, t.playable,
            t.genre_names, t.region_names, t.track_series_names,
@@ -2168,6 +2186,7 @@ export class SqliteIndex {
         `${withSql}SELECT
            t.id, t.title,
            COALESCE(NULLIF(trim(t.artist), ''), a.artist) AS artist,
+           t.composer,
            a.artist AS album_artist,
            t.source_album, t.year, t.track, t.disc, t.duration, t.playable,
            t.genre_names, t.region_names, t.track_series_names,

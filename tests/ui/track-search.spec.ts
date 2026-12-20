@@ -6,6 +6,33 @@ test.beforeEach(async ({ page }) => {
   await expect(page.locator('.album-card').first()).toBeVisible();
 });
 
+test('Tracks mode shows composer lines with clickable names', async ({ page }) => {
+  await page.goto(
+    `/?view=tracks&q=${encodeURIComponent('track:"come together"')}`,
+  );
+  const row = page
+    .locator('.track-result')
+    .filter({
+      has: page.locator('.track-result-title', { hasText: /^Come Together$/ }),
+    })
+    .first();
+  await expect(row).toBeVisible();
+  await expect(row.locator('.track-composer')).toContainText('Composer');
+  await expect(row.locator('.track-composer .composer-link')).toHaveText([
+    'John Lennon',
+    'Paul McCartney',
+  ]);
+
+  await row.locator('.composer-link', { hasText: 'John Lennon' }).click();
+  await expect(page.locator('#mode-tracks')).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await expect(page.locator('#search-trigger')).toHaveValue(
+    'composer:"John Lennon"',
+  );
+});
+
 test('Tracks mode switches results, paginates, and is restored in history', async ({
   page,
 }) => {

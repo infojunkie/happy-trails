@@ -119,8 +119,13 @@ export const api = {
       `/api/playlists${refresh ? '?refresh=1' : ''}`,
     ),
 
-  pins: (refresh = false): Promise<PinsResponse> =>
-    getJson<PinsResponse>(`/api/pins${refresh ? '?refresh=1' : ''}`),
+  pins: (refresh = false, q = ''): Promise<PinsResponse> => {
+    const params = new URLSearchParams();
+    if (refresh) params.set('refresh', '1');
+    if (q) params.set('q', q);
+    const query = params.toString();
+    return getJson<PinsResponse>(`/api/pins${query ? `?${query}` : ''}`);
+  },
 
   playlistTracks: (
     id: string,

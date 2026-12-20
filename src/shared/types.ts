@@ -96,6 +96,10 @@ export interface TrackSummary {
   artist: string;
   /** Individual artists parsed from `artist`. */
   artists: string[];
+  /** Composer tag from the file metadata, if present. */
+  composer: string | null;
+  /** Individual composer names parsed from `composer`. */
+  composers: string[];
   albumArtist: string;
   /** Opaque album key for the cover and the album dialog. */
   albumKey: string;
@@ -156,7 +160,10 @@ export interface PinItem {
 }
 
 export interface PinsResponse {
+  /** Number of pins returned (after applying the search query, if any). */
   total: number;
+  /** Number of pins before applying the search query. */
+  allTotal: number;
   pins: PinItem[];
 }
 
@@ -168,11 +175,15 @@ export interface PlaylistTrack {
   musicId: number | null;
   title: string;
   artist: string;
+  /** Individual artists parsed from `artist`. */
+  artists: string[];
   album: string;
   albumArtist: string;
   /** Opaque album key for the player cover and album links. */
   albumKey: string;
   composer: string | null;
+  /** Individual composer names parsed from `composer`. */
+  composers: string[];
   genres: string[];
   regions: string[];
   year: number | null;

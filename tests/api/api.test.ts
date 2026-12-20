@@ -401,6 +401,7 @@ test('GET /api/pins requires sign-in and returns supported pins', async () => {
   );
   assert.equal(response.status, 200);
   assert.equal(body.total, 3);
+  assert.equal(body.allTotal, 3);
   assert.deepEqual(
     body.pins.map((pin) => pin.type),
     ['album', 'artist', 'genre'],
@@ -411,6 +412,113 @@ test('GET /api/pins requires sign-in and returns supported pins', async () => {
     body.pins[2]?.query,
     'genre:"Rock" AND region:"USA"',
   );
+});
+
+test('GET /api/pins filters pins by the current album search', async () => {
+  const login = await json<{ account: string }>(
+    main.server.baseUrl,
+    '/api/session/login',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'alice', password: 'secret' }),
+    },
+  );
+  const cookie = cookieFrom(login.response);
+  assert.ok(cookie);
+
+  const pins = async (q: string): Promise<PinsResponse> => {
+    const { response, body } = await json<PinsResponse>(
+      main.server.baseUrl,
+      `/api/pins?q=${encodeURIComponent(q)}`,
+      { headers: { Cookie: cookie } },
+    );
+    assert.equal(response.status, 200);
+    return body;
+  };
+
+  const byAlbum = await pins('album:"abbey road"');
+  assert.equal(byAlbum.total, 2);
+  assert.equal(byAlbum.allTotal, 3);
+  assert.deepEqual(
+    byAlbum.pins.map((pin) => pin.type),
+    ['album', 'artist'],
+  );
+
+  // Facet terms are part of the query; genre:"Rock" matches the album and
+  // artist pins through Abbey Road but not the Rock+USA genre pin.
+  const byGenre = await pins('genre:"Rock"');
+  assert.equal(byGenre.total, 2);
+  assert.equal(byGenre.allTotal, 3);
+  assert.deepEqual(
+    byGenre.pins.map((pin) => pin.type),
+    ['album', 'artist'],
+  );
+
+  const noMatches = await pins('album:"kind of blue"');
+  assert.equal(noMatches.total, 0);
+  assert.equal(noMatches.allTotal, 3);
+  assert.deepEqual(noMatches.pins, []);
+});
+
+test('GET /api/pins matches genre pins against the current search', async () => {
+  const fixture = await runFixture({
+    extraRows: [
+      {
+        album: 'Rock USA Sampler',
+        artist: 'Various Artists',
+        year: 2020,
+        track_count: 1,
+        duration: 200,
+        latest: '2024-01-01T00:00:00',
+        genres: 'Rock,USA',
+        track_artists: ['Various Artists'],
+        composers: [],
+        comments: null,
+        cover_path: '',
+        title_track: false,
+      },
+    ],
+  });
+  try {
+    const login = await json<{ account: string }>(
+      fixture.server.baseUrl,
+      '/api/session/login',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'alice', password: 'secret' }),
+      },
+    );
+    const cookie = cookieFrom(login.response);
+    assert.ok(cookie);
+
+    const fetchPins = async (q: string): Promise<PinsResponse> => {
+      const { response, body } = await json<PinsResponse>(
+        fixture.server.baseUrl,
+        `/api/pins?q=${encodeURIComponent(q)}`,
+        { headers: { Cookie: cookie } },
+      );
+      assert.equal(response.status, 200);
+      return body;
+    };
+
+    // Only the genre pin targets an album carrying both terms.
+    const rockUsa = await fetchPins('genre:"Rock" AND region:"USA"');
+    assert.equal(rockUsa.total, 1);
+    assert.equal(rockUsa.allTotal, 3);
+    assert.deepEqual(
+      rockUsa.pins.map((pin) => pin.type),
+      ['genre'],
+    );
+
+    const jazz = await fetchPins('genre:"Jazz"');
+    assert.equal(jazz.total, 0);
+    assert.equal(jazz.allTotal, 3);
+    assert.deepEqual(jazz.pins, []);
+  } finally {
+    await closeFixture(fixture);
+  }
 });
 
 test('GET /api/playlists/:id/tracks paginates and protects personal lists', async () => {

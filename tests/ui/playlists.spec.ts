@@ -120,8 +120,11 @@ test('playlist detail shows album-style rows and plays the queue', async ({
     page.locator('.playlist-view .track-title').first(),
   ).toHaveText('Come Together');
   await expect(page.locator('.playlist-view .track-sub').first()).toHaveText(
-    'The Beatles · Abbey Road',
+    'The Beatles',
   );
+  await expect(
+    page.locator('.playlist-view .track-row-album').first(),
+  ).toHaveText('Abbey Road');
   await expect(page.locator('.playlist-view .track-play')).toHaveCount(3);
   await expect(page.locator('.playlist-actions .play-all')).toBeVisible();
   await expect(page.locator('.playlist-query')).toHaveCount(0);
@@ -207,16 +210,97 @@ test('long smart-playlist queries wrap without widening the mobile view', async 
   ).toBeLessThanOrEqual(390);
 });
 
+test('playlist track rows expose album, artist, composer, and play links', async ({
+  page,
+}) => {
+  await page.goto('/?view=playlists');
+  await openPlaylist(page, 'Boogie Nite');
+
+  const row = page.locator('.playlist-view .track-row').first();
+  await expect(row.locator('.track-title')).toHaveText('Come Together');
+  await expect(row.locator('.track-sub .artist-link')).toHaveText([
+    'The Beatles',
+  ]);
+  await expect(row.locator('.track-row-album')).toHaveText('Abbey Road');
+  await expect(row.locator('.track-composer')).toContainText('Composer');
+  await expect(row.locator('.track-composer .composer-link')).toHaveText([
+    'John Lennon',
+    'Paul McCartney',
+  ]);
+  await expect(
+    row.locator('.track-actions > .track-duration + .track-play'),
+  ).toHaveCount(1);
+
+  // The album name opens the album dialog.
+  await row.locator('.track-row-album').click();
+  await expect(page.locator('#album-dialog .dialog-title')).toHaveText(
+    'Abbey Road',
+  );
+  await page.locator('#album-dialog .dialog-close').click();
+  await expect(page.locator('#album-dialog')).toBeHidden();
+
+  // Artist links run their search in Albums mode so results are visible.
+  await row.locator('.artist-link', { hasText: 'The Beatles' }).click();
+  await expect(page.locator('#mode-albums')).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await expect(page.locator('#search-trigger')).toHaveValue(
+    'artist:"The Beatles"',
+  );
+
+  // Composer links do the same.
+  await page.locator('#mode-playlists').click();
+  await openPlaylist(page, 'Boogie Nite');
+  await page
+    .locator('.playlist-view .track-row')
+    .first()
+    .locator('.composer-link', { hasText: 'John Lennon' })
+    .click();
+  await expect(page.locator('#mode-albums')).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await expect(page.locator('#search-trigger')).toHaveValue(
+    'composer:"John Lennon"',
+  );
+});
+
+test('clicking a playlist album missing from the index shows an error', async ({
+  page,
+}) => {
+  await page.route('**/api/albums/*', async (route) => {
+    const pathname = new URL(route.request().url()).pathname;
+    if (/^\/api\/albums\/[^/]+$/.test(pathname)) {
+      await route.fulfill({
+        status: 404,
+        json: { error: 'Album not found' },
+      });
+      return;
+    }
+    await route.continue();
+  });
+  await page.goto('/?view=playlists');
+  await openPlaylist(page, 'Boogie Nite');
+
+  await page.locator('.playlist-view .track-row-album').first().click();
+  await expect(page.locator('#error-banner')).toBeVisible();
+  await expect(page.locator('#error-text')).toHaveText('Album not found');
+  await expect(page.locator('#album-dialog')).toBeHidden();
+});
+
 test('playlist tracks paginate with Load more', async ({ page }) => {
   const tracks = ['One', 'Two', 'Three', 'Four'].map((title, index) => ({
     id: `custom_${index + 1}`,
     musicId: index + 1,
     title,
     artist: 'The Beatles',
+    artists: ['The Beatles'],
     album: 'Abbey Road',
     albumArtist: 'The Beatles',
     albumKey: 'custom-abbey-road',
     composer: null,
+    composers: [],
     genres: [],
     regions: [],
     year: 1969,

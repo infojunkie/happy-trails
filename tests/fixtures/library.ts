@@ -743,27 +743,52 @@ export async function createFixtureContext(
 
   const playlistTracksFor = (playlist: PlaylistSummary): PlaylistTrack[] => {
     const tracks = [
-      ['Come Together', 'The Beatles', 'Abbey Road', 200],
-      ['Something', 'The Beatles', 'Abbey Road', 210],
-      ['Come Together (Take 1)', 'The Beatles', 'Abbey Road // Bonus Tracks', 300],
+      [
+        'Come Together',
+        'The Beatles',
+        'Abbey Road',
+        200,
+        'John Lennon, Paul McCartney',
+        ['John Lennon', 'Paul McCartney'],
+      ],
+      [
+        'Something',
+        'The Beatles',
+        'Abbey Road',
+        210,
+        'George Harrison',
+        ['George Harrison'],
+      ],
+      [
+        'Come Together (Take 1)',
+        'The Beatles',
+        'Abbey Road // Bonus Tracks',
+        300,
+        null,
+        [],
+      ],
     ] as const;
-    return tracks.map(([title, artist, album, duration], position) => ({
-      id: `music_${playlist.id}_${position + 1}`,
-      musicId: position + 1,
-      title,
-      artist,
-      album,
-      albumArtist: artist,
-      albumKey: albumKey(normalizeAlbumName(album), artist),
-      composer: null,
-      genres: ['Rock'],
-      regions: [],
-      year: 1969,
-      track: position + 1,
-      disc: 1,
-      duration,
-      playable: true,
-    }));
+    return tracks.map(
+      ([title, artist, album, duration, composer, composers], position) => ({
+        id: `music_${playlist.id}_${position + 1}`,
+        musicId: position + 1,
+        title,
+        artist,
+        artists: [artist],
+        album,
+        albumArtist: artist,
+        albumKey: albumKey(normalizeAlbumName(album), artist),
+        composer,
+        composers: [...composers],
+        genres: ['Rock'],
+        regions: [],
+        year: 1969,
+        track: position + 1,
+        disc: 1,
+        duration,
+        playable: true,
+      }),
+    );
   };
 
   const allFixturePlaylists = [
@@ -822,7 +847,7 @@ export async function createFixtureContext(
         const pins = fixturePins
           .map((pin) => pinItem(pin, albumFor))
           .filter((pin) => pin !== null);
-        return { total: pins.length, pins };
+        return { total: pins.length, allTotal: pins.length, pins };
       },
     },
     playlists: {
@@ -857,6 +882,7 @@ export async function createFixtureContext(
       queryArtists: (query) => index.queryArtists(query),
       queryAlbumTracks: (query) => index.queryAlbumTracks(query),
       albumForKey: (key) => index.albumForKey(key),
+      albumMatchesQuery: (key, q) => index.albumMatchesQuery(key, q),
       sourceAlbumsFor: (album, artist) =>
         index.sourceAlbumsFor(album, artist),
       coverPathFor: (album, artist) => index.coverPathFor(album, artist),

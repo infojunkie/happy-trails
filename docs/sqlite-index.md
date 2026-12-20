@@ -186,6 +186,7 @@ CREATE TABLE tracks (
   album_id        INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
   title           TEXT NOT NULL,
   artist          TEXT,                  -- raw track artist; NULL -> album artist
+  composer        TEXT,                  -- raw composer tag, for display
   source_album    TEXT NOT NULL,         -- raw title, e.g. "X // Bonus Tracks"
   year            INTEGER,
   disc            INTEGER,

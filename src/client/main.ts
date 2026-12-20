@@ -155,6 +155,8 @@ interface State {
   playlistTracks: PlaylistTrack[];
   playlistTotal: number;
   pins: PinItem[];
+  /** Total pins before the current search filter. */
+  pinTotal: number;
   /** Results per page and Play all queue window, from /api/status. */
   pageSize: number;
   /** Full-screen Cover Flow album duration, from /api/status. */
@@ -216,6 +218,7 @@ const state: State = {
   playlistTracks: [],
   playlistTotal: 0,
   pins: [],
+  pinTotal: 0,
   pageSize: 0,
   coverflowIntervalMs: 6_000,
   searchHistoryLimit: 50,
@@ -376,8 +379,6 @@ let searchHistoryDraft = '';
 let albumAbort: AbortController | null = null;
 let trackAbort: AbortController | null = null;
 let artistAbort: AbortController | null = null;
-let artistCountAbort: AbortController | null = null;
-let artistCountSequence = 0;
 let playlistAbort: AbortController | null = null;
 let pinAbort: AbortController | null = null;
 let playerRestored = false;
@@ -866,15 +867,12 @@ function renderSearchMode(): void {
   const artistsMode = state.searchMode === 'artists';
   const playlistsMode = state.searchMode === 'playlists';
   const pinsMode = state.searchMode === 'pins';
-  const singleColumn = playlistsMode || pinsMode;
-  const artistCapable = !singleColumn;
+  const singleColumn = playlistsMode;
   modeAlbumsButton.setAttribute(
     'aria-pressed',
     String(!tracks && !artistsMode && !playlistsMode && !pinsMode),
   );
   modeTracksButton.setAttribute('aria-pressed', String(tracks));
-  modeArtistsButton.hidden =
-    !artistCapable || (state.artistTotal <= 1 && !artistsMode);
   modeArtistsButton.setAttribute('aria-pressed', String(artistsMode));
   modePlaylistsButton.setAttribute('aria-pressed', String(playlistsMode));
   modePinsButton.hidden = !state.session.authenticated;
@@ -884,11 +882,10 @@ function renderSearchMode(): void {
   playlistView.hidden = !playlistsMode;
   pinsView.hidden = !pinsMode;
   layoutEl.classList.toggle('is-playlists', playlistsMode);
-  layoutEl.classList.toggle('is-pins', pinsMode);
   layoutEl.classList.toggle('is-artists', artistsMode);
   facetsPanel.hidden = singleColumn;
   searchFieldWrap.hidden = singleColumn;
-  sortField.hidden = singleColumn || artistsMode;
+  sortField.hidden = singleColumn || artistsMode || pinsMode;
   resultsHeader.hidden =
     state.searchMode === 'playlists' && state.selectedPlaylistId !== null;
   if (singleColumn) activeFilters.hidden = true;
@@ -1079,7 +1076,10 @@ function setSearchMode(mode: SearchMode): void {
     state.playlistTracks = [];
     state.playlistTotal = 0;
   }
-  if (mode === 'pins') state.pins = [];
+  if (mode === 'pins') {
+    state.pins = [];
+    state.pinTotal = 0;
+  }
   if (mode === 'artists') state.artists = [];
   renderSearchMode();
   renderFacets();
@@ -1099,7 +1099,6 @@ function loadResults(reset: boolean): Promise<number | null> {
       : loadPlaylists();
   }
   if (state.searchMode === 'artists') return loadArtists(reset);
-  if (reset) void refreshArtistAvailability();
   return state.searchMode === 'tracks'
     ? loadTrackResults(reset)
     : loadAlbums(reset);
@@ -1177,10 +1176,6 @@ function applyFacetSelection(): void {
 
   state.q = query;
   searchInput.value = query;
-  if (state.searchMode === 'pins') {
-    setSearchMode('albums');
-    return;
-  }
   pushFilterState();
   renderFacets();
   renderRegions();
@@ -1198,10 +1193,6 @@ function applyQueryClauses(clauses: readonly string[]): void {
   state.q = query;
   searchInput.value = query;
   syncSelectionsFromQuery();
-  if (state.searchMode === 'pins') {
-    setSearchMode('albums');
-    return;
-  }
   pushFilterState();
   renderFacets();
   renderRegions();
@@ -1562,9 +1553,10 @@ async function reloadLibrary(): Promise<void> {
       state.pinnedPlaylists = response.pinned ?? [];
       playlistsLoadedAt = Date.now();
     } else if (mode === 'pins') {
-      const response = await api.pins(true);
+      const response = await api.pins(true, state.q);
       if (controller.signal.aborted) return;
       state.pins = response.pins;
+      state.pinTotal = response.allTotal ?? response.pins.length;
       pinsLoadedAt = Date.now();
     } else {
       const loaded = await loadPages<AlbumSummary>(
@@ -1693,6 +1685,7 @@ function clearUserSessionUi(): void {
   state.playlistTotal = 0;
   state.pinnedPlaylists = [];
   state.pins = [];
+  state.pinTotal = 0;
   playlistHistoryPushed = false;
 
   const wasPins = state.searchMode === 'pins';
@@ -1772,6 +1765,7 @@ async function loadSession(): Promise<void> {
   if (!state.session.authenticated && state.searchMode === 'pins') {
     state.searchMode = 'albums';
     state.pins = [];
+    state.pinTotal = 0;
     // Keep a direct album URL intact until its dialog has opened.
     if (!isAlbumPath(location.pathname)) syncUrl();
     lastSyncedUrl = currentUrl();
@@ -1906,6 +1900,10 @@ function syncPlayerConfig(): void {
       else if (errorSource === 'player') hideError();
     },
     onQueueNotice: (notice) => showToast(queueNoticeMessage(notice)),
+    onArtistClick: (name) => navigateToSearch(artistTermFor(name)),
+    onAlbumClick: (albumKey) => {
+      void openAlbumDialogByKey(albumKey);
+    },
   });
   if (!playerRestored && state.nativePlaybackEnabled) {
     playerRestored = true;
@@ -1971,6 +1969,7 @@ function playerTrackFromTrack(
     musicId: track.id,
     title: track.title,
     artist: track.artist?.trim() || track.albumArtist?.trim() || artist,
+    artists: track.artists,
     album,
     albumKey,
     duration: track.duration,
@@ -1983,6 +1982,7 @@ function playerTrackFromSummary(track: TrackSummary): PlayerTrack {
     musicId: track.id,
     title: track.title,
     artist: track.artist?.trim() || track.albumArtist,
+    artists: track.artists,
     album: track.album,
     albumKey: track.albumKey,
     duration: track.duration,
@@ -1997,6 +1997,7 @@ function playlistPlayerTrack(track: PlaylistTrack): PlayerTrack | null {
     musicId: track.musicId,
     title: track.title,
     artist: track.artist,
+    artists: track.artists,
     album: track.album,
     albumKey: track.albumKey,
     duration: track.duration,
@@ -2879,42 +2880,6 @@ async function loadAlbums(reset: boolean): Promise<number | null> {
   }
 }
 
-/** Keep the Artists tab in sync with the current album search. */
-async function refreshArtistAvailability(): Promise<void> {
-  artistCountAbort?.abort();
-  if (state.searchMode === 'playlists' || state.searchMode === 'pins') {
-    state.artistTotal = 0;
-    renderSearchMode();
-    return;
-  }
-
-  const q = state.q;
-  const sequence = ++artistCountSequence;
-  const controller = new AbortController();
-  artistCountAbort = controller;
-  try {
-    const response = await api.artists(
-      { q, offset: 0, limit: 1 },
-      controller.signal,
-    );
-    const mode: SearchMode = state.searchMode;
-    if (
-      sequence !== artistCountSequence ||
-      controller.signal.aborted ||
-      state.q !== q ||
-      (mode !== 'albums' && mode !== 'tracks' && mode !== 'artists')
-    ) {
-      return;
-    }
-    state.artistTotal = response.total;
-    renderSearchMode();
-  } catch {
-    // Transient count failures leave the previous tab state in place.
-  } finally {
-    if (artistCountAbort === controller) artistCountAbort = null;
-  }
-}
-
 /** Load one page of the Artists view. */
 async function loadArtists(reset: boolean): Promise<number | null> {
   artistAbort?.abort();
@@ -2954,11 +2919,6 @@ async function loadArtists(reset: boolean): Promise<number | null> {
       response.libraryVersion > state.serverVersion
     ) {
       state.serverVersion = response.libraryVersion;
-    }
-    // The tab is only useful with at least two artists.
-    if (state.artistTotal <= 1) {
-      setSearchMode('albums');
-      return response.libraryVersion;
     }
     renderArtists();
     renderSearchMode();
@@ -3620,7 +3580,11 @@ function renderTrackResults(): void {
 function updateSummary(): void {
   if (state.searchMode === 'pins') {
     resultSummary.hidden = false;
-    setSummary(`Showing ${formatCount(state.pins.length)} pins`);
+    setSummary(
+      state.q.trim()
+        ? `Showing ${formatCount(state.pins.length)} of ${formatCount(state.pinTotal)} pins`
+        : `Showing ${formatCount(state.pins.length)} pins`,
+    );
     updatePlayAllButton();
     return;
   }
@@ -4039,10 +4003,17 @@ function playlistTrackRow(
     track.musicId !== null &&
     playbackActionsAvailable() &&
     state.nativePlaybackEnabled;
-  const titleRow = el('span', { class: 'track-title-row' });
+  const titleRow = el(
+    'span',
+    { class: 'track-title-row' },
+    el('span', { class: 'track-title', text: track.title }),
+    ...(track.playable ? [] : [unsupportedFormatBadge()]),
+  );
+
+  let play: HTMLButtonElement | null = null;
   if (canPlay && track.musicId !== null) {
     const musicId = track.musicId;
-    const play = el(
+    play = el(
       'button',
       {
         class: 'track-play',
@@ -4055,10 +4026,28 @@ function playlistTrackRow(
     play.addEventListener('click', (event) => {
       handlePlayLink(event, () => playPlaylist(playlist, index, musicId));
     });
-    titleRow.append(play);
   }
-  titleRow.append(el('span', { class: 'track-title', text: track.title }));
-  if (!track.playable) titleRow.append(unsupportedFormatBadge());
+
+  const artistRow = el(
+    'span',
+    { class: 'track-sub' },
+    ...artistNodes(track.artists, track.artist),
+  );
+  const composerRow = composerLine(track.composer, track.composers);
+  const albumButton = el(
+    'button',
+    {
+      class: 'track-row-album link-like',
+      type: 'button',
+      text: track.album,
+      title: track.album,
+      'aria-haspopup': 'dialog',
+      'aria-label': `Open album ${track.album}`,
+    },
+  );
+  albumButton.addEventListener('click', () => {
+    void openAlbumDialogByKey(track.albumKey);
+  });
 
   const tags = el('span', { class: 'track-tags' });
   for (const genre of track.genres) {
@@ -4082,22 +4071,28 @@ function playlistTrackRow(
 
   return el(
     'li',
-    { class: `track-row${hasTags ? ' has-tags' : ''}` },
+    {
+      class: `track-row has-album${hasTags ? ' has-tags' : ''}`,
+    },
     el('span', { class: 'track-number', text: String(index + 1) }),
     el(
       'span',
       { class: 'track-main' },
       titleRow,
-      el('span', {
-        class: 'track-sub',
-        text: `${track.artist} · ${track.album}`,
-      }),
+      artistRow,
+      ...(composerRow ? [composerRow] : []),
     ),
+    albumButton,
     ...(hasTags ? [tags] : []),
-    el('span', {
-      class: 'track-duration',
-      text: formatDuration(track.duration),
-    }),
+    el(
+      'span',
+      { class: 'track-actions' },
+      el('span', {
+        class: 'track-duration',
+        text: formatDuration(track.duration),
+      }),
+      ...(play ? [play] : []),
+    ),
   );
 }
 
@@ -4325,8 +4320,17 @@ function renderPinSkeletons(count = SKELETON_COUNT): void {
   );
 }
 
+/** Add a pin's query to the current search instead of replacing it. */
+function queryWithCurrentSearch(query: string): string {
+  const current = state.q.trim();
+  const term = query.trim();
+  if (!current) return term;
+  if (!term) return current;
+  return `(${current}) AND (${term})`;
+}
+
 function searchFromPin(query: string): void {
-  const value = query.trim();
+  const value = queryWithCurrentSearch(query);
   if (!value) return;
   state.q = value;
   searchInput.value = value;
@@ -4352,7 +4356,7 @@ async function playPinQuery(
   try {
     const descriptor = {
       mode: 'albums' as const,
-      q: pin.query,
+      q: queryWithCurrentSearch(pin.query),
       sort: state.sort,
       order: state.order,
       seed: state.seed,
@@ -4465,10 +4469,15 @@ function pinCard(pin: PinItem): HTMLElement {
 
 function renderPins(): void {
   pinsView.hidden = false;
+  const filtered = state.q.trim().length > 0;
+  const noMatches = filtered && state.pinTotal > 0;
   emptyState.hidden = state.pins.length > 0;
-  emptyTitle.textContent = 'No pins found';
-  emptyText.textContent =
-    'Pin albums, artists, or genres in Synology AudioStation to see them here.';
+  emptyTitle.textContent = noMatches
+    ? 'No pins match this search'
+    : 'No pins found';
+  emptyText.textContent = noMatches
+    ? 'Try a different search or clear the filters.'
+    : 'Pin albums, artists, or genres in Synology AudioStation to see them here.';
   if (state.pins.length > 0) {
     pinsView.replaceChildren(
       el(
@@ -4481,7 +4490,7 @@ function renderPins(): void {
     pinsView.replaceChildren();
   }
   loadMoreButton.hidden = true;
-  activeFilters.hidden = true;
+  renderActiveFilters();
   updateSummary();
   updatePlayAllButton();
 }
@@ -4506,12 +4515,15 @@ async function loadPins(
     setSummary('Loading pins…');
   }
 
+  const query = state.q;
   try {
-    const response = await api.pins(options.refresh === true);
-    if (controller.signal.aborted) return null;
+    const response = await api.pins(options.refresh === true, query);
+    if (controller.signal.aborted || state.q !== query) return null;
     const changed =
+      state.pinTotal !== response.allTotal ||
       JSON.stringify(state.pins) !== JSON.stringify(response.pins);
     state.pins = response.pins;
+    state.pinTotal = response.allTotal ?? response.pins.length;
     pinsLoadedAt = Date.now();
     if (!quiet || changed) {
       const scrollY = window.scrollY;
@@ -4527,6 +4539,7 @@ async function loadPins(
         console.warn('[pins] auto-refresh failed:', describe(error));
       } else {
         state.pins = [];
+        state.pinTotal = 0;
         renderPins();
         showError(describe(error));
       }
@@ -4570,6 +4583,42 @@ function createSearchButton(
 
 function composerQueryFor(name: string): string {
   return `composer:"${name.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}"`;
+}
+
+/** Composer line shared by album, track, and playlist track rows. */
+function composerLine(
+  composer: string | null | undefined,
+  composers: readonly string[],
+): HTMLElement | null {
+  const text = composer?.trim();
+  if (!text) return null;
+  const segments = artistSegments(text, composers);
+  const nodes: Array<Node | string> = segments
+    ? segments.map((segment) =>
+        segment.name
+          ? createSearchButton(
+              segment.name,
+              'composer-link link-inline',
+              segment.text,
+              composerQueryFor(segment.name),
+            )
+          : segment.text,
+      )
+    : [
+        createSearchButton(
+          text,
+          'composer-link link-inline',
+          text,
+          composerQueryFor(text),
+        ),
+      ];
+  return el(
+    'span',
+    { class: 'track-sub track-composer' },
+    el('span', { class: 'track-role', text: 'Composer' }),
+    ' ',
+    el('span', { class: 'track-composer-name', title: text }, ...nodes),
+  );
 }
 
 /** Shared play triangle; every play button should use this primitive. */
@@ -4680,7 +4729,7 @@ function navigateToSearch(value: string): void {
   syncSelectionsFromQuery();
   searchInput.value = query;
   closeDialogWithoutHistory();
-  if (state.searchMode === 'pins') {
+  if (state.searchMode === 'playlists') {
     setSearchMode('albums');
     return;
   }
@@ -4703,7 +4752,6 @@ function resetToHome(): void {
   albumAbort?.abort();
   trackAbort?.abort();
   artistAbort?.abort();
-  artistCountAbort?.abort();
   playlistAbort?.abort();
   pinAbort?.abort();
   playlistHistoryPushed = false;
@@ -4720,6 +4768,7 @@ function resetToHome(): void {
   state.playlistTracks = [];
   state.playlistTotal = 0;
   state.pins = [];
+  state.pinTotal = 0;
   state.artists = [];
   state.artistTotal = 0;
 
@@ -5002,14 +5051,19 @@ function restorePendingAlbum(): void {
   void openAlbumByKey(key);
 }
 
-/** Open the album dialog for a track result with no track-list filter. */
-async function openAlbumFromTrack(track: TrackSummary): Promise<void> {
+/** Open the album dialog for an album key with no track-list filter. */
+async function openAlbumDialogByKey(albumKey: string): Promise<void> {
   try {
-    const album = await api.album(track.albumKey);
+    const album = await api.album(albumKey);
     await openAlbum(album, { query: '' });
   } catch (error) {
     showError(describe(error));
   }
+}
+
+/** Open the album dialog for a track result with no track-list filter. */
+async function openAlbumFromTrack(track: TrackSummary): Promise<void> {
+  await openAlbumDialogByKey(track.albumKey);
 }
 
 function renderTrackResult(track: TrackSummary, index: number): HTMLElement {
@@ -5064,6 +5118,7 @@ function renderTrackResult(track: TrackSummary, index: number): HTMLElement {
     { genres: 2, regions: 2 },
     (track.series ?? []).map(createSerieChip),
   );
+  const composerRow = composerLine(track.composer, track.composers);
 
   const play = playbackActionsAvailable()
     ? el(
@@ -5114,6 +5169,7 @@ function renderTrackResult(track: TrackSummary, index: number): HTMLElement {
         { class: 'track-result-artist' },
         ...artistNodes(track.artists, track.artist),
       ),
+      ...(composerRow ? [composerRow] : []),
     ),
     albumButton,
     tags,
@@ -5490,10 +5546,7 @@ async function openAlbum(
   // list, so the dialog opens unfiltered. This also covers reopening a dialog
   // from history after a reload.
   const query =
-    options.query ??
-    (state.searchMode === 'tracks' || state.searchMode === 'pins'
-      ? ''
-      : state.q.trim());
+    options.query ?? (state.searchMode === 'tracks' ? '' : state.q.trim());
   const cacheKey = `${album.key}\u0000${query}`;
   state.dialogShowAllTracks = query.length === 0;
 
@@ -5965,10 +6018,6 @@ function renderTrackGroups(
   return container;
 }
 
-function normalizedMetadata(value: string | null | undefined): string {
-  return (value ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
-}
-
 /** Tag keys present on every track in the album. */
 function commonTagKeys(
   tracks: readonly Track[],
@@ -5993,10 +6042,15 @@ function renderTrackRow(
   track: Track,
   context: AlbumTrackContext,
 ): HTMLElement {
-  const titleRow: Array<Node | string> = [];
+  const titleRow: Array<Node | string> = [
+    el('span', { class: 'track-title', text: track.title }),
+  ];
+  if (!track.playable) titleRow.push(unsupportedFormatBadge());
+
+  let playLink: HTMLElement | null = null;
   if (playbackActionsAvailable()) {
     const startIndex = context.playbackTracks.indexOf(track);
-    const playLink = el(
+    playLink = el(
       'a',
       {
         class: 'track-play',
@@ -6014,12 +6068,7 @@ function renderTrackRow(
         playAlbumTrackFromContext(context, track, startIndex),
       );
     });
-    titleRow.push(playLink);
   }
-  titleRow.push(
-    el('span', { class: 'track-title', text: track.title }),
-  );
-  if (!track.playable) titleRow.push(unsupportedFormatBadge());
 
   const main = el(
     'div',
@@ -6037,47 +6086,8 @@ function renderTrackRow(
     );
   }
 
-  const composer = track.composer?.trim();
-  if (
-    composer &&
-    normalizedMetadata(composer) !== normalizedMetadata(track.artist) &&
-    normalizedMetadata(composer) !== normalizedMetadata(track.albumArtist)
-  ) {
-    const segments = artistSegments(composer, track.composers);
-    const composerNodes: Array<Node | string> = segments
-      ? segments.map((segment) =>
-          segment.name
-            ? createSearchButton(
-                segment.name,
-                'composer-link link-inline',
-                segment.text,
-                composerQueryFor(segment.name),
-              )
-            : segment.text,
-        )
-      : [
-          createSearchButton(
-            composer,
-            'composer-link link-inline',
-            composer,
-            composerQueryFor(composer),
-          ),
-        ];
-
-    main.append(
-      el(
-        'span',
-        { class: 'track-sub track-composer' },
-        el('span', { class: 'track-role', text: 'Composer' }),
-        ' ',
-        el(
-          'span',
-          { class: 'track-composer-name', title: composer },
-          ...composerNodes,
-        ),
-      ),
-    );
-  }
+  const composerRow = composerLine(track.composer, track.composers);
+  if (composerRow) main.append(composerRow);
 
   const albumGenreNames = new Map(
     context.albumGenres.map((name): [string, string] => [genreKey(name), name]),
@@ -6111,7 +6121,15 @@ function renderTrackRow(
     }),
     main,
     ...(tags ? [tags] : []),
-    el('span', { class: 'track-duration', text: formatDuration(track.duration) }),
+    el(
+      'span',
+      { class: 'track-actions' },
+      el('span', {
+        class: 'track-duration',
+        text: formatDuration(track.duration),
+      }),
+      ...(playLink ? [playLink] : []),
+    ),
   );
 }
 

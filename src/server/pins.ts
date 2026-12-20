@@ -7,6 +7,7 @@ import type {
 import { foldSearch } from '../shared/text.js';
 import type { DsmPin } from './dsm.js';
 import { albumKey, normalizeAlbumName } from './search.js';
+import type { AlbumsQuery, AlbumsResult } from './sqlite.js';
 import { splitTrackTags } from './trackSearch.js';
 
 const PIN_TTL_MS = 60_000;
@@ -176,6 +177,50 @@ export function resolvePinnedPlaylists(
   return pinned;
 }
 
+/** Library queries used to test pins against the current search. */
+export interface PinSearchLibrary {
+  albumMatchesQuery(key: string, q: string): boolean;
+  queryAlbums(query: AlbumsQuery): AlbumsResult;
+}
+
+/** Combine two search expressions with AND, preserving their grouping. */
+export function combinePinQueries(current: string, pin: string): string {
+  const left = current.trim();
+  const right = pin.trim();
+  if (!left) return right;
+  if (!right) return left;
+  return `(${left}) AND (${right})`;
+}
+
+/**
+ * Keep pins whose target intersects the search query. An empty query returns
+ * every pin in its original order.
+ */
+export function filterPinsByQuery(
+  pins: readonly PinItem[],
+  q: string,
+  library: PinSearchLibrary,
+): PinItem[] {
+  const query = q.trim();
+  if (!query) return [...pins];
+  return pins.filter((pin) => {
+    if (pin.type === 'album' && pin.album) {
+      return library.albumMatchesQuery(pin.album.key, query);
+    }
+    if (!pin.query) return false;
+    const combined = combinePinQueries(query, pin.query);
+    const result = library.queryAlbums({
+      q: combined,
+      sort: 'added',
+      order: 'desc',
+      seed: 0,
+      offset: 0,
+      limit: 1,
+    });
+    return result.total > 0;
+  });
+}
+
 /**
  * Raw AudioStation pins are cached per user for a short TTL. Playlist pins are
  * resolved against the live playlist list when needed, so renamed or removed
@@ -215,7 +260,7 @@ export class PinService {
     const pins = raw
       .map((pin) => pinItem(pin, albumFor))
       .filter((pin): pin is PinItem => pin !== null);
-    return { total: pins.length, pins };
+    return { total: pins.length, allTotal: pins.length, pins };
   }
 
   private cached(key: string): DsmPin[] | null {

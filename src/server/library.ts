@@ -260,6 +260,11 @@ export class Library {
     return this.index?.albumForKey(key) ?? null;
   }
 
+  /** Whether the album with this key matches an album search query. */
+  albumMatchesQuery(key: string, q: string): boolean {
+    return this.index?.albumMatchesQuery(key, q) ?? false;
+  }
+
   /**
    * Create the index directory and remove stale build files from a previous
    * process (and files left by older versions, which used unique names). The

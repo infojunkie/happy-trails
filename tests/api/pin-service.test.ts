@@ -2,13 +2,16 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { DsmPin } from '../../src/server/dsm.js';
 import {
+  combinePinQueries,
+  filterPinsByQuery,
   genrePinQuery,
   PinService,
   pinItem,
   resolvePinnedPlaylists,
+  type PinSearchLibrary,
   type PinSource,
 } from '../../src/server/pins.js';
-import type { PlaylistSummary } from '../../src/shared/types.js';
+import type { PinItem, PlaylistSummary } from '../../src/shared/types.js';
 
 test('genre pins use the same genre/region split as the index', () => {
   assert.equal(genrePinQuery('Art Rock'), 'genre:"Art Rock"');
@@ -120,6 +123,77 @@ test('playlist pins resolve by smart id and normal playlist path', () => {
     resolvePinnedPlaylists(pins, playlists).map((playlist) => playlist.id),
     ['playlist_shared_smart/actual-name', 'playlist_shared_normal/boogie'],
   );
+});
+
+test('pin filtering intersects pin targets with the current search', () => {
+  assert.equal(combinePinQueries('', 'artist:"X"'), 'artist:"X"');
+  assert.equal(combinePinQueries('genre:"Jazz"', ''), 'genre:"Jazz"');
+  assert.equal(
+    combinePinQueries('genre:"Jazz"', 'artist:"X"'),
+    '(genre:"Jazz") AND (artist:"X")',
+  );
+
+  const albumPin: PinItem = {
+    id: 'a',
+    type: 'album',
+    name: 'Abbey Road',
+    album: {
+      key: 'album-key',
+      album: 'Abbey Road',
+      artist: 'The Beatles',
+      artists: ['The Beatles'],
+      year: 1969,
+      trackCount: 1,
+      duration: 200,
+      latest: null,
+      genres: [],
+      regions: [],
+      series: [],
+      comments: [],
+    },
+  };
+  const artistPin: PinItem = {
+    id: 'b',
+    type: 'artist',
+    name: 'The Beatles',
+    query: 'artist:"The Beatles"',
+  };
+  const genrePin: PinItem = {
+    id: 'c',
+    type: 'genre',
+    name: 'Rock, USA',
+    query: 'genre:"Rock" AND region:"USA"',
+  };
+  const emptyPin: PinItem = { id: 'd', type: 'album', name: 'No target' };
+
+  const albumChecks: string[] = [];
+  const queries: string[] = [];
+  const library: PinSearchLibrary = {
+    albumMatchesQuery(key, q) {
+      albumChecks.push(`${key}|${q}`);
+      return q === 'genre:"Jazz"';
+    },
+    queryAlbums(query) {
+      queries.push(query.q);
+      const matchesArtist =
+        query.q.includes('(genre:"Jazz") AND (artist:"The Beatles")');
+      return { total: matchesArtist ? 1 : 0, albums: [], libraryVersion: 1 };
+    },
+  };
+
+  const all = [albumPin, artistPin, genrePin, emptyPin];
+  // An empty query leaves the pin list untouched and does no lookups.
+  assert.deepEqual(filterPinsByQuery(all, '', library), all);
+  assert.deepEqual(albumChecks, []);
+  assert.deepEqual(queries, []);
+
+  const filtered = filterPinsByQuery(all, 'genre:"Jazz"', library);
+  assert.deepEqual(filtered.map((pin) => pin.id), ['a', 'b']);
+  assert.deepEqual(albumChecks, ['album-key|genre:"Jazz"']);
+  assert.deepEqual(queries, [
+    '(genre:"Jazz") AND (artist:"The Beatles")',
+    '(genre:"Jazz") AND (genre:"Rock" AND region:"USA")',
+  ]);
 });
 
 test('refresh bypasses the pin list cache', async () => {

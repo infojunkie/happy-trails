@@ -2,6 +2,7 @@ import { unsupportedFormatBadge } from './badges.js';
 import { createCover } from './cover.js';
 import { $, el } from './dom.js';
 import { openCoverLightbox } from './lightbox.js';
+import { artistSegments } from '../shared/text.js';
 import {
   commitPage,
   isStoredQueueSource,
@@ -19,6 +20,8 @@ export interface PlayerTrack {
   title: string;
   /** Visible track artist (falls back to the album artist upstream). */
   artist: string;
+  /** Individual artists parsed from `artist`. */
+  artists?: string[];
   album: string;
   albumKey: string;
   duration: number | null;
@@ -90,6 +93,10 @@ interface PlayerConfig {
   ) => void;
   /** Report queue changes so the app can confirm them in a toast. */
   onQueueNotice: (notice: QueueNotice) => void;
+  /** Open a top-level artist search for a footer artist name. */
+  onArtistClick: (name: string) => void;
+  /** Open the album dialog for the footer album name. */
+  onAlbumClick: (albumKey: string) => void;
 }
 
 type PlaybackMode =
@@ -158,6 +165,9 @@ function isStoredState(value: unknown): value is StoredPlayerState {
       track.musicId > 0 &&
       typeof track.title === 'string' &&
       typeof track.artist === 'string' &&
+      (track.artists === undefined ||
+        (Array.isArray(track.artists) &&
+          track.artists.every((name) => typeof name === 'string'))) &&
       typeof track.album === 'string' &&
       typeof track.albumKey === 'string' &&
       (track.duration === null || typeof track.duration === 'number') &&
@@ -280,6 +290,8 @@ class Player {
     onSessionExpired: () => {},
     onError: () => {},
     onQueueNotice: () => {},
+    onArtistClick: () => {},
+    onAlbumClick: () => {},
   };
 
   constructor() {
@@ -1374,6 +1386,7 @@ class Player {
           musicId: item.musicId,
           title: item.title,
           artist: item.artist,
+          artists: item.artists,
           album: item.album,
           albumKey: item.albumKey,
           duration: item.duration,
@@ -1417,12 +1430,73 @@ class Player {
     );
     titleEl.textContent = item.title;
     titleEl.title = item.title;
-    subtitleEl.textContent = [item.artist, item.album]
-      .filter((value) => value.trim().length > 0)
-      .join(' · ');
-    subtitleEl.title = subtitleEl.textContent;
+    this.renderSubtitle(item);
     this.updateMediaSession();
     this.updatePositionState(true);
+  }
+
+  /** Artist and album names in the footer are links to search/album views. */
+  private renderSubtitle(item: QueueItem): void {
+    const parts: Array<HTMLElement | string> = [];
+    const segments = artistSegments(item.artist, item.artists ?? []);
+    if (segments) {
+      for (const segment of segments) {
+        if (segment.name) {
+          const button = el('button', {
+            class: 'player-link',
+            type: 'button',
+            text: segment.text,
+            title: `Search for ${segment.name}`,
+            'aria-label': `Search for ${segment.name}`,
+          });
+          button.addEventListener('click', () =>
+            this.config.onArtistClick(segment.name as string),
+          );
+          parts.push(button);
+        } else if (segment.text) {
+          parts.push(
+            el('span', {
+              class: 'player-subtitle-text',
+              text: segment.text,
+            }),
+          );
+        }
+      }
+    } else if (item.artist.trim()) {
+      const button = el('button', {
+        class: 'player-link',
+        type: 'button',
+        text: item.artist,
+        title: `Search for ${item.artist}`,
+        'aria-label': `Search for ${item.artist}`,
+      });
+      button.addEventListener('click', () =>
+        this.config.onArtistClick(item.artist),
+      );
+      parts.push(button);
+    }
+
+    if (item.album.trim()) {
+      if (parts.length > 0) {
+        parts.push(el('span', { class: 'player-subtitle-text', text: ' · ' }));
+      }
+      const albumButton = el('button', {
+        class: 'player-link',
+        type: 'button',
+        text: item.album,
+        title: `Open album ${item.album}`,
+        'aria-label': `Open album ${item.album}`,
+      });
+      albumButton.addEventListener('click', () =>
+        this.config.onAlbumClick(item.albumKey),
+      );
+      parts.push(albumButton);
+    }
+
+    subtitleEl.replaceChildren(...parts);
+    subtitleEl.title = [item.artist, item.album]
+      .filter((value) => value.trim().length > 0)
+      .join(' · ');
   }
 
   private coverUrl(item: QueueItem): string {

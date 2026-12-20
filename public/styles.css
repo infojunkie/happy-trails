@@ -3192,6 +3192,15 @@ h4.disc-heading {
   grid-template-columns: 2.2rem minmax(0, 1.5fr) minmax(0, 1fr) auto;
 }
 
+/* Playlist rows add an album column before the optional tags column. */
+.track-row.has-album {
+  grid-template-columns: 2.2rem minmax(0, 1.5fr) minmax(0, 1fr) auto;
+}
+
+.track-row.has-album.has-tags {
+  grid-template-columns: 2.2rem minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1fr) auto;
+}
+
 .track-group:last-child .track-row:last-child {
   border-bottom: 0;
 }
@@ -3275,6 +3284,28 @@ h4.disc-heading {
   font-size: 0.8rem;
   font-variant-numeric: tabular-nums;
   text-align: right;
+}
+
+.track-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+}
+
+.track-row-album {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.track-row-album:hover,
+.track-row-album:focus-visible {
+  color: var(--accent);
 }
 
 /* ------------------------------------------------------------------ */
@@ -3450,7 +3481,7 @@ h4.disc-heading {
   .track-row.has-tags {
     grid-template-columns: 1.7rem minmax(0, 1fr) auto;
     grid-template-areas:
-      "number main duration"
+      "number main actions"
       "number tags tags";
     row-gap: 4px;
   }
@@ -3467,8 +3498,39 @@ h4.disc-heading {
     grid-area: tags;
   }
 
-  .track-row.has-tags .track-duration {
-    grid-area: duration;
+  .track-row.has-tags .track-actions {
+    grid-area: actions;
+  }
+
+  .track-row.has-album {
+    grid-template-columns: 1.7rem minmax(0, 1fr) auto;
+    grid-template-areas:
+      "number main actions"
+      "number album album";
+    row-gap: 4px;
+  }
+
+  .track-row.has-album .track-number {
+    grid-area: number;
+  }
+
+  .track-row.has-album .track-main {
+    grid-area: main;
+  }
+
+  .track-row.has-album .track-row-album {
+    grid-area: album;
+  }
+
+  .track-row.has-album .track-actions {
+    grid-area: actions;
+  }
+
+  .track-row.has-album.has-tags {
+    grid-template-areas:
+      "number main actions"
+      "number album album"
+      "number tags tags";
   }
 
   .dialog-body {
@@ -3605,12 +3667,39 @@ h4.disc-heading {
 }
 
 .player-subtitle {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+  max-width: 100%;
   margin: 2px 0 0;
   overflow: hidden;
   color: var(--text-muted);
   font-size: 0.78rem;
+  white-space: nowrap;
+}
+
+.player-subtitle > * {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.player-link {
+  padding: 0;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.player-link:hover,
+.player-link:focus-visible {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .player-controls {
@@ -4039,8 +4128,7 @@ body.player-visible .layout {
 /* Playlists                                                           */
 /* ------------------------------------------------------------------ */
 
-.layout.is-playlists,
-.layout.is-pins {
+.layout.is-playlists {
   grid-template-columns: minmax(0, 1fr);
 }
 

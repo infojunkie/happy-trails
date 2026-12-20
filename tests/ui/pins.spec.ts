@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { expandFacet, submitSearch } from './helpers.js';
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -90,7 +91,8 @@ test('pin cards show their kinds and open dialogs or translated searches', async
     'artist:"The Beatles"',
   );
 
-  await page.locator('#mode-pins').click();
+  await page.goto('/?view=pins');
+  await expect(page.locator('.pin-card')).toHaveCount(3);
   await pinCard(page, 'Rock, USA').locator('.album-title').click();
   await expect(page.locator('#mode-albums')).toHaveAttribute(
     'aria-pressed',
@@ -98,6 +100,128 @@ test('pin cards show their kinds and open dialogs or translated searches', async
   );
   await expect(page.locator('#search-trigger')).toHaveValue(
     'genre:"Rock" AND region:"USA"',
+  );
+});
+
+test('search and facets filter pins by their targets', async ({ page }) => {
+  await signIn(page);
+  await page.goto('/?view=pins');
+  await expect(page.locator('.pin-card')).toHaveCount(3);
+
+  // Pins keeps the search field and facets, but not the sort control.
+  await expect(page.locator('#search-trigger')).toBeVisible();
+  await expect(page.locator('#sort-button')).toBeHidden();
+  await expect(page.locator('#genre-toggle')).toBeVisible();
+
+  await submitSearch(page, 'composer:"George Harrison"');
+  await expect(page.locator('.pin-card')).toHaveCount(2);
+  await expect(page.locator('.pin-card .album-title')).toHaveText([
+    'Abbey Road',
+    'The Beatles',
+  ]);
+  await expect(page.locator('#result-summary')).toHaveText(
+    'Showing 2 of 3 pins',
+  );
+  await expect(page.locator('#mode-pins')).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await expect(
+    page.locator('#active-filters .chip', {
+      hasText: 'composer:"George Harrison"',
+    }),
+  ).toBeVisible();
+
+  // The album pin opens with the current search applied to its tracks.
+  await pinCard(page, 'Abbey Road').locator('.album-open').click();
+  const dialog = page.locator('#album-dialog');
+  await expect(dialog.locator('.dialog-title')).toHaveText('Abbey Road');
+  await expect(dialog.locator('.track-title')).toHaveText([
+    'Something',
+    'While My Guitar Gently Weeps',
+  ]);
+  await expect(
+    dialog.locator('.track-filter-option', { hasText: 'Matching tracks' }),
+  ).toHaveAttribute('aria-pressed', 'true');
+  await dialog.locator('.track-filter-option', { hasText: 'Show all' }).click();
+  await expect(dialog.locator('.track-row')).toHaveCount(5);
+  await dialog.locator('.dialog-close').click();
+
+  // Clearing the search restores every pin.
+  await page.locator('[data-clear-filters]').click();
+  await expect(page.locator('.pin-card')).toHaveCount(3);
+  await expect(page.locator('#result-summary')).toHaveText('Showing 3 pins');
+
+  // Selecting a facet filters pins in place without leaving Pins mode.
+  await expandFacet(page, '#genre-toggle', '#genre-panel');
+  await page.locator('#genre-search').fill('Jazz');
+  await page.locator('#genre-list input[value="jazz"]').check();
+  await expect(page.locator('#mode-pins')).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await expect(page.locator('.pin-card')).toHaveCount(1);
+  await expect(page.locator('.pin-card .album-title')).toHaveText([
+    'Rock, USA',
+  ]);
+  await expect(page.locator('#result-summary')).toHaveText(
+    'Showing 1 of 3 pins',
+  );
+
+  // No matches shows the query-aware empty state.
+  await page.locator('#clear-genres').click();
+  await submitSearch(page, 'album:"kind of blue"');
+  await expect(page.locator('.pin-card')).toHaveCount(0);
+  await expect(page.locator('#empty-state')).toBeVisible();
+  await expect(page.locator('#empty-state')).toContainText(
+    'No pins match this search',
+  );
+  await expect(page.locator('#result-summary')).toHaveText(
+    'Showing 0 of 3 pins',
+  );
+});
+
+test('clicking pins with an active search combines the queries', async ({
+  page,
+}) => {
+  await signIn(page);
+  await page.goto('/?view=pins');
+  await expect(page.locator('.pin-card')).toHaveCount(3);
+
+  await submitSearch(page, 'album:"abbey road"');
+  await expect(page.locator('.pin-card')).toHaveCount(2);
+  await pinCard(page, 'The Beatles').locator('.pin-type').click();
+  await expect(page.locator('#mode-albums')).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await expect(page.locator('#search-trigger')).toHaveValue(
+    '(album:"abbey road") AND (artist:"The Beatles")',
+  );
+  await expect(page.locator('.album-card:visible')).toHaveCount(1);
+  await expect(page.locator('.album-card:visible .album-title')).toHaveText(
+    'Abbey Road',
+  );
+
+  // The genre pin click combines the same way.
+  await page.locator('#mode-pins').click();
+  await expect(page.locator('.pin-card')).toHaveCount(2);
+  await submitSearch(page, 'album:"world sampler"');
+  await expect(page.locator('.pin-card')).toHaveCount(1);
+  await expect(page.locator('.pin-card .album-title')).toHaveText([
+    'Rock, USA',
+  ]);
+  await pinCard(page, 'Rock, USA').locator('.album-title').click();
+  await expect(page.locator('#mode-albums')).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await expect(page.locator('#search-trigger')).toHaveValue(
+    '(album:"world sampler") AND (genre:"Rock" AND region:"USA")',
+  );
+  await expect(page.locator('.album-card:visible')).toHaveCount(1);
+  await expect(page.locator('.album-card:visible .album-title')).toHaveText(
+    'World Sampler',
   );
 });
 
