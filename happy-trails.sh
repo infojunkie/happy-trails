@@ -168,8 +168,13 @@ fi
 
 set -- "$@" "$IMAGE"
 
-# Replace the previous container only after the image is available.
-docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
+# Stop and remove the previous container only after the image is available,
+# just before starting the replacement.
+if docker container inspect "$CONTAINER" >/dev/null 2>&1; then
+  echo "Stopping and removing existing container '$CONTAINER'"
+  docker stop "$CONTAINER" >/dev/null 2>&1 || true
+  docker rm "$CONTAINER" >/dev/null 2>&1 || true
+fi
 "$@"
 
 echo "Happy Trails is running as container '$CONTAINER' with host networking."
