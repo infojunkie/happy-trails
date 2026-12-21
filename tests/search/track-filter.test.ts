@@ -47,6 +47,19 @@ test('track title, artist, source, album, and bare terms use per-track fields', 
   ]);
 });
 
+test('albumartist matches the parsed album artist identity exactly', () => {
+  const all = tracks.map((track) => track.title);
+  assert.deepEqual(matches('albumartist:"The Beatles"'), all);
+  assert.deepEqual(matches('albumartist:"the beatles"'), all);
+  // Exact identity, not a substring of the album artist or a guest credit.
+  assert.deepEqual(matches('albumartist:beatles'), []);
+  assert.deepEqual(matches('albumartist:"Eric Clapton"'), []);
+  assert.deepEqual(
+    matches('albumartist:"The Beatles" artist:clapton'),
+    ['While My Guitar Gently Weeps'],
+  );
+});
+
 test('genre and region terms use the track genre tags', () => {
   assert.deepEqual(matches('genre:rock'), tracks.map((track) => track.title));
   assert.deepEqual(matches('genre:jazz'), []);

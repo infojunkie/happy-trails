@@ -4,6 +4,7 @@ import type {
   AlbumSummary,
   ArtistFacet,
   GenreFacet,
+  SearchFallback,
   SortKey,
   SortOrder,
   TrackSummary,
@@ -29,15 +30,14 @@ import {
   foldSearch,
   genreKey,
   normalizeAlbumName,
-  searchTokens,
   type SeriesAllowlistEntry,
 } from './search.js';
 import {
-  parseSearchQuery,
   SEARCH_FIELD_COLUMNS,
   type SearchNode,
   type SearchTermNode,
 } from './searchQuery.js';
+import { queryPlan } from './searchPlan.js';
 
 export interface AlbumsQuery {
   q: string;
@@ -53,6 +53,7 @@ export interface AlbumsResult {
   total: number;
   albums: AlbumSummary[];
   libraryVersion: number;
+  fallback?: SearchFallback;
 }
 
 export interface ArtistsQuery {
@@ -65,6 +66,7 @@ export interface ArtistsResult {
   total: number;
   artists: ArtistFacet[];
   libraryVersion: number;
+  fallback?: SearchFallback;
 }
 
 export interface TracksQuery {
@@ -96,6 +98,7 @@ export interface TracksResult {
   total: number;
   tracks: TrackSummary[];
   libraryVersion: number;
+  fallback?: SearchFallback;
 }
 
 /** Collation used by the legacy in-memory index for all user-visible sorts. */
@@ -156,6 +159,7 @@ const SCHEMA_SQL = `
     album_id INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
     position INTEGER NOT NULL,
     artist   TEXT NOT NULL,
+    artist_key TEXT NOT NULL,
     PRIMARY KEY (album_id, position)
   ) STRICT;
 
@@ -271,6 +275,8 @@ const SCHEMA_SQL = `
     value TEXT NOT NULL
   ) STRICT;
 
+  CREATE INDEX album_artists_by_key
+    ON album_artists(artist_key, album_id);
   CREATE INDEX albums_artist_order
     ON albums(artist_rank, album_rank, key_rank);
   CREATE INDEX albums_album_order
@@ -683,18 +689,11 @@ interface AlbumFilter {
  * playback flattening. Keeping one implementation makes Play all use exactly
  * the same result set as the visible album results.
  */
-function buildAlbumFilter(q: string): AlbumFilter {
+function buildAlbumFilterFromAst(searchAst: SearchNode | null): AlbumFilter {
   // Loose-track collections keep their album metadata for the Tracks view,
   // but they never surface as albums or album-mode playback.
   const where: string[] = ['a.track_only = 0'];
   const params: Array<string | number> = [];
-
-  const trimmedQuery = q.trim();
-  let searchAst = trimmedQuery ? parseSearchQuery(q) : null;
-  if (!searchAst && trimmedQuery) {
-    // Preserve the pre-syntax behavior for incomplete or malformed input.
-    searchAst = legacySearchNode(trimmedQuery);
-  }
 
   const ctes: string[] = [];
   const cteParams: string[] = [];
@@ -727,6 +726,18 @@ function buildAlbumFilter(q: string): AlbumFilter {
       return `EXISTS (
         SELECT 1 FROM album_series ase
          WHERE ase.album_id = a.id AND ase.serie_key = ?
+      )`;
+    }
+
+    // `albumartist:` matches the parsed album artist identity exactly,
+    // independently of track-level guest credits matched by `artist:`.
+    if (term.field === 'albumartist') {
+      const key = foldAlnum(term.value).trim();
+      if (!key || CONTROL_CHARS.test(key)) return '0';
+      params.push(key);
+      return `EXISTS (
+        SELECT 1 FROM album_artists aa
+         WHERE aa.album_id = a.id AND aa.artist_key = ?
       )`;
     }
 
@@ -803,6 +814,10 @@ function buildAlbumFilter(q: string): AlbumFilter {
     whereSql: where.length > 0 ? `WHERE ${where.join(' AND ')}` : '',
     params: [...cteParams, ...params],
   };
+}
+
+function buildAlbumFilter(q: string): AlbumFilter {
+  return buildAlbumFilterFromAst(queryPlan(q).exactAst);
 }
 
 function loadSearchNames(
@@ -930,23 +945,6 @@ function ftsPhrase(token: string): string {
  */
 // eslint-disable-next-line no-control-regex -- control characters are the point
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
-
-/** Pre-syntax behavior: every whitespace-separated token, all fields, ANDed. */
-function legacySearchNode(input: string): SearchNode | null {
-  let node: SearchNode | null = null;
-  for (const token of searchTokens(input)) {
-    const term: SearchNode = {
-      kind: 'term',
-      field: 'all',
-      value: token,
-      quoted: false,
-    };
-    node = node
-      ? { kind: 'and', left: node, right: term }
-      : term;
-  }
-  return node;
-}
 
 async function accumulateAlbums(
   rows: AlbumRow[],
@@ -1224,7 +1222,7 @@ export class SqliteIndex {
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       const insertAlbumArtist = db.prepare(
-        'INSERT INTO album_artists(album_id, position, artist) VALUES (?, ?, ?)',
+        'INSERT INTO album_artists(album_id, position, artist, artist_key) VALUES (?, ?, ?, ?)',
       );
       const insertAlbumSource = db.prepare(
         'INSERT INTO album_sources(album_id, position, source_album, cover_path) VALUES (?, ?, ?, ?)',
@@ -1309,6 +1307,14 @@ export class SqliteIndex {
       for (const [key, acc] of accumulators) {
         const artists = parseArtists(acc.artist);
         const displayArtists = artists.length > 0 ? artists : [acc.artist];
+        const albumArtistRows: Array<{ name: string; key: string }> = [];
+        const seenArtistKeys = new Set<string>();
+        for (const artist of displayArtists) {
+          const key = foldAlnum(artist).trim();
+          if (!key || seenArtistKeys.has(key)) continue;
+          seenArtistKeys.add(key);
+          albumArtistRows.push({ name: artist, key });
+        }
         // Natural order keeps "CD2" before "CD10" in the dialog.
         const sourceAlbums = [...acc.sourceAlbums].sort((a, b) =>
           collator.compare(a, b),
@@ -1393,11 +1399,14 @@ export class SqliteIndex {
           seriesKeysByAlbumId.set(albumId, serieKeys);
         }
 
-        for (let position = 0; position < displayArtists.length; position += 1) {
+        for (let position = 0; position < albumArtistRows.length; position += 1) {
+          const albumArtist = albumArtistRows[position];
+          if (!albumArtist) continue;
           insertAlbumArtist.run(
             albumId,
             position,
-            displayArtists[position] ?? '',
+            albumArtist.name,
+            albumArtist.key,
           );
         }
         for (let position = 0; position < sourceAlbums.length; position += 1) {
@@ -1780,12 +1789,15 @@ export class SqliteIndex {
     }));
   }
 
-  queryAlbums(query: AlbumsQuery): AlbumsResult {
+  private runAlbumsFilter(
+    query: AlbumsQuery,
+    filter: AlbumFilter,
+  ): { total: number; albums: AlbumSummary[] } {
     const {
       withSql,
       whereSql,
       params: boundParams,
-    } = buildAlbumFilter(query.q);
+    } = filter;
 
     const countRow = this.db
       .prepare(
@@ -1793,6 +1805,7 @@ export class SqliteIndex {
       )
       .get(...boundParams);
     const total = Number(countRow?.total ?? 0);
+    if (total === 0) return { total, albums: [] };
 
     const order = albumOrderBy(query.sort, query.order, query.seed);
     const rows = this.db
@@ -1810,17 +1823,34 @@ export class SqliteIndex {
         query.offset,
       ) as unknown as DbAlbumRow[];
 
-    const albums: AlbumSummary[] = rows.map(mapAlbumRow);
+    return { total, albums: rows.map(mapAlbumRow) };
+  }
 
-    return { total, albums, libraryVersion: this.version };
+  queryAlbums(query: AlbumsQuery): AlbumsResult {
+    const plan = queryPlan(query.q);
+    const exact = this.runAlbumsFilter(
+      query,
+      buildAlbumFilterFromAst(plan.exactAst),
+    );
+    if (exact.total > 0 || !plan.fallbackAst) {
+      return { ...exact, libraryVersion: this.version };
+    }
+    const fallback = this.runAlbumsFilter(
+      query,
+      buildAlbumFilterFromAst(plan.fallbackAst),
+    );
+    return { ...fallback, libraryVersion: this.version, fallback: 'all-words' };
   }
 
   /**
    * Aggregate the albums matched by an album search by their parsed album
    * artists. Artists are ordered by folded name for stable A–Z pagination.
    */
-  queryArtists(query: ArtistsQuery): ArtistsResult {
-    const { withSql, whereSql, params } = buildAlbumFilter(query.q);
+  private runArtistsFilter(
+    query: ArtistsQuery,
+    filter: AlbumFilter,
+  ): { total: number; artists: ArtistFacet[] } {
+    const { withSql, whereSql, params } = filter;
     const source = `
       FROM (
         SELECT a.id, a.track_count FROM albums a ${whereSql}
@@ -1829,20 +1859,21 @@ export class SqliteIndex {
 
     const totalRow = this.db
       .prepare(
-        `${withSql}SELECT COUNT(DISTINCT aa.artist) AS total ${source}`,
+        `${withSql}SELECT COUNT(DISTINCT aa.artist_key) AS total ${source}`,
       )
       .get(...params) as { total?: number } | undefined;
     const total = Number(totalRow?.total ?? 0);
+    if (total === 0) return { total, artists: [] };
 
     const rows = this.db
       .prepare(
         `${withSql}
-         SELECT aa.artist AS name,
+         SELECT MIN(aa.artist) AS name,
                 COUNT(DISTINCT filtered.id) AS album_count,
                 SUM(filtered.track_count) AS track_count
          ${source}
-         GROUP BY aa.artist
-         ORDER BY aa.artist COLLATE NOCASE, aa.artist
+         GROUP BY aa.artist_key
+         ORDER BY name COLLATE NOCASE, name
          LIMIT ? OFFSET ?`,
       )
       .all(...params, query.limit, query.offset) as Array<{
@@ -1858,8 +1889,23 @@ export class SqliteIndex {
         albumCount: Number(row.album_count),
         trackCount: Number(row.track_count),
       })),
-      libraryVersion: this.version,
     };
+  }
+
+  queryArtists(query: ArtistsQuery): ArtistsResult {
+    const plan = queryPlan(query.q);
+    const exact = this.runArtistsFilter(
+      query,
+      buildAlbumFilterFromAst(plan.exactAst),
+    );
+    if (exact.total > 0 || !plan.fallbackAst) {
+      return { ...exact, libraryVersion: this.version };
+    }
+    const fallback = this.runArtistsFilter(
+      query,
+      buildAlbumFilterFromAst(plan.fallbackAst),
+    );
+    return { ...fallback, libraryVersion: this.version, fallback: 'all-words' };
   }
 
   /** Whether the album with this key matches an album search query. */
@@ -1883,16 +1929,9 @@ export class SqliteIndex {
     return row ? mapAlbumRow(row) : null;
   }
 
-  queryTracks(query: TracksQuery): TracksResult {
+  private buildTrackFilter(searchAst: SearchNode | null): AlbumFilter {
     const where: string[] = [];
     const params: Array<string | number> = [];
-
-    const trimmedQuery = query.q.trim();
-    let searchAst = trimmedQuery ? parseSearchQuery(query.q) : null;
-    if (!searchAst && trimmedQuery) {
-      // Preserve the pre-syntax behavior for incomplete or malformed input.
-      searchAst = legacySearchNode(trimmedQuery);
-    }
 
     const ctes: string[] = [];
     const cteParams: string[] = [];
@@ -2074,6 +2113,16 @@ export class SqliteIndex {
         )`;
       }
 
+      if (term.field === 'albumartist') {
+        const key = foldAlnum(term.value).trim();
+        if (!key || CONTROL_CHARS.test(key)) return '0';
+        params.push(key);
+        return `EXISTS (
+          SELECT 1 FROM album_artists aa
+           WHERE aa.album_id = t.album_id AND aa.artist_key = ?
+        )`;
+      }
+
       const phrase = foldAlnum(term.value).trim();
       if (!phrase || CONTROL_CHARS.test(phrase)) return '0';
 
@@ -2118,9 +2167,18 @@ export class SqliteIndex {
 
     if (searchAst) where.push(nodeSql(searchAst));
 
-    const withSql = ctes.length > 0 ? `WITH ${ctes.join(', ')} ` : '';
-    const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
-    const boundParams: Array<string | number> = [...cteParams, ...params];
+    return {
+      withSql: ctes.length > 0 ? `WITH ${ctes.join(', ')} ` : '',
+      whereSql: where.length > 0 ? `WHERE ${where.join(' AND ')}` : '',
+      params: [...cteParams, ...params],
+    };
+  }
+
+  private runTrackFilter(
+    query: TracksQuery,
+    filter: AlbumFilter,
+  ): { total: number; tracks: TrackSummary[] } {
+    const { withSql, whereSql, params: boundParams } = filter;
 
     const countRow = this.db
       .prepare(
@@ -2128,6 +2186,7 @@ export class SqliteIndex {
       )
       .get(...boundParams);
     const total = Number(countRow?.total ?? 0);
+    if (total === 0) return { total, tracks: [] };
 
     const order = trackOrderBy(query.sort, query.order, query.seed);
     const rows = this.db
@@ -2153,9 +2212,23 @@ export class SqliteIndex {
         query.offset,
       ) as unknown as DbTrackRow[];
 
-    const tracks: TrackSummary[] = rows.map(mapTrackSummaryRow);
+    return { total, tracks: rows.map(mapTrackSummaryRow) };
+  }
 
-    return { total, tracks, libraryVersion: this.version };
+  queryTracks(query: TracksQuery): TracksResult {
+    const plan = queryPlan(query.q);
+    const exact = this.runTrackFilter(
+      query,
+      this.buildTrackFilter(plan.exactAst),
+    );
+    if (exact.total > 0 || !plan.fallbackAst) {
+      return { ...exact, libraryVersion: this.version };
+    }
+    const fallback = this.runTrackFilter(
+      query,
+      this.buildTrackFilter(plan.fallbackAst),
+    );
+    return { ...fallback, libraryVersion: this.version, fallback: 'all-words' };
   }
 
   /**
@@ -2163,12 +2236,11 @@ export class SqliteIndex {
    * Play all so the client receives one flat, track-level page instead of
    * fetching every album's track list.
    */
-  queryAlbumTracks(query: TracksQuery): TracksResult {
-    const {
-      withSql,
-      whereSql,
-      params,
-    } = buildAlbumFilter(query.q);
+  private runAlbumTrackFilter(
+    query: TracksQuery,
+    filter: AlbumFilter,
+  ): { total: number; tracks: TrackSummary[] } {
+    const { withSql, whereSql, params } = filter;
 
     const countRow = this.db
       .prepare(
@@ -2179,6 +2251,7 @@ export class SqliteIndex {
       )
       .get(...params);
     const total = Number(countRow?.total ?? 0);
+    if (total === 0) return { total, tracks: [] };
 
     const order = albumTrackOrderBy(query.sort, query.order, query.seed);
     const rows = this.db
@@ -2204,11 +2277,23 @@ export class SqliteIndex {
         query.offset,
       ) as unknown as DbTrackRow[];
 
-    return {
-      total,
-      tracks: rows.map(mapTrackSummaryRow),
-      libraryVersion: this.version,
-    };
+    return { total, tracks: rows.map(mapTrackSummaryRow) };
+  }
+
+  queryAlbumTracks(query: TracksQuery): TracksResult {
+    const plan = queryPlan(query.q);
+    const exact = this.runAlbumTrackFilter(
+      query,
+      buildAlbumFilterFromAst(plan.exactAst),
+    );
+    if (exact.total > 0 || !plan.fallbackAst) {
+      return { ...exact, libraryVersion: this.version };
+    }
+    const fallback = this.runAlbumTrackFilter(
+      query,
+      buildAlbumFilterFromAst(plan.fallbackAst),
+    );
+    return { ...fallback, libraryVersion: this.version, fallback: 'all-words' };
   }
 
   sourceAlbumsFor(album: string, artist: string): string[] {

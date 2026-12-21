@@ -30,6 +30,7 @@ import {
   type PinItem,
   type PlaylistSummary,
   type PlaylistTrack,
+  type SearchFallback,
   type SessionResponse,
   type SortKey,
   type SortOrder,
@@ -43,7 +44,12 @@ import {
   SEARCH_FIELDS,
   type SearchField,
 } from '../shared/searchFields.js';
-import { artistSegments, foldSearch, regionKey } from '../shared/text.js';
+import { artistSegments, foldAlnum, foldSearch, regionKey } from '../shared/text.js';
+import {
+  parseSearchQuery,
+  parseSearchQueryDetailed,
+  type SearchNode,
+} from '../shared/searchQuery.js';
 import { isPlaylistId } from '../shared/urlKeys.js';
 import { api, setUnauthorizedHandler } from './api.js';
 import { $, el } from './dom.js';
@@ -136,6 +142,7 @@ interface State {
   regionQuery: string;
   regionExpanded: boolean;
   q: string;
+  fallback: SearchFallback | null;
   sort: SortKey;
   order: SortOrder;
   /** Random-sort seed; ignored by the other sort fields. */
@@ -200,6 +207,7 @@ const state: State = {
   regionQuery: '',
   regionExpanded: false,
   q: '',
+  fallback: null,
   sort: 'added',
   order: 'desc',
   seed: 0,
@@ -276,6 +284,7 @@ const modePinsButton = $<HTMLButtonElement>('#mode-pins');
 const statsEl = $('#library-stats');
 const resultsHeader = $('.results-header');
 const resultSummary = $('#result-summary');
+const searchFallbackNote = $('#search-fallback-note');
 const playAllButton = $<HTMLButtonElement>('#play-all');
 const playAllLabel = $('#play-all-label');
 const albumGrid = $('#album-grid');
@@ -435,6 +444,22 @@ function describe(error: unknown): string {
 
 function setSummary(text: string): void {
   resultSummary.textContent = text;
+}
+
+function renderFallbackNote(): void {
+  const activeMode =
+    state.searchMode === 'albums' ||
+    state.searchMode === 'tracks' ||
+    state.searchMode === 'artists' ||
+    state.searchMode === 'pins';
+  const show =
+    activeMode &&
+    state.fallback === 'all-words' &&
+    state.q.trim().length > 0;
+  searchFallbackNote.hidden = !show;
+  searchFallbackNote.textContent = show
+    ? 'No exact phrase matches — showing results containing all words.'
+    : '';
 }
 
 interface FacetDisclosure {
@@ -920,6 +945,7 @@ function renderSearchMode(): void {
   renderSearchTrigger();
   syncAlbumViewVisibility();
   updateSearchShareControl();
+  renderFallbackNote();
 }
 
 /** Reflect the applied query in the header trigger and the mobile icon. */
@@ -1064,6 +1090,7 @@ function setSearchMode(mode: SearchMode): void {
   if (mode === 'pins' && !state.session.authenticated) return;
 
   state.searchMode = mode;
+  state.fallback = null;
   albumAbort?.abort();
   trackAbort?.abort();
   artistAbort?.abort();
@@ -1454,6 +1481,7 @@ async function reloadLibrary(): Promise<void> {
   const pageSize = Math.max(1, state.pageSize);
 
   state.reloadingLibrary = true;
+  state.fallback = null;
   albumAbort?.abort();
   trackAbort?.abort();
   artistAbort?.abort();
@@ -1476,6 +1504,7 @@ async function reloadLibrary(): Promise<void> {
     if (controller.signal.aborted) return;
 
     let dataVersion: number | null = null;
+    let fallback: SearchFallback | null = null;
 
     if (mode === 'tracks') {
       const loaded = await loadPages<TrackSummary>(
@@ -1491,6 +1520,7 @@ async function reloadLibrary(): Promise<void> {
             },
             controller.signal,
           );
+          fallback = response.fallback ?? null;
           return {
             items: response.tracks,
             total: response.total,
@@ -1510,6 +1540,7 @@ async function reloadLibrary(): Promise<void> {
             { q: state.q, offset, limit },
             controller.signal,
           );
+          fallback = response.fallback ?? null;
           return {
             items: response.artists,
             total: response.total,
@@ -1555,6 +1586,7 @@ async function reloadLibrary(): Promise<void> {
     } else if (mode === 'pins') {
       const response = await api.pins(true, state.q);
       if (controller.signal.aborted) return;
+      fallback = response.fallback ?? null;
       state.pins = response.pins;
       state.pinTotal = response.allTotal ?? response.pins.length;
       pinsLoadedAt = Date.now();
@@ -1572,6 +1604,7 @@ async function reloadLibrary(): Promise<void> {
             },
             controller.signal,
           );
+          fallback = response.fallback ?? null;
           return {
             items: response.albums,
             total: response.total,
@@ -1606,6 +1639,7 @@ async function reloadLibrary(): Promise<void> {
     state.totalAlbums = facets.totalAlbums;
     state.loadedVersion = Math.min(facets.libraryVersion, version);
     state.libraryReady = true;
+    state.fallback = fallback;
     const newestVersion = Math.max(facets.libraryVersion, version);
     if (
       state.serverVersion === null ||
@@ -2204,9 +2238,13 @@ async function playAllSearchResults(): Promise<void> {
   await playQueryAll(state.q, mode, label);
 }
 
-/** Artist card Play: current search AND artist. */
+/** Artist card Play: current search AND album artist. */
 async function playArtistQuery(name: string): Promise<void> {
-  await playQueryAll(artistQueryFor(name), 'albums', `artist “${name}”`);
+  await playQueryAll(
+    albumArtistQueryFor(name),
+    'albums',
+    `artist “${name}”`,
+  );
 }
 
 async function loadAlbumTracks(
@@ -2813,6 +2851,8 @@ async function loadAlbums(reset: boolean): Promise<number | null> {
   updatePlayAllButton();
   if (reset) {
     state.albums = [];
+    state.fallback = null;
+    renderFallbackNote();
     loadMoreButton.hidden = true;
     emptyState.hidden = true;
     mapNeedsFit = true;
@@ -2836,6 +2876,7 @@ async function loadAlbums(reset: boolean): Promise<number | null> {
     if (sequence !== requestSequence) return null;
 
     state.total = response.total;
+    state.fallback = response.fallback ?? null;
     state.albums = reset
       ? response.albums
       : [...state.albums, ...response.albums];
@@ -2891,6 +2932,8 @@ async function loadArtists(reset: boolean): Promise<number | null> {
   updatePlayAllButton();
   if (reset) {
     state.artists = [];
+    state.fallback = null;
+    renderFallbackNote();
     loadMoreButton.hidden = true;
     emptyState.hidden = true;
     renderArtistSkeletons();
@@ -2910,6 +2953,7 @@ async function loadArtists(reset: boolean): Promise<number | null> {
     if (sequence !== requestSequence) return null;
 
     state.artistTotal = response.total;
+    state.fallback = response.fallback ?? null;
     state.artists = reset
       ? response.artists
       : [...state.artists, ...response.artists];
@@ -2951,22 +2995,55 @@ async function loadArtists(reset: boolean): Promise<number | null> {
   }
 }
 
-/** Fielded query term matching one artist exactly. */
+/** Fielded query term matching one artist credit. */
 function artistTermFor(name: string): string {
   const escaped = name.replaceAll('\\', '\\\\').replaceAll('"', '\\"');
   return `artist:"${escaped}"`;
 }
 
-/** Query that applies this artist on top of the current search. */
-function artistQueryFor(name: string): string {
-  const term = artistTermFor(name);
-  const current = state.q.trim();
-  return current ? `(${current}) AND ${term}` : term;
+/** Fielded query term matching one parsed album artist exactly. */
+function albumArtistTermFor(name: string): string {
+  const escaped = name.replaceAll('\\', '\\\\').replaceAll('"', '\\"');
+  return `albumartist:"${escaped}"`;
 }
 
-/** Artist card click: keep the search, add artist:, and show Albums. */
+/** Whether an AST node is a top-level conjunction containing an albumartist term. */
+function hasAlbumArtistConjunct(node: SearchNode, artistKey: string): boolean {
+  if (node.kind === 'term') {
+    return (
+      node.field === 'albumartist' &&
+      foldAlnum(node.value).trim() === artistKey
+    );
+  }
+  if (node.kind === 'and') {
+    return (
+      hasAlbumArtistConjunct(node.left, artistKey) ||
+      hasAlbumArtistConjunct(node.right, artistKey)
+    );
+  }
+  // Terms inside OR or NOT do not make the albumartist constraint redundant.
+  return false;
+}
+
+function queryConstrainsAlbumArtist(query: string, artistKey: string): boolean {
+  const ast = parseSearchQuery(query);
+  return ast ? hasAlbumArtistConjunct(ast, artistKey) : false;
+}
+
+/** Query that applies this album artist on top of the current search. */
+function albumArtistQueryFor(name: string): string {
+  const term = albumArtistTermFor(name);
+  const current = state.q.trim();
+  if (!current) return term;
+  if (queryConstrainsAlbumArtist(current, foldAlnum(name).trim())) {
+    return current;
+  }
+  return `(${current}) AND ${term}`;
+}
+
+/** Artist card click: keep the search, add albumartist:, and show Albums. */
 function openArtistSearch(name: string): void {
-  const query = artistQueryFor(name);
+  const query = albumArtistQueryFor(name);
   if (state.searchMode !== 'albums') {
     state.q = query;
     searchInput.value = query;
@@ -3504,6 +3581,8 @@ async function loadTrackResults(reset: boolean): Promise<number | null> {
 
   if (reset) {
     state.tracks = [];
+    state.fallback = null;
+    renderFallbackNote();
     loadMoreButton.hidden = true;
     emptyState.hidden = true;
     renderTrackSkeletons();
@@ -3528,6 +3607,7 @@ async function loadTrackResults(reset: boolean): Promise<number | null> {
     if (sequence !== requestSequence) return null;
 
     state.trackTotal = response.total;
+    state.fallback = response.fallback ?? null;
     state.tracks = reset
       ? response.tracks
       : [...state.tracks, ...response.tracks];
@@ -3578,6 +3658,7 @@ function renderTrackResults(): void {
 }
 
 function updateSummary(): void {
+  renderFallbackNote();
   if (state.searchMode === 'pins') {
     resultSummary.hidden = false;
     setSummary(
@@ -4320,10 +4401,24 @@ function renderPinSkeletons(count = SKELETON_COUNT): void {
   );
 }
 
+/** Quote a bare keyword list so parentheses do not turn it into AND terms. */
+function preserveImplicitPhrase(query: string): string {
+  const trimmed = query.trim();
+  if (!trimmed) return '';
+  const parsed = parseSearchQueryDetailed(trimmed);
+  const tokens = parsed.implicitPhrase;
+  if (!tokens || tokens.length < 2) return trimmed;
+  const phrase = tokens
+    .join(' ')
+    .replaceAll('\\', '\\\\')
+    .replaceAll('"', '\\"');
+  return `"${phrase}"`;
+}
+
 /** Add a pin's query to the current search instead of replacing it. */
 function queryWithCurrentSearch(query: string): string {
-  const current = state.q.trim();
-  const term = query.trim();
+  const current = preserveImplicitPhrase(state.q);
+  const term = preserveImplicitPhrase(query);
   if (!current) return term;
   if (!term) return current;
   return `(${current}) AND (${term})`;
@@ -4511,6 +4606,8 @@ async function loadPins(
     resultsLoading = true;
     updatePlayAllButton();
     state.pins = [];
+    state.fallback = null;
+    renderFallbackNote();
     renderPinSkeletons();
     setSummary('Loading pins…');
   }
@@ -4519,10 +4616,13 @@ async function loadPins(
   try {
     const response = await api.pins(options.refresh === true, query);
     if (controller.signal.aborted || state.q !== query) return null;
+    const fallback = response.fallback ?? null;
     const changed =
       state.pinTotal !== response.allTotal ||
+      state.fallback !== fallback ||
       JSON.stringify(state.pins) !== JSON.stringify(response.pins);
     state.pins = response.pins;
+    state.fallback = fallback;
     state.pinTotal = response.allTotal ?? response.pins.length;
     pinsLoadedAt = Date.now();
     if (!quiet || changed) {
@@ -5872,6 +5972,15 @@ function renderDialog(
       : tracks.tracks.filter((track) => track.matches);
     const commonGenres = commonTagKeys(tracks.tracks, 'genres', genreKey);
     const commonRegions = commonTagKeys(tracks.tracks, 'regions', regionKey);
+    if (tracks.fallback === 'all-words') {
+      body.append(
+        el('p', {
+          class: 'dialog-fallback-note',
+          role: 'status',
+          text: 'No exact phrase matches — showing tracks that contributed to this album’s match.',
+        }),
+      );
+    }
     body.append(
       renderTrackGroups(
         { ...tracks, tracks: visibleTracks },

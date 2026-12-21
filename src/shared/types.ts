@@ -3,6 +3,9 @@
  * This file is compiled for both targets, so keep it dependency-free.
  */
 
+/** Alternate interpretation used when the exact phrase had no results. */
+export type SearchFallback = 'all-words';
+
 /** One album, as returned by the album listing endpoint. */
 export interface AlbumSummary {
   /** Opaque URL-safe identifier for the (album, artist) pair. */
@@ -70,6 +73,8 @@ export interface AlbumsResponse {
   limit: number;
   albums: AlbumSummary[];
   libraryVersion: number;
+  /** Present when no exact phrase matched and all words were ANDed instead. */
+  fallback?: SearchFallback;
 }
 
 /** One artist in the aggregated Artists view. */
@@ -85,6 +90,7 @@ export interface ArtistsResponse {
   limit: number;
   artists: ArtistFacet[];
   libraryVersion: number;
+  fallback?: SearchFallback;
 }
 
 /** One row in the global track search results. */
@@ -127,6 +133,7 @@ export interface TrackSearchResponse {
   limit: number;
   tracks: TrackSummary[];
   libraryVersion: number;
+  fallback?: SearchFallback;
 }
 
 /** One AudioStation playlist in the Playlists mode. */
@@ -165,6 +172,7 @@ export interface PinsResponse {
   /** Number of pins before applying the search query. */
   allTotal: number;
   pins: PinItem[];
+  fallback?: SearchFallback;
 }
 
 /** One track in a playlist page. */
@@ -238,6 +246,7 @@ export interface TracksResponse {
   /** Raw titles merged into this album, in display order. */
   sourceAlbums: string[];
   tracks: Track[];
+  fallback?: SearchFallback;
 }
 
 export interface LibraryStatus {

@@ -49,8 +49,11 @@ is not part of this phase's implementation.
 - A **bare** search in Albums mode matches the `all` field, which maps to
   `search_text`, not `search_artist`. Bare track searches use `track_search`,
   which includes `search_artist`.
-- The Artists view aggregates `album_artists` by **display name**
-  ([`src/server/sqlite.ts`](../../src/server/sqlite.ts)).
+- The Artists view aggregates `album_artists` by folded artist identity
+  (`artist_key`), using a canonical display spelling
+  ([`src/server/sqlite.ts`](../../src/server/sqlite.ts)). `albumartist:`
+  matches that key exactly; `artist:` matches `search_artist` (including
+  track-level credits).
 - Artist pins and smart playlists produce `artist:"Name"` queries, so they
   inherit whatever matches `search_artist`.
 

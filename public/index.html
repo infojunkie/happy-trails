@@ -128,8 +128,8 @@
           ?
         </button>
         <span id="search-syntax" class="visually-hidden">
-          FIELDS: all, album, artist, track, genre, region, serie, source,
-          composer — COMBINE: AND, OR, NOT, "…", ( ). A plain sequence of
+          FIELDS: all, album, artist, albumartist, track, genre, region,
+          serie, source, composer — COMBINE: AND, OR, NOT, "…", ( ). A plain sequence of
           keywords searches all fields as one phrase. Use the Albums and
           Tracks buttons in the header to switch between album and track
           results.
@@ -456,6 +456,13 @@
           </div>
         </div>
 
+        <p
+          id="search-fallback-note"
+          class="search-fallback-note"
+          role="status"
+          hidden
+        ></p>
+
         <div id="album-results" tabindex="-1">
           <div id="album-grid" class="album-grid"></div>
           <div class="album-coverflow-wrap">
@@ -699,11 +706,13 @@
           <div class="help-section-body">
             <p class="search-help-intro">
               A plain list of keywords searches every field as one contiguous
-              phrase. Add a field prefix to narrow the search, quote field
-              values that contain spaces or parentheses, and use AND or OR to
-              combine terms independently. Use the Albums / Tracks switch to
-              search whole albums or individual tracks. In Tracks mode, genre,
-              region, and series terms still match the album's tags.
+              phrase; if no exact phrase matches, the words are searched again
+              as independent terms combined with AND. Add a field prefix to
+              narrow the search, quote field values that contain spaces or
+              parentheses, and use AND or OR to combine terms independently.
+              Use the Albums / Tracks switch to search whole albums or
+              individual tracks. In Tracks mode, genre, region, and series
+              terms still match the album's tags.
             </p>
 
             <dl class="search-help-fields">
@@ -711,6 +720,13 @@
               <dd>Album title and raw source titles.</dd>
               <dt><code>artist:</code></dt>
               <dd>Album artist, parsed artists, and track artists.</dd>
+              <dt><code>albumartist:</code></dt>
+              <dd>
+                Parsed album artist only, matched exactly (excludes
+                track-level guest credits). Aliases:
+                <code>albumartists:</code>, <code>album_artist:</code>,
+                <code>album-artist:</code>.
+              </dd>
               <dt><code>track:</code></dt>
               <dd>
                 Track titles. In Albums mode this finds albums containing a
@@ -754,8 +770,9 @@
                 literal word <code>NOT</code> stays searchable.
               </li>
               <li>
-                <code>abbey road</code> is a phrase; use
-                <code>abbey AND road</code> for independent words.
+                <code>abbey road</code> is tried as a phrase, then as
+                <code>abbey AND road</code> if the phrase has no results.
+                Quote <code>"abbey road"</code> to keep it phrase-only.
               </li>
               <li>
                 <code>AND</code> binds more tightly than <code>OR</code>;

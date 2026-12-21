@@ -23,7 +23,15 @@ test('desktop field opens the dialog with the applied query', async ({
   ).toEqual([0, 'beatles'.length]);
 
   const summary = page.locator('.search-operator-summary');
-  for (const text of ['album:', 'genre:', 'composer:', 'AND', '( )']) {
+  for (const text of [
+    'album:',
+    'artist:',
+    'albumartist:',
+    'genre:',
+    'composer:',
+    'AND',
+    '( )',
+  ]) {
     await expect(summary).toContainText(text);
   }
 });

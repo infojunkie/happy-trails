@@ -132,6 +132,11 @@ test('pin filtering intersects pin targets with the current search', () => {
     combinePinQueries('genre:"Jazz"', 'artist:"X"'),
     '(genre:"Jazz") AND (artist:"X")',
   );
+  // An implicit keyword phrase stays a phrase when combined in parentheses.
+  assert.equal(
+    combinePinQueries('fernanda jobim', 'artist:"X"'),
+    '("fernanda jobim") AND (artist:"X")',
+  );
 
   const albumPin: PinItem = {
     id: 'a',

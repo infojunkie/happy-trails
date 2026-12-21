@@ -44,12 +44,17 @@ design and current status.
   after the duration. The mode is stored in the URL (`view=tracks`,
   `view=artists`, `view=playlists`, `view=pins`) and in browser history.
 - **Artists** is always available and aggregates the albums matched by the
-  current search by parsed album artist, sorted A–Z with Load more. It shows
-  album-sized cards with the artist name, album/track counts, and a Play
-  action, including single-artist and empty results. Clicking a card appends
-  `artist:"<name>"` to the current search (wrapped in parentheses when needed)
-  and switches back to Albums; Play queues the current search combined with the
-  artist.
+  current search by parsed album artist identity, sorted A–Z with Load more.
+  It shows album-sized cards with the artist name, album/track counts, and a
+  Play action, including single-artist and empty results. Clicking a card
+  appends `albumartist:"<name>"` to the current search (wrapped in parentheses
+  when needed) and switches back to Albums; Play queues the current search
+  combined with the album artist. The card's album and track counts match the
+  results of applying that `albumartist:` filter to the current search.
+  Clicking a card whose album artist is already a top-level constraint in the
+  current search leaves the query unchanged instead of duplicating the
+  `albumartist:` term. `artist:` remains the broader credit search that also
+  matches track-level artists and guests.
 - Clicking the header title or icon returns to the default Albums listing:
   the query and facet selections are cleared, the mode switches back to
   Albums, the album view resets to the grid (and saves that as the view
@@ -235,7 +240,7 @@ design and current status.
   opens a collapsible **Help** dialog with **Keyboard shortcuts**, **Search
   syntax**, and **About Happy Trails** sections, including clickable examples,
   the package version with the index schema version (for example
-  `4.19.0 · schema 18`), package author/contributor links, and a
+  `4.19.0 · schema 19`), package author/contributor links, and a
   bug/feedback link.
 - Recent searches: the search dialog remembers the last
   `SEARCH_HISTORY_LIMIT` explicit searches (default 50) in the browser's
@@ -278,9 +283,13 @@ design and current status.
   under the track title, while the album header keeps the full union. When a
   search narrows the tracks, the dialog defaults to matching tracks and offers
   a **Matching tracks / Show all** toggle; if every track matches, the toggle
-  is omitted. Album Play follows the current toggle state. Merged multi-CD
-  albums group tracks under their original disc labels, since disc numbers
-  frequently collide across the source titles.
+  is omitted. If no single track satisfies the whole query (for example an
+  album-level match assembled from different tracks’ artists or composers),
+  tracks matching any positive query term are included as matching; when at
+  least one track matches the full query, only those full matches are marked.
+  Album Play follows the current toggle state. Merged multi-CD albums group
+  tracks under their original disc labels, since disc numbers frequently
+  collide across the source titles.
 - The album dialog header shows a pill for each series the album belongs to,
   on the same wrapping row as the genre/region tags, after the regions.
   Clicking a pill activates the series facet, adding `serie:"<name>"` to the
@@ -781,7 +790,8 @@ tag is a country/region name. Album titles are normalised by stripping a
 whitespace-separated ` // ...` suffix; rows that end up with the same title and
 artist are merged: track counts and durations are summed, the newest upload
 date wins, and tags are unioned. Parsed artists and the original raw titles are
-kept in `album_artists` and `album_sources`. Distinct non-empty `comment`
+kept in `album_artists` (with a folded `artist_key` used by the exact
+`albumartist:` search and the Artists view) and `album_sources`. Distinct non-empty `comment`
 values are trimmed, deduplicated across the album's tracks and merged source
 titles, and stored per album in `album_comments`; the album dialog renders them
 in sorted order in its header and linkifies absolute `http(s)` URLs. The
@@ -853,8 +863,10 @@ semantics; phrases shorter than three characters fall back to an exact
 `instr()` scan.
 
 The search expression parser supports plain keyword phrases, `album:`,
-`artist:`, `track:`, `serie:`, `composer:`, `source:`, `genre:`, and `region:`
-fields, quoted phrases, implicit/explicit `AND`, `OR`, and parentheses. Field
+`artist:`, `albumartist:`, `track:`, `serie:`, `composer:`, `source:`,
+`genre:`, and `region:` fields, quoted phrases, implicit/explicit `AND`, `OR`,
+and parentheses. `albumartist:` is an exact lookup on the parsed album-artist
+key; `genre:`, `region:`, and `serie:` likewise use mapping-table lookups. Field
 terms target dedicated folded columns; each FTS term is evaluated once in a
 materialized CTE so `OR` expressions do not rescan the FTS index per album.
 Composer values come from the track-level `composer` column populated from
@@ -1330,7 +1342,7 @@ Package metadata for Help → **About Happy Trails**, read from the repository's
 {
   "name": "happy-trails",
   "version": "4.4.0",
-  "schemaVersion": 18,
+  "schemaVersion": 19,
   "description": "Browse the Synology mediaserver music library.",
   "author": { "name": "Karim Ratib", "url": "https://karimratib.me/" },
   "contributors": [
@@ -1421,7 +1433,7 @@ not rendered in Albums mode.
 
 | Parameter | Description |
 | --- | --- |
-| `q` | Search expression, up to 200 characters. Supports plain keyword phrases and `album:`, `artist:`, `track:`, `genre:`, `region:`, `serie:`, `composer:`, and `source:` fields with quoted phrases, `AND`/`OR`, and `NOT(...)`; see [Search syntax](#search-syntax). Genre and region facets are expressed here too. |
+| `q` | Search expression, up to 200 characters. Supports plain keyword phrases and `album:`, `artist:`, `albumartist:`, `track:`, `genre:`, `region:`, `serie:`, `composer:`, and `source:` fields with quoted phrases, `AND`/`OR`, and `NOT(...)`; see [Search syntax](#search-syntax). Genre and region facets are expressed here too. |
 | `sort` | `added` (default), `released`, `artist`, `album`, or `random`. |
 | `order` | `desc` (default) or `asc`. Missing years/dates sort last in both directions. Ignored by `random`. |
 | `seed` | Unsigned 32-bit shuffle seed for `sort=random` (default `0`); ignored for other sorts. The same seed returns the same order across pages. |
@@ -1477,11 +1489,20 @@ The `q` parameter accepts `field:value` terms. A plain list of keywords searches
 all fields as one contiguous phrase, and a single bare term likewise searches
 every field. Field values containing spaces or parentheses must be quoted; a
 quoted value is matched as a contiguous phrase rather than as separate words.
+If an unquoted keyword phrase returns zero results in the active mode (Albums,
+Tracks, Artists, Pins, or the album dialog track filter), the same words are
+retried as independent all-field terms combined with `AND`; the response then
+includes `fallback: "all-words"` and the UI shows a notice. Explicitly quoted
+phrases (`"fernanda jobim"`) never fall back. In the album dialog, if no track
+matches the entire query, tracks matching at least one positive query term are
+marked as matching so the contributing tracks are shown instead of an empty
+list; terms under `NOT(...)` are not counted as contributors.
 
 | Field | Matches |
 | --- | --- |
 | `album` | Merged album title and all raw source titles. |
 | `artist` | Effective album artist, parsed artists, and track-level artists in Albums mode; the track artist or album artist in Tracks mode. |
+| `albumartist` | Parsed album artist only, matched exactly as a folded full name (`albumartists`, `album_artist`, and `album-artist` are aliases). Unlike `artist:`, track-level guest credits do not match. |
 | `track` | Track titles. In Albums mode, returns albums that contain a matching track. |
 | `genre` | Genre tags, excluding country/region tags, matched exactly (`genres` is an alias). |
 | `region` | Country/region tags from the genre column, matched exactly (`regions` is an alias). |
@@ -1492,14 +1513,19 @@ quoted value is matched as a contiguous phrase rather than as separate words.
 
 In Tracks mode, terms are evaluated per track. `genre:` and `region:` match
 each track's own tags, while `serie:` matches the album's series or the
-track's folder series. The sidebar follows
+track's folder series. `albumartist:` matches the album's parsed album artist
+(so all tracks of that album match). Because `albumartist:X` is a subset of
+`artist:X`, `artist:X albumartist:X` resolves to the album-artist result;
+`artist:X NOT(albumartist:X)` finds guest/track-only appearances. The sidebar follows
 the mode: album counts in Albums mode, track counts in Tracks mode (labelled
 “Count of matching tracks”); both are computed so each count equals what
 selecting that filter returns.
 
-A query made only of unquoted keywords is treated as one contiguous phrase:
-`abbey road` behaves like `"abbey road"`. Use `abbey AND road` to search the
-words independently. For expressions containing fields, operators, or quotes,
+A query made only of unquoted keywords is tried as one contiguous phrase first:
+`abbey road` behaves like `"abbey road"` until that produces no results, at
+which point it is retried as `abbey AND road`. Use `abbey AND road` directly to
+skip the phrase pass, or quote `"abbey road"` to stay phrase-only. For
+expressions containing fields, operators, or quotes,
 adjacent terms are implicitly ANDed. Operators are case-insensitive; `AND`
 binds more tightly than `OR`; parentheses group expressions. `NOT(...)`
 excludes everything matching the parenthesized expression; the parentheses are
@@ -1511,6 +1537,7 @@ separators.
 ```text
 album:"abbey road"
 artist:beatles OR artist:stones
+albumartist:"Miles Davis"
 genre:"Jazz" region:"Brazil"
 composer:"Antonio Carlos Jobim"
 serie:"Rock Candy"

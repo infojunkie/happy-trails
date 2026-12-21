@@ -3,10 +3,12 @@ import type {
   PinItem,
   PinsResponse,
   PlaylistSummary,
+  SearchFallback,
 } from '../shared/types.js';
 import { foldSearch } from '../shared/text.js';
 import type { DsmPin } from './dsm.js';
 import { albumKey, normalizeAlbumName } from './search.js';
+import { queryPlan } from './searchPlan.js';
 import type { AlbumsQuery, AlbumsResult } from './sqlite.js';
 import { splitTrackTags } from './trackSearch.js';
 
@@ -183,42 +185,93 @@ export interface PinSearchLibrary {
   queryAlbums(query: AlbumsQuery): AlbumsResult;
 }
 
+function quoteQueryValue(value: string): string {
+  return `"${escapeQueryValue(value)}"`;
+}
+
+/**
+ * A bare keyword phrase becomes separate AND terms once wrapped in
+ * parentheses. Quote the implicit phrase so combining queries preserves its
+ * phrase semantics.
+ */
+function preserveImplicitPhrase(query: string): string {
+  const trimmed = query.trim();
+  if (!trimmed) return '';
+  const implicitPhrase = queryPlan(trimmed).implicitPhrase;
+  if (!implicitPhrase || implicitPhrase.length < 2) return trimmed;
+  return quoteQueryValue(implicitPhrase.join(' '));
+}
+
 /** Combine two search expressions with AND, preserving their grouping. */
 export function combinePinQueries(current: string, pin: string): string {
-  const left = current.trim();
-  const right = pin.trim();
+  const left = preserveImplicitPhrase(current);
+  const right = preserveImplicitPhrase(pin);
   if (!left) return right;
   if (!right) return left;
   return `(${left}) AND (${right})`;
 }
 
+function fallbackPinQuery(query: string): string | null {
+  const implicitPhrase = queryPlan(query).implicitPhrase;
+  if (!implicitPhrase || implicitPhrase.length < 2) return null;
+  return implicitPhrase
+    .map((token) => quoteQueryValue(token))
+    .join(' AND ');
+}
+
+function pinMatchesQuery(
+  pin: PinItem,
+  query: string,
+  library: PinSearchLibrary,
+): boolean {
+  if (pin.type === 'album' && pin.album) {
+    return library.albumMatchesQuery(pin.album.key, query);
+  }
+  if (!pin.query) return false;
+  const combined = combinePinQueries(query, pin.query);
+  const result = library.queryAlbums({
+    q: combined,
+    sort: 'added',
+    order: 'desc',
+    seed: 0,
+    offset: 0,
+    limit: 1,
+  });
+  return result.total > 0;
+}
+
+export interface FilteredPins {
+  pins: PinItem[];
+  fallback?: SearchFallback;
+}
+
 /**
- * Keep pins whose target intersects the search query. An empty query returns
- * every pin in its original order.
+ * Keep pins whose target intersects the search query. When an implicit
+ * keyword phrase matches no pins, retry with all words ANDed.
  */
+export function filterPinsByQueryResult(
+  pins: readonly PinItem[],
+  q: string,
+  library: PinSearchLibrary,
+): FilteredPins {
+  const query = q.trim();
+  if (!query) return { pins: [...pins] };
+  const exact = pins.filter((pin) => pinMatchesQuery(pin, query, library));
+  if (exact.length > 0) return { pins: exact };
+  const fallbackQuery = fallbackPinQuery(query);
+  if (!fallbackQuery) return { pins: exact };
+  const fallback = pins.filter((pin) =>
+    pinMatchesQuery(pin, fallbackQuery, library),
+  );
+  return { pins: fallback, fallback: 'all-words' };
+}
+
 export function filterPinsByQuery(
   pins: readonly PinItem[],
   q: string,
   library: PinSearchLibrary,
 ): PinItem[] {
-  const query = q.trim();
-  if (!query) return [...pins];
-  return pins.filter((pin) => {
-    if (pin.type === 'album' && pin.album) {
-      return library.albumMatchesQuery(pin.album.key, query);
-    }
-    if (!pin.query) return false;
-    const combined = combinePinQueries(query, pin.query);
-    const result = library.queryAlbums({
-      q: combined,
-      sort: 'added',
-      order: 'desc',
-      seed: 0,
-      offset: 0,
-      limit: 1,
-    });
-    return result.total > 0;
-  });
+  return filterPinsByQueryResult(pins, q, library).pins;
 }
 
 /**

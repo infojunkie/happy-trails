@@ -976,6 +976,13 @@ body.player-visible .toast {
   font-variant-numeric: tabular-nums;
 }
 
+.search-fallback-note {
+  margin: -8px 0 14px;
+  color: var(--text-muted);
+  font-size: 0.82rem;
+  font-style: italic;
+}
+
 .play-all {
   display: inline-flex;
   flex: none;
@@ -3119,6 +3126,13 @@ body.map-expanded {
 
 .dialog-status-error {
   color: var(--danger);
+}
+
+.dialog-fallback-note {
+  margin: 0 0 10px;
+  color: var(--text-muted);
+  font-size: 0.78rem;
+  font-style: italic;
 }
 
 .spinner {

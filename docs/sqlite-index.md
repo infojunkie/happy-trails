@@ -118,8 +118,12 @@ CREATE TABLE album_artists (           -- parsed names from artist/album_artist
   album_id INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
   position INTEGER NOT NULL,
   artist   TEXT NOT NULL,
+  artist_key TEXT NOT NULL,            -- foldAlnum(artist), used by albumartist:
   PRIMARY KEY (album_id, position)
 ) STRICT;
+
+CREATE INDEX album_artists_by_key
+  ON album_artists(artist_key, album_id);
 
 CREATE TABLE album_sources (           -- raw titles merged into an album
   album_id     INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
@@ -373,16 +377,26 @@ composer tag, genre tag, region tag, and series value.
 Fielded terms target `search_album`, `search_artist`, `search_source`, or
 `search_composer` instead. `track:` is resolved against `track_search` and an
 `EXISTS` over `tracks.album_id`, so it returns albums containing a matching
-track. `genre:`, `region:`, and `serie:` are categorical and match
+track. `albumartist:` is an exact lookup by `album_artists.artist_key`; it
+matches parsed album artists only, excluding track-level guest credits matched
+by `artist:`. `genre:`, `region:`, and `serie:` are categorical and match
 `album_genres` / `album_regions` / `album_series` exactly, so their totals agree
 with the sidebar facet counts. Bare terms target `search_text`. A plain list of
 keywords is parsed as one quoted phrase; explicit `AND`/`OR` terms stay
 independent.
 
+For a plain unquoted keyword list, the query resolver tries that exact phrase
+first. If the mode's exact result total is zero, it retries with an `AND` of
+all-field terms for each keyword and reports `fallback: 'all-words'` in the
+result/API response. Explicit quotes, fielded/boolean expressions, and single
+keywords have no fallback; the album-dialog JavaScript matcher and Pins use the
+same phrase-then-AND rule for their own result sets.
+
 ### Genre, region, and series terms
 
-`genre:`, `region:`, and `serie:` are exact mapping-table lookups, so their
-totals match the facet counts. OR/AND combinations are composed as usual:
+`genre:`, `region:`, `serie:`, and `albumartist:` are exact mapping-table
+lookups, so their totals match the corresponding facet/card counts. OR/AND
+combinations are composed as usual:
 
 ```sql
 WHERE EXISTS (
@@ -394,15 +408,20 @@ WHERE EXISTS (
 ```
 
 Region terms use `album_regions`/`region_key` and the folded region key; series
-terms use `album_series`/`serie_key`. The sidebar facet counts come from the
-grouped queries below.
+terms use `album_series`/`serie_key`. `albumartist:` uses
+`album_artists`/`artist_key`; the Artists view groups by the same key and picks
+a canonical display spelling with `MIN(artist)`, so its card counts agree with
+applying the card's `albumartist:` term to the current search. The sidebar
+facet counts come from the grouped queries below.
 
 ### Track search
 
 `queryTracks()` reuses the same parser, folding, materialized CTEs, and boolean
 composition against `tracks`. Per-track terms use `track_search` columns:
 `track:` targets `search_title`, `artist:` targets `search_artist` (which
-contains both the track artist and the album artist), `source:` targets
+contains both the track artist and the album artist), `albumartist:` resolves
+the album's parsed album artists through `t.album_id` (all tracks of a matching
+album match), `source:` targets
 `search_source`, and `composer:` targets `search_composer`.
 
 Bare/`all` terms are an OR of the four track columns, the album title (via the
@@ -493,7 +512,7 @@ kind first; it determines every other change.
 | Kind | Use for | Matching | Storage |
 | --- | --- | --- | --- |
 | Substring | Free-form text where partial matches are useful: titles, artist names, composer strings | FTS5 trigram phrase/substring | Folded `search_*` column |
-| Exact | Finite, normalized values that are browsed as facets: genres, regions, series | `EXISTS` lookup by key | Values + `album_*` mapping tables |
+| Exact | Finite, normalized values that are browsed as facets or exact filters: genres, regions, series, parsed album artists | `EXISTS` lookup by key | Values + `album_*` mapping tables |
 
 The split is encoded in
 [`src/server/searchQuery.ts`](../src/server/searchQuery.ts): only substring

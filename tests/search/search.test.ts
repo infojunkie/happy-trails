@@ -5,7 +5,10 @@ import {
   detectSeries,
   foldAlnum,
 } from '../../src/server/search.js';
-import { parseSearchQuery } from '../../src/server/searchQuery.js';
+import {
+  parseSearchQuery,
+  parseSearchQueryDetailed,
+} from '../../src/server/searchQuery.js';
 import type { AlbumsQuery } from '../../src/server/sqlite.js';
 import type { AlbumSummary } from '../../src/shared/types.js';
 import { createFixtureContext, type FixtureContext } from '../fixtures/library.js';
@@ -72,6 +75,24 @@ test('parser understands fielded terms, phrases, operators, and parentheses', ()
       value: 'stones',
       quoted: false,
     },
+  });
+  assert.deepEqual(parseSearchQuery('albumartist:"Miles Davis"'), {
+    kind: 'term',
+    field: 'albumartist',
+    value: 'Miles Davis',
+    quoted: true,
+  });
+  assert.deepEqual(parseSearchQuery('album_artist:miles'), {
+    kind: 'term',
+    field: 'albumartist',
+    value: 'miles',
+    quoted: false,
+  });
+  assert.deepEqual(parseSearchQuery('album-artist:miles'), {
+    kind: 'term',
+    field: 'albumartist',
+    value: 'miles',
+    quoted: false,
   });
   assert.equal(parseSearchQuery('album:road OR artist:beatles')?.kind, 'or');
   assert.equal(
@@ -190,6 +211,43 @@ test('parser understands fielded terms, phrases, operators, and parentheses', ()
   assert.equal(parseSearchQuery('NOT()'), null);
 });
 
+test('plain keyword lists expose an implicit phrase and all-words fallback', () => {
+  const implicit = parseSearchQueryDetailed('fernanda jobim');
+  assert.equal(implicit.node?.kind, 'term');
+  assert.deepEqual(implicit.implicitPhrase, ['fernanda', 'jobim']);
+  assert.deepEqual(implicit.fallbackNode, {
+    kind: 'and',
+    left: {
+      kind: 'term',
+      field: 'all',
+      value: 'fernanda',
+      quoted: false,
+    },
+    right: {
+      kind: 'term',
+      field: 'all',
+      value: 'jobim',
+      quoted: false,
+    },
+  });
+
+  // Explicit quotes stay phrase-only.
+  const quoted = parseSearchQueryDetailed('"fernanda jobim"');
+  assert.equal(quoted.implicitPhrase, null);
+  assert.equal(quoted.fallbackNode, null);
+  assert.deepEqual(quoted.node, {
+    kind: 'term',
+    field: 'all',
+    value: 'fernanda jobim',
+    quoted: true,
+  });
+
+  // Fielded/boolean queries and single words have no fallback.
+  assert.equal(parseSearchQueryDetailed('artist:fernanda jobim').fallbackNode, null);
+  assert.equal(parseSearchQueryDetailed('fernanda AND jobim').fallbackNode, null);
+  assert.equal(parseSearchQueryDetailed('fernanda').fallbackNode, null);
+});
+
 test('bare terms search all indexed fields', () => {
   const abbey = query({ q: 'abbey' });
   assert.ok(abbey.total > 0);
@@ -236,6 +294,111 @@ test('fielded terms target only their fields', () => {
   const trackedArtist = query({ q: 'artist:coltrane' });
   assert.ok(trackedArtist.total > 0);
   assert.ok(names(trackedArtist.albums).includes('Kind of Blue'));
+});
+
+test('albumartist matches parsed album artist identities exactly', () => {
+  const miles = query({ q: 'albumartist:"Miles Davis"' });
+  assert.equal(miles.total, 1);
+  assert.deepEqual(names(miles.albums), ['Kind of Blue']);
+
+  const coltrane = query({ q: 'albumartist:"John Coltrane"' });
+  assert.equal(coltrane.total, 2);
+  assert.ok(names(coltrane.albums).includes('Blue Train {Blue Note}'));
+  assert.ok(names(coltrane.albums).includes('A Love Supreme {Rock Candy}'));
+  assert.ok(!names(coltrane.albums).includes('Kind of Blue'));
+
+  // Exact identity: partial values and track-level guest credits do not match.
+  assert.equal(query({ q: 'albumartist:"Miles"' }).total, 0);
+  assert.equal(query({ q: 'albumartist:coltrane' }).total, 0);
+
+  // Folding is case/accent/punctuation-insensitive, like artist:.
+  assert.deepEqual(
+    keys(query({ q: 'albumartist:"michal urbaniak"' }).albums),
+    keys(query({ q: 'albumartist:"Michał Urbaniak"' }).albums),
+  );
+  assert.ok(names(query({ q: 'albumartist:"michal urbaniak"' }).albums).includes('Ask Me Now'));
+
+  // artist: is a superset; combining both narrows to the album artist.
+  const both = query({
+    q: 'artist:coltrane albumartist:"Miles Davis"',
+  });
+  assert.equal(both.total, 1);
+  assert.deepEqual(names(both.albums), ['Kind of Blue']);
+
+  const bothJohn = query({
+    q: 'artist:coltrane albumartist:"John Coltrane"',
+  });
+  assert.equal(bothJohn.total, 2);
+
+  const guestOnly = query({
+    q: 'artist:coltrane NOT(albumartist:"Miles Davis")',
+  });
+  assert.equal(guestOnly.total, 2);
+  assert.ok(!names(guestOnly.albums).includes('Kind of Blue'));
+});
+
+test('Artists counts use the same album artist identity as albumartist:', () => {
+  const artists = context.index.queryArtists({
+    q: 'artist:coltrane',
+    offset: 0,
+    limit: 10,
+  });
+  const byName = new Map(
+    artists.artists.map((artist) => [artist.name, artist]),
+  );
+  assert.equal(byName.get('Miles Davis')?.albumCount, 1);
+  assert.equal(byName.get('John Coltrane')?.albumCount, 2);
+
+  for (const artist of artists.artists) {
+    const clicked = query({
+      q: `(artist:coltrane) AND albumartist:"${artist.name}"`,
+    });
+    assert.equal(clicked.total, artist.albumCount);
+  }
+});
+
+test('unquoted phrases fall back to all-words AND when the phrase has no hits', () => {
+  const fallback = query({ q: 'miles coltrane' });
+  assert.equal(fallback.total, 1);
+  assert.deepEqual(names(fallback.albums), ['Kind of Blue']);
+  assert.equal(fallback.fallback, 'all-words');
+
+  const quoted = query({ q: '"miles coltrane"' });
+  assert.equal(quoted.total, 0);
+  assert.equal(quoted.fallback, undefined);
+
+  const explicitAnd = query({ q: 'miles AND coltrane' });
+  assert.equal(explicitAnd.total, 1);
+  assert.equal(explicitAnd.fallback, undefined);
+
+  // Exact phrase matches are returned without a fallback.
+  const exact = query({ q: 'miles davis' });
+  assert.equal(exact.total, 1);
+  assert.equal(exact.fallback, undefined);
+
+  // A fallback that also has no hits still reports the attempted fallback.
+  const empty = query({ q: 'miles nothingmatches' });
+  assert.equal(empty.total, 0);
+  assert.equal(empty.fallback, 'all-words');
+});
+
+test('Artists mode uses its own phrase fallback', () => {
+  const fallback = context.index.queryArtists({
+    q: 'miles coltrane',
+    offset: 0,
+    limit: 10,
+  });
+  assert.equal(fallback.total, 1);
+  assert.equal(fallback.artists[0]?.name, 'Miles Davis');
+  assert.equal(fallback.fallback, 'all-words');
+
+  const quoted = context.index.queryArtists({
+    q: '"miles coltrane"',
+    offset: 0,
+    limit: 10,
+  });
+  assert.equal(quoted.total, 0);
+  assert.equal(quoted.fallback, undefined);
 });
 
 test('plain keyword lists are phrases; explicit AND stays independent', () => {

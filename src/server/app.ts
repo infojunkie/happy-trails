@@ -16,6 +16,7 @@ import {
   type GenresResponse,
   type PlaylistsResponse,
   type PlaylistSummary,
+  type SearchFallback,
   type SessionResponse,
   type StatusResponse,
   type TrackSearchResponse,
@@ -23,11 +24,16 @@ import {
 } from '../shared/types.js';
 import { about } from './about.js';
 import { artwork, isPdfFilename } from './artwork.js';
-import { filterPinsByQuery, pins, resolvePinnedPlaylists } from './pins.js';
+import { filterPinsByQueryResult, pins, resolvePinnedPlaylists } from './pins.js';
 import { playlists } from './playlists.js';
 import { isPlayableAudioExtension } from './audio.js';
 import { parseArtists, parseComposers } from './artists.js';
-import { createTrackMatcher, splitTrackTags } from './trackSearch.js';
+import {
+  createTrackMatcherForAst,
+  createTrackTermsMatcher,
+  splitTrackTags,
+} from './trackSearch.js';
+import { positiveSearchTerms, queryPlan } from './searchPlan.js';
 import { config } from './config.js';
 import { covers } from './covers.js';
 import { loadTracks } from './db.js';
@@ -629,12 +635,13 @@ export function createApp(
         .slice(0, MAX_SEARCH_LENGTH)
         .trim();
       const filtered = q
-        ? filterPinsByQuery(body.pins, q, dependencies.library)
-        : body.pins;
+        ? filterPinsByQueryResult(body.pins, q, dependencies.library)
+        : { pins: body.pins };
       res.json({
-        total: filtered.length,
+        total: filtered.pins.length,
         allTotal: body.allTotal ?? body.total,
-        pins: filtered,
+        pins: filtered.pins,
+        ...(filtered.fallback ? { fallback: filtered.fallback } : {}),
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -692,6 +699,7 @@ export function createApp(
       limit,
       albums: result.albums,
       libraryVersion: result.libraryVersion,
+      ...(result.fallback ? { fallback: result.fallback } : {}),
     };
     res.json(body);
   });
@@ -718,6 +726,7 @@ export function createApp(
       limit,
       artists: result.artists,
       libraryVersion: result.libraryVersion,
+      ...(result.fallback ? { fallback: result.fallback } : {}),
     };
     res.json(body);
   });
@@ -755,6 +764,7 @@ export function createApp(
       limit,
       tracks: result.tracks,
       libraryVersion: result.libraryVersion,
+      ...(result.fallback ? { fallback: result.fallback } : {}),
     };
     res.json(body);
   });
@@ -798,6 +808,7 @@ export function createApp(
       limit,
       tracks: result.tracks,
       libraryVersion: result.libraryVersion,
+      ...(result.fallback ? { fallback: result.fallback } : {}),
     };
     res.json(body);
   });
@@ -1015,18 +1026,49 @@ export function createApp(
       res.status(404).json({ error: 'Album not found' });
       return;
     }
-    const matchesTrack = createTrackMatcher(
+    const serieKeys = dependencies.library.serieKeysFor(
       decoded.album,
-      query,
-      dependencies.library.serieKeysFor(decoded.album, decoded.artist),
+      decoded.artist,
     );
+    const plan = queryPlan(query);
+    let activeAst = plan.exactAst;
+    const exactMatcher = createTrackMatcherForAst(
+      decoded.album,
+      plan.exactAst,
+      serieKeys,
+    );
+    let matches = rows.map((row) => exactMatcher(row));
+    let fallback: SearchFallback | undefined;
+    if (query && !matches.some(Boolean) && plan.fallbackAst) {
+      activeAst = plan.fallbackAst;
+      const fallbackMatcher = createTrackMatcherForAst(
+        decoded.album,
+        plan.fallbackAst,
+        serieKeys,
+      );
+      matches = rows.map((row) => fallbackMatcher(row));
+      fallback = 'all-words';
+    }
+    if (query && !matches.some(Boolean)) {
+      // No single track satisfies the whole query. Fall back to tracks that
+      // contributed at least one positive term to the album-level match.
+      const terms = positiveSearchTerms(activeAst);
+      if (terms.length > 0) {
+        const contributorMatcher = createTrackTermsMatcher(
+          decoded.album,
+          terms,
+          serieKeys,
+        );
+        matches = rows.map((row) => contributorMatcher(row));
+      }
+    }
 
     const body: TracksResponse = {
       album: decoded.album,
       artist: decoded.artist,
       sourceAlbums:
         sourceAlbums.length > 0 ? sourceAlbums : [decoded.album],
-      tracks: rows.map((row) => {
+      tracks: rows.map((row, index) => {
         const tags = splitTrackTags(row.genre);
         return {
           id: row.id,
@@ -1036,7 +1078,7 @@ export function createApp(
           albumArtist: row.album_artist,
           composer: row.composer,
           composers: parseComposers(row.composer),
-          matches: matchesTrack(row),
+          matches: matches[index] ?? false,
           sourceAlbum: row.source_album ?? '(Unknown Album)',
           genre: row.genre,
           genres: [...new Set(tags.genres)],
@@ -1050,6 +1092,7 @@ export function createApp(
           playable: isPlayableAudioExtension(row.format),
         };
       }),
+      ...(fallback ? { fallback } : {}),
     };
     res.json(body);
   });

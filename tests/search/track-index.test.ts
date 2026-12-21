@@ -93,6 +93,29 @@ test('track rows carry their own genres and regions', () => {
   assert.ok(usa.tracks.some((track) => track.title === 'Kind of Blue Track 3'));
 });
 
+test('unquoted track phrases fall back to all-words AND when the phrase has no hits', () => {
+  const exact = tracks('"guitar harrison"');
+  assert.equal(exact.total, 0);
+  assert.equal(exact.fallback, undefined);
+
+  const fallback = tracks('guitar harrison');
+  assert.equal(fallback.fallback, 'all-words');
+  assert.deepEqual(titles(fallback.tracks), ['While My Guitar Gently Weeps']);
+
+  const beatlesHarrison = tracks('beatles harrison');
+  assert.equal(beatlesHarrison.fallback, 'all-words');
+  assert.ok(
+    titles(beatlesHarrison.tracks).includes('Something'),
+  );
+  assert.ok(
+    titles(beatlesHarrison.tracks).includes('While My Guitar Gently Weeps'),
+  );
+
+  const quoted = tracks('"beatles harrison"');
+  assert.equal(quoted.total, 0);
+  assert.equal(quoted.fallback, undefined);
+});
+
 test('fielded track search targets the right per-track field', () => {
   assert.deepEqual(titles(tracks('track:"guitar"').tracks), [
     'While My Guitar Gently Weeps',
@@ -113,6 +136,36 @@ test('fielded track search targets the right per-track field', () => {
     albums('album:"kind of blue"').albums[0]?.trackCount,
   );
   assert.ok(tracks('composer:monk').total > 0);
+});
+
+test('albumartist filters tracks by exact parsed album artist', () => {
+  const miles = tracks('albumartist:"Miles Davis"');
+  assert.equal(miles.total, 5);
+  assert.ok(miles.tracks.every((track) => track.album === 'Kind of Blue'));
+
+  const coltrane = tracks('albumartist:"John Coltrane"');
+  assert.equal(coltrane.total, 9);
+  assert.ok(
+    coltrane.tracks.every((track) =>
+      ['Blue Train {Blue Note}', 'A Love Supreme {Rock Candy}'].includes(
+        track.album,
+      ),
+    ),
+  );
+
+  assert.equal(tracks('albumartist:coltrane').total, 0);
+  assert.equal(tracks('albumartist:"Miles"').total, 0);
+
+  const accented = tracks('albumartist:"michal urbaniak"');
+  assert.equal(accented.total, 9);
+  assert.ok(accented.tracks.every((track) => track.album === 'Ask Me Now'));
+
+  const beatles = tracks('albumartist:"the beatles"');
+  assert.equal(
+    beatles.total,
+    albums('albumartist:"The Beatles"').albums[0]?.trackCount,
+  );
+  assert.ok(beatles.tracks.every((track) => track.album === 'Abbey Road'));
 });
 
 test('genre and region filters use the track tags; series stays album-level', () => {

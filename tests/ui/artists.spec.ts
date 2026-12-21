@@ -101,7 +101,7 @@ test('Artists tab in Playlists and Pins opens the current search results', async
   );
 });
 
-test('Artists view aggregates cards and appends the artist query', async ({
+test('Artists view aggregates cards and appends the album artist query', async ({
   page,
 }) => {
   await page.goto(`/?q=${encodeURIComponent('album:"songhai"')}`);
@@ -130,14 +130,81 @@ test('Artists view aggregates cards and appends the artist query', async ({
     'true',
   );
   await expect(page.locator('#search')).toHaveValue(
-    '(album:"songhai") AND artist:"Ketama"',
+    '(album:"songhai") AND albumartist:"Ketama"',
   );
   await expectSummaryFor(page, {
-    q: '(album:"songhai") AND artist:"Ketama"',
+    q: '(album:"songhai") AND albumartist:"Ketama"',
   });
 });
 
-test('artist Play queues the current search combined with the artist', async ({
+test('artist card counts match albumartist filter results', async ({ page }) => {
+  await page.goto(`/?q=${encodeURIComponent('artist:coltrane')}&view=artists`);
+  const cards = page.locator('#artists-view .artist-card');
+  await expect(cards).toHaveCount(2);
+  await expect(page.locator('#artists-view .album-title')).toHaveText([
+    'John Coltrane',
+    'Miles Davis',
+  ]);
+
+  const john = cards.filter({ hasText: 'John Coltrane' }).first();
+  const miles = cards.filter({ hasText: 'Miles Davis' }).first();
+  await expect(john.locator('.album-meta')).toHaveText('2 albums · 9 tracks');
+  await expect(miles.locator('.album-meta')).toHaveText('1 album · 5 tracks');
+
+  // The artist: search includes track-level credits; clicking the Miles
+  // Davis card narrows to the album artist and returns the card's count.
+  await miles.locator('.album-open').click();
+  await expect(page.locator('#mode-albums')).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await expect(page.locator('#search')).toHaveValue(
+    '(artist:coltrane) AND albumartist:"Miles Davis"',
+  );
+  const result = await expectSummaryFor(page, {
+    q: '(artist:coltrane) AND albumartist:"Miles Davis"',
+  });
+  expect(result.total).toBe(1);
+  expect(result.albums[0]?.album).toBe('Kind of Blue');
+});
+
+test('artist cards do not duplicate an existing albumartist term', async ({
+  page,
+}) => {
+  for (const query of [
+    'albumartist:"Ketama"',
+    'album_artist:"Ketama"',
+    '(album:"songhai") AND albumartist:"Ketama"',
+  ]) {
+    await page.goto(`/?q=${encodeURIComponent(query)}&view=artists`);
+    const card = page
+      .locator('#artists-view .artist-card', { hasText: 'Ketama' })
+      .first();
+    await expect(card).toBeVisible();
+    await card.locator('.album-open').click();
+    await expect(page.locator('#mode-albums')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await expect(page.locator('#search')).toHaveValue(query);
+    await expectSummaryFor(page, { q: query });
+  }
+
+  // Inside OR the existing term is not a top-level constraint, so clicking the
+  // card still narrows the query.
+  const orQuery = 'albumartist:"Ketama" OR album:"Kind of Blue"';
+  await page.goto(`/?q=${encodeURIComponent(orQuery)}&view=artists`);
+  const ketama = page
+    .locator('#artists-view .artist-card', { hasText: 'Ketama' })
+    .first();
+  await expect(ketama).toBeVisible();
+  await ketama.locator('.album-open').click();
+  await expect(page.locator('#search')).toHaveValue(
+    `(${orQuery}) AND albumartist:"Ketama"`,
+  );
+});
+
+test('artist Play queues the current search combined with the album artist', async ({
   page,
 }) => {
   await signIn(page);
@@ -162,6 +229,6 @@ test('artist Play queues the current search combined with the artist', async ({
   const request = requests[0];
   expect(request?.searchParams.get('mode')).toBe('albums');
   expect(request?.searchParams.get('q')).toBe(
-    '(album:"songhai") AND artist:"Ketama"',
+    '(album:"songhai") AND albumartist:"Ketama"',
   );
 });

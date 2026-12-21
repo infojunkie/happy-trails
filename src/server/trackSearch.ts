@@ -3,33 +3,14 @@ import { parseArtists } from './artists.js';
 import { config, trackSeriesForPath } from './config.js';
 import type { TrackRow } from './db.js';
 import { isRegionTag } from './regions.js';
-import { foldAlnum, foldSearch, genreKey, searchTokens } from './search.js';
-import {
-  parseSearchQuery,
-  type SearchField,
-  type SearchNode,
-} from './searchQuery.js';
+import { foldAlnum, foldSearch, genreKey } from './search.js';
+import type { SearchField, SearchNode } from './searchQuery.js';
+import { queryPlan } from './searchPlan.js';
 
 type TrackFields = Record<SearchField, string>;
 
 // eslint-disable-next-line no-control-regex -- control characters are the point
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
-
-function legacySearchNode(input: string): SearchNode | null {
-  let node: SearchNode | null = null;
-  for (const token of searchTokens(input)) {
-    const term: SearchNode = {
-      kind: 'term',
-      field: 'all',
-      value: token,
-      quoted: false,
-    };
-    node = node
-      ? { kind: 'and', left: node, right: term }
-      : term;
-  }
-  return node;
-}
 
 export function splitTrackTags(genre: string | null): {
   genres: string[];
@@ -66,6 +47,11 @@ function trackFields(
   const { genres, regions } = splitTrackTags(track.genre);
   const genreTags = genres.map(genreKey);
   const regionTags = regions.map(regionKey);
+  const albumArtistKeys = albumArtists
+    .map((name) => foldAlnum(name).trim())
+    .filter(Boolean)
+    .map((key) => `\u0000${key}\u0000`)
+    .join('');
   const folderSeries = trackSeriesForPath(track.path, config.tracksFolders);
   const folderSerieKeys = folderSeries
     .map((name) => foldSearch(name).replace(/\s+/g, ' ').trim())
@@ -89,6 +75,7 @@ function trackFields(
     ),
     album: foldAlnum(albumText),
     artist: foldAlnum(allArtists),
+    albumartist: albumArtistKeys,
     track: foldAlnum(track.title),
     genre:
       genreTags.length > 0 ? `\u0000${genreTags.join('\u0000')}\u0000` : '',
@@ -103,6 +90,12 @@ function trackFields(
 function matchesNode(node: SearchNode, fields: TrackFields): boolean {
   switch (node.kind) {
     case 'term': {
+      if (node.field === 'albumartist') {
+        const key = foldAlnum(node.value).trim();
+        if (!key || CONTROL_CHARS.test(key)) return false;
+        return fields.albumartist.includes(`\u0000${key}\u0000`);
+      }
+
       if (
         node.field === 'genre' ||
         node.field === 'region' ||
@@ -136,16 +129,32 @@ function matchesNode(node: SearchNode, fields: TrackFields): boolean {
  * folding as the album index; each track is evaluated independently so fielded
  * searches such as `composer:beatles` narrow the track list.
  */
+export function createTrackMatcherForAst(
+  album: string,
+  node: SearchNode | null,
+  serieKeys = '',
+): (track: TrackRow) => boolean {
+  if (!node) return () => true;
+  return (track) => matchesNode(node, trackFields(track, album, serieKeys));
+}
+
+/** Match a track against any of the given positive query terms. */
+export function createTrackTermsMatcher(
+  album: string,
+  terms: readonly SearchNode[],
+  serieKeys = '',
+): (track: TrackRow) => boolean {
+  if (terms.length === 0) return () => false;
+  return (track) => {
+    const fields = trackFields(track, album, serieKeys);
+    return terms.some((term) => matchesNode(term, fields));
+  };
+}
+
 export function createTrackMatcher(
   album: string,
   query: string,
   serieKeys = '',
 ): (track: TrackRow) => boolean {
-  const trimmed = query.trim();
-  if (!trimmed) return () => true;
-
-  const node = parseSearchQuery(query) ?? legacySearchNode(trimmed);
-  if (!node) return () => true;
-
-  return (track) => matchesNode(node, trackFields(track, album, serieKeys));
+  return createTrackMatcherForAst(album, queryPlan(query).exactAst, serieKeys);
 }
