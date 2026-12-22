@@ -30,11 +30,40 @@ const SPECIAL_LATIN_RE = new RegExp(
   'g',
 );
 
-/** Case-, accent-, and ligature-insensitive folding for free-text search. */
+/**
+ * Arabic compatibility ligatures replaced before NFKD folding.
+ *
+ * The lam-alef presentation forms (U+FEF5–U+FEFC) normalize to LAM + ALEF;
+ * their madda/hamza variants also fold to the same base letters once combining
+ * marks are removed. U+FDFD (the Bismillah phrase ligature) has no NFKD
+ * decomposition and is expanded to its words.
+ */
+const ARABIC_LIGATURE_RE = /[\uFEF5-\uFEFC\uFDFD]/g;
+const ARABIC_LIGATURE_REPLACEMENTS: Readonly<Record<string, string>> = {
+  '\uFEF5': '\u0644\u0627',
+  '\uFEF6': '\u0644\u0627',
+  '\uFEF7': '\u0644\u0627',
+  '\uFEF8': '\u0644\u0627',
+  '\uFEF9': '\u0644\u0627',
+  '\uFEFA': '\u0644\u0627',
+  '\uFEFB': '\u0644\u0627',
+  '\uFEFC': '\u0644\u0627',
+  '\uFDFD': 'بسم الله الرحمن الرحيم',
+};
+
+/**
+ * Case-, accent-, ligature-, and tatweel-insensitive folding for free-text
+ * search.
+ */
 export function foldSearch(value: string): string {
   return value
+    .replace(
+      ARABIC_LIGATURE_RE,
+      (character) => ARABIC_LIGATURE_REPLACEMENTS[character] ?? character,
+    )
     .normalize('NFKD')
     .replace(/\p{M}/gu, '')
+    .replace(/\u0640/g, '')
     .toLowerCase()
     .replace(
       SPECIAL_LATIN_RE,

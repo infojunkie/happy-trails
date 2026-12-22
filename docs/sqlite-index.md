@@ -350,8 +350,11 @@ needed. Normal substring queries are unchanged.
 Both paths use the same `foldAlnum()` output that was written to the index:
 NFKD, combining-mark removal, lowercasing, explicit mappings for Latin letters
 that NFKD leaves alone (`ø`, `æ`, `œ`, `ß`, `ł`, …), and removal of every
-non-alphanumeric character except whitespace. Thus `-M-` and `M` match
-identically, while `The Beatles` and `TheBeatles` do not. An all-punctuation
+non-alphanumeric character except whitespace. Arabic lam-alef presentation
+forms (U+FEF5–U+FEFC) normalize to `لا`, the non-decomposing Bismillah
+ligature (U+FDFD) expands to `بسم الله الرحمن الرحيم`, and tatweel/kashida
+(U+0640) is removed. Thus `-M-` and `M` match identically, as do `مـحـمـد`
+and `محمد`, while `The Beatles` and `TheBeatles` do not. An all-punctuation
 value falls back to the punctuation-preserving fold so unrelated names stay
 distinct. Exact genre/region/series keys still use `foldSearch()`.
 

@@ -4,6 +4,7 @@ import {
   bracedSeries,
   detectSeries,
   foldAlnum,
+  foldSearch,
 } from '../../src/server/search.js';
 import {
   parseSearchQuery,
@@ -675,6 +676,33 @@ test('search folding ignores punctuation but keeps spaces', () => {
   assert.equal(foldAlnum('Søren'), 'soren');
   // All-punctuation values keep their punctuation so they stay distinct.
   assert.equal(foldAlnum('!!!'), '!!!');
+});
+
+test('search folding normalizes Arabic diacritics, hamza, tatweel, and ligatures', () => {
+  assert.equal(foldAlnum('مُحَمَّدٌ'), 'محمد');
+  assert.equal(foldAlnum('أحمد'), 'احمد');
+  assert.equal(foldAlnum('إبراهيم'), 'ابراهيم');
+  assert.equal(foldAlnum('آمال'), 'امال');
+  assert.equal(foldAlnum('مؤمن'), 'مومن');
+  assert.equal(foldAlnum('سائل'), 'سايل');
+  assert.equal(foldAlnum('مـحـمـد'), 'محمد');
+  assert.equal(foldSearch('مـحـمـد'), 'محمد');
+  // Lam-alef presentation forms fold to LAM + ALEF, including madda/hamza
+  // variants after their combining marks are removed.
+  assert.equal(foldSearch('\uFEFB'), 'لا');
+  assert.equal(foldSearch('\uFEFC'), 'لا');
+  assert.equal(foldAlnum('\uFEF5'), 'لا');
+  assert.equal(foldAlnum('\uFEF7'), 'لا');
+  assert.equal(foldAlnum('\uFEF9'), 'لا');
+  // Other presentation ligatures decompose via NFKD; the Bismillah phrase
+  // ligature has no NFKD decomposition and is expanded explicitly.
+  assert.equal(foldAlnum('\uFDF2'), 'الله');
+  assert.equal(foldAlnum('\uFDFA'), 'صلى الله عليه وسلم');
+  assert.equal(foldAlnum('\uFDFD'), 'بسم الله الرحمن الرحيم');
+  // Forms that are intentionally distinct remain distinct.
+  assert.equal(foldAlnum('مدرسة'), 'مدرسة');
+  assert.equal(foldAlnum('مصطفى'), 'مصطفى');
+  assert.equal(foldAlnum('١٢٣'), '١٢٣');
 });
 
 test('album and artist matching ignores punctuation', () => {

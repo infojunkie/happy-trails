@@ -243,7 +243,7 @@ design and current status.
   opens a collapsible **Help** dialog with **Keyboard shortcuts**, **Search
   syntax**, and **About Happy Trails** sections, including clickable examples,
   the package version with the index schema version (for example
-  `4.19.0 · schema 20`), package author/contributor links, and a
+  `4.19.0 · schema 21`), package author/contributor links, and a
   bug/feedback link.
 - Recent searches: the search dialog remembers the last
   `SEARCH_HISTORY_LIMIT` explicit searches (default 50) in the browser's
@@ -853,7 +853,11 @@ classified.
 Search folding lowercases the text, applies Unicode NFKD, removes combining
 marks, and maps Latin letters that NFKD leaves intact (`ø`→`o`, `æ`→`ae`,
 `œ`→`oe`, `ß`→`ss`, `ł`→`l`, `đ`→`d`, `ð`→`d`, `þ`→`th`, `ı`→`i`, and a few
-others). It then removes every non-alphanumeric character except whitespace,
+others). Arabic presentation-form ligatures are decomposed to their component
+letters (the lam-alef forms U+FEF5–U+FEFC become `لا`, and the Bismillah
+ligature U+FDFD becomes `بسم الله الرحمن الرحيم`), and tatweel/kashida
+(`ـ`, U+0640) is removed, so `مـحـمـد` matches `محمد`. It then removes every
+non-alphanumeric character except whitespace,
 so `-M-` and `M` behave identically and `Therapy?` matches `Therapy`; spaces
 still separate words. A value made only of punctuation keeps its punctuation
 in the fallback so unrelated names do not collapse. The folded text is stored
@@ -1343,7 +1347,7 @@ Package metadata for Help → **About Happy Trails**, read from the repository's
 {
   "name": "happy-trails",
   "version": "4.4.0",
-  "schemaVersion": 20,
+  "schemaVersion": 21,
   "description": "Browse the Synology mediaserver music library.",
   "author": { "name": "Karim Ratib", "url": "https://karimratib.me/" },
   "contributors": [
