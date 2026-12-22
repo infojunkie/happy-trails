@@ -216,6 +216,37 @@ const queueEmpty = $('#player-queue-empty');
 const queueClose = $<HTMLButtonElement>('#player-queue-close');
 const clearButton = $<HTMLButtonElement>('#player-clear');
 const audioHost = $('#player-audio');
+const queueBack = $<HTMLButtonElement>('#player-queue-back');
+const queueCountLabel = $('#player-queue-count-label');
+
+const mobileFooter = $('#player-mobile-footer');
+const mobileOpenButton = $<HTMLButtonElement>('#player-mobile-open');
+const mobileTitleEl = $('#player-mobile-title');
+const mobileArtistEl = $('#player-mobile-artist');
+const mobileFooterToggle = $<HTMLButtonElement>('#player-mobile-footer-toggle');
+const mobileFooterNext = $<HTMLButtonElement>('#player-mobile-footer-next');
+const mobileProgressFill = $('#player-mobile-progress-fill');
+const mobileDialog = $<HTMLDialogElement>('#player-mobile-dialog');
+const mobileNowPlayingView = $('#player-mobile-now-playing');
+const mobileQueueView = $('#player-mobile-queue-view');
+const mobileQueueSlot = $('#player-mobile-queue-slot');
+const mobileCloseButton = $<HTMLButtonElement>('#player-mobile-close');
+const mobileQueueToggle = $<HTMLButtonElement>('#player-mobile-queue-toggle');
+const mobileQueueCountEl = $('#player-mobile-queue-count');
+const mobileCover = $<HTMLButtonElement>('#player-mobile-cover');
+const mobileNowTitle = $('#player-mobile-now-title');
+const mobileNowArtists = $('#player-mobile-now-artists');
+const mobileNowAlbum = $('#player-mobile-now-album');
+const mobileElapsed = $('#player-mobile-elapsed');
+const mobileRemaining = $('#player-mobile-remaining');
+const mobileSeekInput = $<HTMLInputElement>('#player-mobile-seek');
+const mobileRestartButton = $<HTMLButtonElement>('#player-mobile-restart');
+const mobilePreviousButton = $<HTMLButtonElement>('#player-mobile-previous');
+const mobileToggleButton = $<HTMLButtonElement>('#player-mobile-toggle');
+const mobileNextButton = $<HTMLButtonElement>('#player-mobile-next');
+const mobileMuteButton = $<HTMLButtonElement>('#player-mobile-mute');
+const mobileVolumeInput = $<HTMLInputElement>('#player-mobile-volume');
+const mobileLayoutQuery = window.matchMedia('(max-width: 620px)');
 
 /** Pin the footer to the visible viewport when browser chrome/overflow insets it. */
 function syncPlayerViewport(): void {
@@ -265,6 +296,7 @@ class Player {
   private dragUid: number | null = null;
   /** Keep the queue panel open for the click that is changing the queue. */
   private keepQueueOpenForClick = false;
+  private mobileSeeking = false;
   private volume = 1;
   private muted = false;
   private lastVolume = 1;
@@ -312,14 +344,23 @@ class Player {
       const item = this.currentItem;
       if (item) openCoverLightbox(item.albumKey, item.album, item.artist);
     });
+    mobileCover.addEventListener('click', () => {
+      const item = this.currentItem;
+      if (item) openCoverLightbox(item.albumKey, item.album, item.artist);
+    });
 
     muteButton.addEventListener('click', () => this.toggleMute());
     volumeInput.addEventListener('input', () => {
       this.setVolume(Number(volumeInput.value));
     });
+    mobileMuteButton.addEventListener('click', () => this.toggleMute());
+    mobileVolumeInput.addEventListener('input', () => {
+      this.setVolume(Number(mobileVolumeInput.value));
+    });
 
     seekInput.addEventListener('input', () => {
       this.seeking = true;
+      this.mobileSeeking = false;
       this.renderProgress();
     });
     seekInput.addEventListener('change', () => {
@@ -327,18 +368,76 @@ class Player {
       this.seeking = false;
       this.seek(value);
     });
+    mobileSeekInput.addEventListener('input', () => {
+      this.mobileSeeking = true;
+      this.seeking = false;
+      this.renderProgress();
+    });
+    mobileSeekInput.addEventListener('change', () => {
+      const value = Number(mobileSeekInput.value);
+      this.mobileSeeking = false;
+      this.seek(value);
+    });
+
+    mobileFooterToggle.addEventListener('click', () => this.toggle());
+    mobileFooterNext.addEventListener('click', () => this.next());
+    mobileRestartButton.addEventListener('click', () => this.restart());
+    mobilePreviousButton.addEventListener('click', () => this.previous());
+    mobileToggleButton.addEventListener('click', () => this.toggle());
+    mobileNextButton.addEventListener('click', () => this.next());
+    mobileOpenButton.addEventListener('click', () => this.openMobileNowPlaying());
+    mobileFooter.addEventListener('click', (event) => {
+      if (
+        event.target instanceof Element &&
+        event.target.closest(
+          '#player-mobile-footer-toggle, #player-mobile-footer-next, #player-mobile-open',
+        )
+      ) {
+        return;
+      }
+      this.openMobileNowPlaying();
+    });
+    mobileCloseButton.addEventListener('click', () => this.closeMobileSheet());
+    mobileQueueToggle.addEventListener('click', () =>
+      this.openMobileQueueView(),
+    );
+    queueBack.addEventListener('click', () =>
+      this.showMobileNowPlayingView(),
+    );
+    mobileDialog.addEventListener('close', () => {
+      this.resetMobileSheetState();
+      if (
+        !footer.hidden &&
+        this.isMobileLayout() &&
+        !document.querySelector('dialog[open]')
+      ) {
+        mobileOpenButton.focus();
+      }
+    });
+    mobileLayoutQuery.addEventListener('change', (event) => {
+      if (!event.matches) {
+        if (mobileDialog.open) this.closeMobileSheet();
+        if (!queuePanel.hidden && queuePanel.parentElement !== mobileQueueSlot) {
+          this.setQueueOpen(false);
+        }
+      }
+    });
 
     queueToggle.addEventListener('click', () => {
       this.setQueueOpen(queuePanel.hidden !== false);
     });
     queueClose.addEventListener('click', () => {
+      if (this.isMobileQueueOpen()) {
+        this.closeMobileSheet();
+        return;
+      }
       this.setQueueOpen(false);
       queueToggle.focus();
     });
     clearButton.addEventListener('click', () => this.clear());
 
     document.addEventListener('click', (event) => {
-      if (queuePanel.hidden) {
+      if (queuePanel.hidden || this.isMobileQueueOpen()) {
         this.keepQueueOpenForClick = false;
         return;
       }
@@ -417,6 +516,8 @@ class Player {
       this.stopAudio();
       this.mode = 'paused';
       this.clearMediaSession();
+      if (mobileDialog.open) this.closeMobileSheet();
+      else this.resetMobileSheetState();
       footer.hidden = true;
       document.body.classList.remove('player-visible');
       return;
@@ -813,14 +914,17 @@ class Player {
 
   private renderVolume(): void {
     const muted = this.muted || this.volume === 0;
+    const percentText = `${Math.round(this.volume * 100)}%`;
     volumeInput.value = String(this.volume);
-    volumeInput.setAttribute(
-      'aria-valuetext',
-      `${Math.round(this.volume * 100)}%`,
-    );
+    volumeInput.setAttribute('aria-valuetext', percentText);
+    mobileVolumeInput.value = String(this.volume);
+    mobileVolumeInput.setAttribute('aria-valuetext', percentText);
     muteButton.textContent = muted ? '🔇' : '🔊';
     muteButton.setAttribute('aria-label', muted ? 'Unmute' : 'Mute');
     muteButton.title = muted ? 'Unmute' : 'Mute';
+    mobileMuteButton.textContent = muted ? '🔇' : '🔊';
+    mobileMuteButton.setAttribute('aria-label', muted ? 'Unmute' : 'Mute');
+    mobileMuteButton.title = muted ? 'Unmute' : 'Mute';
   }
 
   private saveVolume(): void {
@@ -1361,15 +1465,113 @@ class Player {
     this.afterQueueEdit();
   }
 
-  private setQueueOpen(open: boolean): void {
-    queuePanel.hidden = !open;
+  private isMobileLayout(): boolean {
+    return mobileLayoutQuery.matches;
+  }
+
+  private isMobileQueueOpen(): boolean {
+    return mobileDialog.open && queuePanel.parentElement === mobileQueueSlot;
+  }
+
+  private moveQueuePanelHome(): void {
+    if (queuePanel.parentElement !== footer) footer.append(queuePanel);
+  }
+
+  private setQueueToggleExpanded(open: boolean): void {
     queueToggle.setAttribute('aria-expanded', String(open));
-    if (open) {
-      this.renderQueue();
-      // Show the playing row immediately, without animating from the top.
-      this.scrollQueueToCurrent('auto');
-      queuePanel.focus();
+    mobileQueueToggle.setAttribute('aria-expanded', String(open));
+  }
+
+  private openMobileNowPlaying(): void {
+    if (
+      !this.isMobileLayout() ||
+      !this.config.nativeEnabled ||
+      !this.config.signedIn ||
+      this.queue.length === 0
+    ) {
+      return;
     }
+    this.renderAll();
+    if (queuePanel.parentElement === mobileQueueSlot) {
+      this.moveQueuePanelHome();
+    }
+    queuePanel.hidden = true;
+    this.setQueueToggleExpanded(false);
+    mobileQueueView.hidden = true;
+    mobileNowPlayingView.hidden = false;
+    mobileDialog.setAttribute('aria-label', 'Now Playing');
+    if (!mobileDialog.open) mobileDialog.showModal();
+  }
+
+  private openMobileQueueView(): void {
+    if (!this.isMobileLayout()) return;
+    if (!mobileDialog.open) {
+      this.renderAll();
+      mobileDialog.showModal();
+    }
+    mobileNowPlayingView.hidden = true;
+    mobileQueueView.hidden = false;
+    if (queuePanel.parentElement !== mobileQueueSlot) {
+      mobileQueueSlot.append(queuePanel);
+    }
+    queuePanel.hidden = false;
+    this.setQueueToggleExpanded(true);
+    mobileDialog.setAttribute('aria-label', 'Play queue');
+    this.renderQueue();
+    // Show the playing row immediately, without animating from the top.
+    this.scrollQueueToCurrent('auto');
+    queuePanel.focus();
+  }
+
+  private showMobileNowPlayingView(): void {
+    if (!this.isMobileQueueOpen() && mobileDialog.open) return;
+    this.moveQueuePanelHome();
+    queuePanel.hidden = true;
+    this.setQueueToggleExpanded(false);
+    mobileQueueView.hidden = true;
+    mobileNowPlayingView.hidden = false;
+    mobileDialog.setAttribute('aria-label', 'Now Playing');
+    this.renderAll();
+    if (mobileDialog.open) mobileQueueToggle.focus();
+  }
+
+  private resetMobileSheetState(): void {
+    this.moveQueuePanelHome();
+    queuePanel.hidden = true;
+    this.setQueueToggleExpanded(false);
+    mobileQueueView.hidden = true;
+    mobileNowPlayingView.hidden = false;
+    mobileDialog.setAttribute('aria-label', 'Now Playing');
+  }
+
+  private closeMobileSheet(): void {
+    const wasOpen = mobileDialog.open;
+    this.resetMobileSheetState();
+    if (wasOpen) mobileDialog.close();
+  }
+
+  private setQueueOpen(open: boolean): void {
+    if (open && this.isMobileLayout()) {
+      this.openMobileQueueView();
+      return;
+    }
+    if (!open) {
+      if (this.isMobileQueueOpen()) {
+        this.showMobileNowPlayingView();
+        return;
+      }
+      this.moveQueuePanelHome();
+      queuePanel.hidden = true;
+      this.setQueueToggleExpanded(false);
+      return;
+    }
+    this.moveQueuePanelHome();
+    queuePanel.hidden = false;
+    this.setQueueToggleExpanded(true);
+    this.renderQueue();
+    // Show the playing row immediately, without animating from the top.
+    this.scrollQueueToCurrent('auto');
+    queuePanel.focus();
   }
 
   private save(): void {
@@ -1415,7 +1617,10 @@ class Player {
       coverHost.replaceChildren();
       coverHost.setAttribute('aria-label', 'View cover');
       titleEl.textContent = 'Nothing playing';
+      titleEl.removeAttribute('title');
       subtitleEl.textContent = '';
+      subtitleEl.removeAttribute('title');
+      this.renderMobileTrack(null);
       this.updateMediaSession();
       return;
     }
@@ -1431,26 +1636,31 @@ class Player {
     titleEl.textContent = item.title;
     titleEl.title = item.title;
     this.renderSubtitle(item);
+    this.renderMobileTrack(item);
     this.updateMediaSession();
     this.updatePositionState(true);
   }
 
-  /** Artist and album names in the footer are links to search/album views. */
-  private renderSubtitle(item: QueueItem): void {
-    const parts: Array<HTMLElement | string> = [];
+  private artistSubtitleParts(
+    item: QueueItem,
+    linkClass: string,
+    activate: (name: string) => void,
+  ): HTMLElement[] {
+    const parts: HTMLElement[] = [];
+    const classNames = ['player-link', linkClass].filter(Boolean).join(' ');
     const segments = artistSegments(item.artist, item.artists ?? []);
     if (segments) {
       for (const segment of segments) {
         if (segment.name) {
           const button = el('button', {
-            class: 'player-link',
+            class: classNames,
             type: 'button',
             text: segment.text,
             title: `Search for ${segment.name}`,
             'aria-label': `Search for ${segment.name}`,
           });
           button.addEventListener('click', () =>
-            this.config.onArtistClick(segment.name as string),
+            activate(segment.name as string),
           );
           parts.push(button);
         } else if (segment.text) {
@@ -1464,39 +1674,119 @@ class Player {
       }
     } else if (item.artist.trim()) {
       const button = el('button', {
-        class: 'player-link',
+        class: classNames,
         type: 'button',
         text: item.artist,
         title: `Search for ${item.artist}`,
         'aria-label': `Search for ${item.artist}`,
       });
-      button.addEventListener('click', () =>
-        this.config.onArtistClick(item.artist),
-      );
+      button.addEventListener('click', () => activate(item.artist));
       parts.push(button);
     }
+    return parts;
+  }
+
+  private albumSubtitleButton(
+    item: QueueItem,
+    linkClass: string,
+    activate: (albumKey: string) => void,
+  ): HTMLElement {
+    const classNames = ['player-link', linkClass].filter(Boolean).join(' ');
+    const albumButton = el('button', {
+      class: classNames,
+      type: 'button',
+      text: item.album,
+      title: `Open album ${item.album}`,
+      'aria-label': `Open album ${item.album}`,
+    });
+    albumButton.addEventListener('click', () => activate(item.albumKey));
+    return albumButton;
+  }
+
+  /** Artist and album names in the footer are links to search/album views. */
+  private renderSubtitle(item: QueueItem): void {
+    const parts: Array<HTMLElement | string> = [
+      ...this.artistSubtitleParts(item, '', (name) =>
+        this.config.onArtistClick(name),
+      ),
+    ];
 
     if (item.album.trim()) {
       if (parts.length > 0) {
         parts.push(el('span', { class: 'player-subtitle-text', text: ' · ' }));
       }
-      const albumButton = el('button', {
-        class: 'player-link',
-        type: 'button',
-        text: item.album,
-        title: `Open album ${item.album}`,
-        'aria-label': `Open album ${item.album}`,
-      });
-      albumButton.addEventListener('click', () =>
-        this.config.onAlbumClick(item.albumKey),
+      parts.push(
+        this.albumSubtitleButton(item, '', (albumKey) =>
+          this.config.onAlbumClick(albumKey),
+        ),
       );
-      parts.push(albumButton);
     }
 
     subtitleEl.replaceChildren(...parts);
     subtitleEl.title = [item.artist, item.album]
       .filter((value) => value.trim().length > 0)
       .join(' · ');
+  }
+
+  private renderMobileTrack(item: QueueItem | null): void {
+    if (!item) {
+      mobileTitleEl.textContent = '';
+      mobileTitleEl.removeAttribute('title');
+      mobileArtistEl.textContent = '';
+      mobileArtistEl.removeAttribute('title');
+      mobileOpenButton.setAttribute('aria-label', 'Open now playing');
+      mobileCover.replaceChildren();
+      mobileCover.setAttribute('aria-label', 'View cover');
+      mobileNowTitle.textContent = '';
+      mobileNowArtists.replaceChildren();
+      mobileNowArtists.hidden = true;
+      mobileNowAlbum.replaceChildren();
+      mobileNowAlbum.hidden = true;
+      return;
+    }
+
+    mobileTitleEl.textContent = item.title;
+    mobileTitleEl.title = item.title;
+    mobileArtistEl.textContent = item.artist;
+    mobileArtistEl.title = item.artist;
+    mobileOpenButton.setAttribute(
+      'aria-label',
+      `Open now playing: ${item.title}`,
+    );
+
+    mobileCover.replaceChildren(
+      createCover({ key: item.albumKey, album: item.album }, 'cover-player'),
+    );
+    mobileCover.setAttribute(
+      'aria-label',
+      item.artist
+        ? `View cover for ${item.album} by ${item.artist}`
+        : `View cover for ${item.album}`,
+    );
+
+    mobileNowTitle.textContent = item.title;
+
+    const activateArtist = (name: string): void => {
+      this.closeMobileSheet();
+      this.config.onArtistClick(name);
+    };
+    const artistParts = this.artistSubtitleParts(item, '', activateArtist);
+    mobileNowArtists.replaceChildren(...artistParts);
+    mobileNowArtists.hidden = artistParts.length === 0;
+
+    const activateAlbum = (albumKey: string): void => {
+      this.closeMobileSheet();
+      this.config.onAlbumClick(albumKey);
+    };
+    if (item.album.trim()) {
+      mobileNowAlbum.replaceChildren(
+        this.albumSubtitleButton(item, '', activateAlbum),
+      );
+      mobileNowAlbum.hidden = false;
+    } else {
+      mobileNowAlbum.replaceChildren();
+      mobileNowAlbum.hidden = true;
+    }
   }
 
   private coverUrl(item: QueueItem): string {
@@ -1620,10 +1910,9 @@ class Player {
         ),
         el('span', {
           class: 'player-queue-artist',
-          text: [item.artist, item.album].filter(Boolean).join(' · '),
+          text: item.artist,
         }),
       );
-      playButton.addEventListener('click', () => this.selectItem(item.uid));
 
       const up = el('button', {
         class: 'player-queue-move',
@@ -1692,6 +1981,15 @@ class Player {
         ),
       );
 
+      row.addEventListener('click', (event) => {
+        if (
+          event.target instanceof Element &&
+          event.target.closest('.player-queue-move, .player-queue-remove')
+        ) {
+          return;
+        }
+        this.selectItem(item.uid);
+      });
       row.addEventListener('dragstart', (event) => {
         this.dragUid = item.uid;
         row.classList.add('is-dragging');
@@ -1728,6 +2026,10 @@ class Player {
     queueEmpty.hidden = rows.length > 0;
     clearButton.disabled = rows.length === 0;
     queueCountEl.textContent = String(rows.length);
+    mobileQueueCountEl.textContent = String(rows.length);
+    queueCountLabel.textContent = `${rows.length} ${
+      rows.length === 1 ? 'track' : 'tracks'
+    }`;
 
     const currentChanged = this.currentUid !== this.renderedCurrentUid;
     this.renderedCurrentUid = this.currentUid;
@@ -1790,18 +2092,34 @@ class Player {
     this.syncWakeLock();
     footer.hidden = !visible;
     document.body.classList.toggle('player-visible', visible);
-    if (!visible) return;
+    if (!visible) {
+      if (mobileDialog.open) this.closeMobileSheet();
+      else this.resetMobileSheetState();
+      return;
+    }
     syncPlayerViewport();
 
     const playing = this.mode === 'playing' || this.mode === 'loading';
+    const hasItem = Boolean(this.currentItem);
+    const nextDisabled =
+      this.currentIndex < 0 || this.currentIndex >= this.queue.length - 1;
     toggleButton.textContent = playing ? '❚❚' : '▶';
     toggleButton.setAttribute('aria-label', playing ? 'Pause' : 'Play');
     toggleButton.title = playing ? 'Pause' : 'Play';
-    toggleButton.disabled = !this.currentItem;
-    restartButton.disabled = !this.currentItem;
-    previousButton.disabled = !this.currentItem;
-    nextButton.disabled =
-      this.currentIndex < 0 || this.currentIndex >= this.queue.length - 1;
+    toggleButton.disabled = !hasItem;
+    restartButton.disabled = !hasItem;
+    previousButton.disabled = !hasItem;
+    nextButton.disabled = nextDisabled;
+    for (const button of [mobileFooterToggle, mobileToggleButton]) {
+      button.classList.toggle('is-playing', playing);
+      button.setAttribute('aria-label', playing ? 'Pause' : 'Play');
+      button.title = playing ? 'Pause' : 'Play';
+      button.disabled = !hasItem;
+    }
+    mobileFooterNext.disabled = nextDisabled;
+    mobileNextButton.disabled = nextDisabled;
+    mobileRestartButton.disabled = !hasItem;
+    mobilePreviousButton.disabled = !hasItem;
     footer.classList.toggle('is-buffering', this.buffering);
     restartButton.title = 'Restart track';
     this.updateMediaSession();
@@ -1810,26 +2128,42 @@ class Player {
   private renderProgress(): void {
     const item = this.currentItem;
     const duration = item ? this.durationSeconds() : 0;
-    const position = item
-      ? this.seeking
-        ? Number(seekInput.value)
-        : this.positionSeconds()
-      : 0;
+    const preview = this.seeking
+      ? Number(seekInput.value)
+      : this.mobileSeeking
+        ? Number(mobileSeekInput.value)
+        : null;
+    const position = item ? (preview ?? this.positionSeconds()) : 0;
+    const max = String(Math.max(duration, 0.1));
+    const disabled = !item || duration <= 0;
+    const value = String(Math.max(0, position));
 
-    seekInput.max = String(Math.max(duration, 0.1));
+    seekInput.max = max;
     seekInput.step = '0.1';
-    seekInput.disabled = !item || duration <= 0;
-    if (!this.seeking) seekInput.value = String(Math.max(0, position));
+    seekInput.disabled = disabled;
+    if (!this.seeking) seekInput.value = value;
+    mobileSeekInput.max = max;
+    mobileSeekInput.step = '0.1';
+    mobileSeekInput.disabled = disabled;
+    if (!this.mobileSeeking) mobileSeekInput.value = value;
 
-    elapsedEl.textContent = formatTime(Math.max(0, position));
-    remainingEl.textContent =
+    const elapsedText = formatTime(Math.max(0, position));
+    const remainingText =
       duration > 0
         ? `-${formatTime(Math.max(0, duration - position))}`
         : '—';
-    seekInput.setAttribute(
-      'aria-valuetext',
-      `${formatTime(Math.max(0, position))} of ${formatTime(duration)}`,
-    );
+    elapsedEl.textContent = elapsedText;
+    remainingEl.textContent = remainingText;
+    mobileElapsed.textContent = elapsedText;
+    mobileRemaining.textContent = remainingText;
+    const valuetext = `${elapsedText} of ${formatTime(duration)}`;
+    seekInput.setAttribute('aria-valuetext', valuetext);
+    mobileSeekInput.setAttribute('aria-valuetext', valuetext);
+    const percent =
+      duration > 0
+        ? Math.min(100, Math.max(0, (position / duration) * 100))
+        : 0;
+    mobileProgressFill.style.width = `${percent}%`;
   }
 }
 

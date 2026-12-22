@@ -1088,6 +1088,68 @@
         </button>
       </div>
 
+      <div class="player-mobile-footer" id="player-mobile-footer">
+        <div class="player-mobile-progress" aria-hidden="true">
+          <span id="player-mobile-progress-fill"></span>
+        </div>
+        <div class="player-mobile-row">
+          <button
+            id="player-mobile-open"
+            class="player-mobile-meta"
+            type="button"
+            aria-label="Open now playing"
+          >
+            <span id="player-mobile-title" class="player-mobile-title"></span>
+            <span id="player-mobile-artist" class="player-mobile-artist"></span>
+          </button>
+          <div class="player-mobile-actions">
+            <button
+              id="player-mobile-footer-toggle"
+              class="player-mobile-control player-mobile-toggle"
+              type="button"
+              aria-label="Play"
+              aria-keyshortcuts="Space"
+              title="Play"
+            >
+              <svg
+                class="player-icon-play"
+                viewBox="0 0 24 24"
+                fill="currentColor"
+                aria-hidden="true"
+              >
+                <path d="M7 4.5v15l12-7.5L7 4.5Z"></path>
+              </svg>
+              <svg
+                class="player-icon-pause"
+                viewBox="0 0 24 24"
+                fill="currentColor"
+                aria-hidden="true"
+              >
+                <rect x="6" y="5" width="4" height="14" rx="1"></rect>
+                <rect x="14" y="5" width="4" height="14" rx="1"></rect>
+              </svg>
+            </button>
+            <button
+              id="player-mobile-footer-next"
+              class="player-mobile-control"
+              type="button"
+              aria-label="Next track"
+              aria-keyshortcuts="Shift+ArrowRight"
+              title="Next track"
+            >
+              <svg
+                viewBox="0 0 24 24"
+                fill="currentColor"
+                aria-hidden="true"
+              >
+                <path d="M5 5.5v13l9.5-6.5L5 5.5Z"></path>
+                <rect x="16.5" y="5" width="2.5" height="14" rx="0.8"></rect>
+              </svg>
+            </button>
+          </div>
+        </div>
+      </div>
+
       <div
         id="player-queue-panel"
         class="player-queue-panel"
@@ -1097,10 +1159,16 @@
         hidden
       >
         <div class="player-queue-header">
-          <h2 class="player-queue-heading">Play queue</h2>
-          <button id="player-clear" class="player-clear" type="button">
-            Clear queue
+          <button
+            id="player-queue-back"
+            class="player-queue-back"
+            type="button"
+            aria-label="Back to now playing"
+            title="Back to now playing"
+          >
+            ‹
           </button>
+          <h2 class="player-queue-heading">Play queue</h2>
           <button
             id="player-queue-close"
             class="player-queue-close"
@@ -1109,6 +1177,15 @@
             title="Close"
           >
             ×
+          </button>
+        </div>
+        <div class="player-queue-subheader">
+          <span
+            id="player-queue-count-label"
+            class="player-queue-count-label"
+          >0 tracks</span>
+          <button id="player-clear" class="player-clear" type="button">
+            Clear queue
           </button>
         </div>
         <ol
@@ -1123,6 +1200,226 @@
 
       <div id="player-audio" class="player-audio" aria-hidden="true"></div>
     </footer>
+
+    <dialog
+      id="player-mobile-dialog"
+      class="player-mobile-dialog"
+      aria-label="Now Playing"
+    >
+      <div class="player-mobile-sheet-inner">
+        <div
+          id="player-mobile-now-playing"
+          class="player-mobile-now-playing"
+        >
+          <div class="player-mobile-topbar">
+            <button
+              id="player-mobile-close"
+              class="player-mobile-icon-btn"
+              type="button"
+              aria-label="Close now playing"
+              title="Close"
+            >
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                aria-hidden="true"
+              >
+                <path d="m6 9 6 6 6-6"></path>
+              </svg>
+            </button>
+            <p id="player-mobile-sheet-title" class="player-mobile-sheet-title">
+              Now Playing
+            </p>
+            <button
+              id="player-mobile-queue-toggle"
+              class="player-mobile-queue-button"
+              type="button"
+              aria-expanded="false"
+              aria-controls="player-queue-panel"
+              title="Play queue"
+            >
+              <span aria-hidden="true">☰</span>
+              <span
+                id="player-mobile-queue-count"
+                class="player-queue-count player-mobile-queue-count"
+              >0</span>
+              <span class="visually-hidden"> tracks in queue</span>
+            </button>
+          </div>
+
+          <div class="player-mobile-now-body">
+            <div class="player-mobile-art-stage">
+              <button
+                id="player-mobile-cover"
+                class="player-mobile-cover"
+                type="button"
+                aria-label="View cover"
+                title="View cover"
+              ></button>
+            </div>
+
+            <div class="player-mobile-details">
+              <h2
+                id="player-mobile-now-title"
+                class="player-mobile-now-title"
+              ></h2>
+              <p
+                id="player-mobile-now-artists"
+                class="player-mobile-now-artists"
+              ></p>
+              <p
+                id="player-mobile-now-album"
+                class="player-mobile-now-album"
+              ></p>
+            </div>
+
+            <div class="player-mobile-seek-block">
+              <div class="player-mobile-seek-times">
+                <span id="player-mobile-elapsed">0:00</span>
+                <span id="player-mobile-remaining">—</span>
+              </div>
+              <input
+                id="player-mobile-seek"
+                class="player-mobile-seek"
+                type="range"
+                min="0"
+                max="1"
+                step="0.1"
+                value="0"
+                aria-label="Seek"
+                aria-keyshortcuts="ArrowLeft ArrowRight"
+              />
+            </div>
+
+            <div
+              class="player-mobile-transport"
+              role="group"
+              aria-label="Playback controls"
+            >
+              <button
+                id="player-mobile-restart"
+                class="player-mobile-control"
+                type="button"
+                aria-label="Restart track"
+                aria-keyshortcuts="R"
+                title="Restart track"
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M4 5v5h5"></path>
+                  <path d="M5.2 15a7 7 0 1 0 1.4-7.7L4 10"></path>
+                </svg>
+              </button>
+              <button
+                id="player-mobile-previous"
+                class="player-mobile-control"
+                type="button"
+                aria-label="Previous track"
+                aria-keyshortcuts="Shift+ArrowLeft"
+                title="Previous track"
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="currentColor"
+                  aria-hidden="true"
+                >
+                  <path d="M19 5.5v13L9.5 12 19 5.5Z"></path>
+                  <rect x="5" y="5" width="2.5" height="14" rx="0.8"></rect>
+                </svg>
+              </button>
+              <button
+                id="player-mobile-toggle"
+                class="player-mobile-control player-mobile-toggle"
+                type="button"
+                aria-label="Play"
+                aria-keyshortcuts="Space"
+                title="Play"
+              >
+                <svg
+                  class="player-icon-play"
+                  viewBox="0 0 24 24"
+                  fill="currentColor"
+                  aria-hidden="true"
+                >
+                  <path d="M7 4.5v15l12-7.5L7 4.5Z"></path>
+                </svg>
+                <svg
+                  class="player-icon-pause"
+                  viewBox="0 0 24 24"
+                  fill="currentColor"
+                  aria-hidden="true"
+                >
+                  <rect x="6" y="5" width="4" height="14" rx="1"></rect>
+                  <rect x="14" y="5" width="4" height="14" rx="1"></rect>
+                </svg>
+              </button>
+              <button
+                id="player-mobile-next"
+                class="player-mobile-control"
+                type="button"
+                aria-label="Next track"
+                aria-keyshortcuts="Shift+ArrowRight"
+                title="Next track"
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="currentColor"
+                  aria-hidden="true"
+                >
+                  <path d="M5 5.5v13l9.5-6.5L5 5.5Z"></path>
+                  <rect x="16.5" y="5" width="2.5" height="14" rx="0.8"></rect>
+                </svg>
+              </button>
+            </div>
+
+            <div class="player-mobile-volume">
+              <button
+                id="player-mobile-mute"
+                class="player-mobile-control player-mobile-mute"
+                type="button"
+                aria-label="Mute"
+                aria-keyshortcuts="M"
+                title="Mute"
+              >
+                🔊
+              </button>
+              <input
+                id="player-mobile-volume"
+                class="player-mobile-volume-slider"
+                type="range"
+                min="0"
+                max="1"
+                step="0.05"
+                value="1"
+                aria-label="Volume"
+                aria-keyshortcuts="ArrowUp ArrowDown"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div
+          id="player-mobile-queue-view"
+          class="player-mobile-queue-view"
+          hidden
+        >
+          <div
+            id="player-mobile-queue-slot"
+            class="player-mobile-queue-slot"
+          ></div>
+        </div>
+      </div>
+    </dialog>
 
     <div
       id="toast"

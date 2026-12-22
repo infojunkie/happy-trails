@@ -438,12 +438,21 @@ test('player footer artist and album names are links; the queue stays plain', as
 
   const subtitleLinks = page.locator('#player-subtitle .player-link');
   await expect(subtitleLinks).toHaveText(['The Beatles', 'Abbey Road']);
+  await expect
+    .poll(() =>
+      page
+        .locator('#player-subtitle')
+        .evaluate((element) =>
+          (element as HTMLElement).innerText.replaceAll('\n', ''),
+        ),
+    )
+    .toBe('The Beatles · Abbey Road');
 
   // Queue rows stay plain text with no links.
   await page.locator('#player-queue-toggle').click();
   await expect(
     page.locator('#player-queue-list .player-queue-artist').first(),
-  ).toContainText('The Beatles · Abbey Road');
+  ).toHaveText('The Beatles');
   await expect(page.locator('#player-queue-list .player-link')).toHaveCount(0);
   await page.locator('#player-queue-toggle').click();
 
@@ -484,6 +493,15 @@ test('player footer artist and album names are links; the queue stays plain', as
     'Eric Clapton',
     'Abbey Road',
   ]);
+  await expect
+    .poll(() =>
+      page
+        .locator('#player-subtitle')
+        .evaluate((element) =>
+          (element as HTMLElement).innerText.replaceAll('\n', ''),
+        ),
+    )
+    .toBe('The Beatles feat. Eric Clapton · Abbey Road');
 });
 
 test('resuming after a pause rewinds two seconds', async ({ page }) => {
