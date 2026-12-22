@@ -1,7 +1,49 @@
+import { Readable } from 'node:stream';
 import { createApp } from '../../src/server/app.js';
 import { createFixtureContext } from './library.js';
 
 const port = Number.parseInt(process.env.UI_PORT ?? '4173', 10);
+
+/** Silent WAV bytes for the optional slow-streaming test mode. */
+function silentWav(seconds: number): Buffer {
+  const rate = 8_000;
+  const samples = Math.round(seconds * rate);
+  const buffer = Buffer.alloc(44 + samples * 2);
+  buffer.write('RIFF', 0);
+  buffer.writeUInt32LE(36 + samples * 2, 4);
+  buffer.write('WAVEfmt ', 8);
+  buffer.writeUInt32LE(16, 16);
+  buffer.writeUInt16LE(1, 20);
+  buffer.writeUInt16LE(1, 22);
+  buffer.writeUInt32LE(rate, 24);
+  buffer.writeUInt32LE(rate * 2, 28);
+  buffer.writeUInt16LE(2, 32);
+  buffer.writeUInt16LE(16, 34);
+  buffer.write('data', 36);
+  buffer.writeUInt32LE(samples * 2, 40);
+  return buffer;
+}
+
+async function* pacedChunks(
+  body: Buffer,
+  initialBytes: number,
+  chunkBytes: number,
+  delayMs: number,
+): AsyncGenerator<Buffer> {
+  let offset = 0;
+  let first = true;
+  while (offset < body.length) {
+    if (!first) {
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+    first = false;
+    const size = offset === 0 ? initialBytes : chunkBytes;
+    const chunk = body.subarray(offset, Math.min(offset + size, body.length));
+    offset += chunk.length;
+    yield chunk;
+  }
+}
+
 const context = await createFixtureContext({
   artworkFiles: new Map([
     [
@@ -76,6 +118,76 @@ const context = await createFixtureContext({
   ],
   trackSeries: new Map([['World Sampler', 'Covers Collection']]),
 });
+
+// Dedicated tests can opt into a slow streaming WAV so an interrupted server
+// cuts off the active track partway through rather than delivering it whole.
+const slowSeconds = Number.parseInt(process.env.UI_SLOW_AUDIO_SECONDS ?? '', 10);
+if (Number.isFinite(slowSeconds) && slowSeconds > 0) {
+  const wav = silentWav(slowSeconds);
+  const initialBytes = Number.parseInt(
+    process.env.UI_SLOW_AUDIO_INITIAL_BYTES ?? '16384',
+    10,
+  );
+  const chunkBytes = Number.parseInt(
+    process.env.UI_SLOW_AUDIO_CHUNK_BYTES ?? '1024',
+    10,
+  );
+  const delayMs = Number.parseInt(
+    process.env.UI_SLOW_AUDIO_DELAY_MS ?? '100',
+    10,
+  );
+  context.dependencies.playback.openStream = async (
+    _client,
+    _musicId,
+    streamOptions = {},
+  ) => {
+    const total = wav.length;
+    const headers: Record<string, string> = {
+      'content-type': 'audio/wav',
+      'accept-ranges': 'bytes',
+    };
+    let start = 0;
+    let end = total - 1;
+    let status = 200;
+    const match = streamOptions.range
+      ? /^bytes=(\d*)-(\d*)$/.exec(streamOptions.range.trim())
+      : null;
+    if (streamOptions.range && match) {
+      const startRaw = match[1] ?? '';
+      const endRaw = match[2] ?? '';
+      start = startRaw ? Number(startRaw) : 0;
+      end = endRaw ? Number(endRaw) : total - 1;
+      if (!startRaw && endRaw) {
+        start = Math.max(0, total - Number(endRaw));
+        end = total - 1;
+      }
+      if (start >= total || start < 0) {
+        return {
+          stream: Readable.from([]),
+          status: 416,
+          headers: { ...headers, 'content-range': `bytes */${total}` },
+        };
+      }
+      end = Math.min(end, total - 1);
+      status = 206;
+      headers['content-range'] = `bytes ${start}-${end}/${total}`;
+    }
+    const body = wav.subarray(start, end + 1);
+    headers['content-length'] = String(body.length);
+    const method = streamOptions.method ?? 'GET';
+    return {
+      stream:
+        method === 'HEAD'
+          ? Readable.from([])
+          : Readable.from(
+              pacedChunks(body, initialBytes, chunkBytes, delayMs),
+            ),
+      status,
+      headers,
+    };
+  };
+}
+
 const server = createApp(context.dependencies).listen(port, '127.0.0.1', () => {
   console.log(`[ui-fixture] listening on http://127.0.0.1:${port}`);
 });

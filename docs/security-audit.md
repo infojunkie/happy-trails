@@ -67,7 +67,7 @@ blocked, and authenticated fetch endpoints are not reachable cross-origin.
 | GET | `/api/status` | public | readiness, counts, version, `error`, `playbackEnabled` |
 | GET | `/api/session` | cookie (optional) | `{ authenticated, account }` |
 | POST | `/api/session/login` | public | JSON `{username,password}`; sets `mw_session` |
-| POST | `/api/session/logout` | cookie | destroys the in-memory session |
+| POST | `/api/session/logout` | cookie | destroys the session and its persisted entry |
 | GET | `/api/genres` | public | genre + region facets |
 | GET | `/api/albums` | public | `q`, `genre`/`region` (+ modes), `sort`, `offset`, `limit` |
 | GET | `/api/albums/:key/cover` | public | proxied AudioStation cover (service account) |
@@ -353,9 +353,13 @@ a 4xx and avoid logging the stack for client errors.
 - **Playback error pages echo `error.message`** to the authenticated user
   (`src/server/app.ts:592-603`, `678-689`). It is correctly HTML-escaped, but
   it can include PostgreSQL error text; return a generic message.
-- **In-memory session store**: sessions vanish on restart and are not shared
-  across replicas. This is a availability/operational note, not a
-  confidentiality issue.
+- **Persisted session store**: sessions are persisted token-only (session ID,
+  account, expiry, DSM URL, DSM token/cookie/SID; never passwords) in a
+  mode-0600 atomically replaced file so restarts can resume playback without a
+  new sign-in while the DSM token remains valid. The file contains bearer
+  tokens, so protect the data directory and its backups; sessions are not
+  shared across replicas and expired tokens still require a fresh sign-in.
+  Signing out removes the persisted entry.
 - **No CORS headers** are emitted, which is correct for this same-origin app;
   keep it that way rather than adding a permissive `Access-Control-Allow-Origin`.
 - **No `Cache-Control` on static assets** beyond `maxAge: 0`; no sensitive

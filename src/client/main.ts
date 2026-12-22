@@ -88,6 +88,8 @@ import {
 const FACET_PREVIEW = 25;
 const SKELETON_COUNT = 8;
 const STATUS_POLL_MS = 30_000;
+/** Failed status probes retry quickly, backing off to the normal interval. */
+const STATUS_RETRY_MIN_MS = 2_000;
 /** Live playlist/pin views refresh in the background while visible. */
 const LIVE_REFRESH_MS = 60_000;
 const LIVE_REFRESH_CHECK_MS = 30_000;
@@ -394,6 +396,8 @@ let playAllStarting = false;
 let playAllToken = 0;
 let retryTimer: number | undefined;
 let statusPollTimer: number | undefined;
+let statusProbeInFlight = false;
+let statusRetryDelay = 0;
 let suppressDialogCloseHistory = false;
 let lastSyncedUrl = '';
 /** True when the open playlist detail added the current history entry. */
@@ -1377,10 +1381,27 @@ function updateRefreshControl(): void {
   );
 }
 
-async function pollStatus(): Promise<void> {
-  if (document.hidden) return;
+function scheduleStatusPoll(delay: number): void {
+  if (statusPollTimer !== undefined) window.clearTimeout(statusPollTimer);
+  statusPollTimer = window.setTimeout(() => {
+    statusPollTimer = undefined;
+    void pollStatus();
+  }, delay);
+}
 
+async function pollStatus(): Promise<void> {
+  if (document.hidden) {
+    scheduleStatusPoll(STATUS_POLL_MS);
+    return;
+  }
+  if (statusProbeInFlight) return;
+  if (statusPollTimer !== undefined) {
+    window.clearTimeout(statusPollTimer);
+    statusPollTimer = undefined;
+  }
+  statusProbeInFlight = true;
   const sessionAtRequest = state.session;
+  let failed = false;
   try {
     const status = await api.status();
     const previousVersion = state.serverVersion;
@@ -1400,6 +1421,8 @@ async function pollStatus(): Promise<void> {
       );
     }
     syncPlayerConfig();
+    player.retryIfStalled();
+    player.resumeAfterServerReconnect();
     if (status.ready) renderStats(status);
     updateRefreshControl();
 
@@ -1416,16 +1439,25 @@ async function pollStatus(): Promise<void> {
       void loadPins({ quiet: true });
     }
   } catch {
-    // Transient status failures are ignored; the next poll retries.
+    failed = true;
+  } finally {
+    statusProbeInFlight = false;
+    if (failed) {
+      statusRetryDelay =
+        statusRetryDelay === 0
+          ? STATUS_RETRY_MIN_MS
+          : Math.min(statusRetryDelay * 2, STATUS_POLL_MS);
+      scheduleStatusPoll(statusRetryDelay);
+    } else {
+      statusRetryDelay = 0;
+      scheduleStatusPoll(STATUS_POLL_MS);
+    }
   }
 }
 
 function startStatusPolling(): void {
-  if (statusPollTimer !== undefined) window.clearInterval(statusPollTimer);
-  statusPollTimer = window.setInterval(
-    () => void pollStatus(),
-    STATUS_POLL_MS,
-  );
+  statusRetryDelay = 0;
+  scheduleStatusPoll(STATUS_POLL_MS);
 }
 
 /** Whether the active live view is due for a quiet background refresh. */
@@ -1750,12 +1782,19 @@ interface SessionLossOptions {
 function handleSessionLost(options: SessionLossOptions): void {
   const wasSignedIn = state.session.authenticated;
   state.session = { authenticated: false, account: null };
-  deferPlayerSignOut = options.keepPlaying && player.hasActivePlayback();
+  const stalled = options.keepPlaying && player.isStalled();
+  deferPlayerSignOut =
+    options.keepPlaying && player.hasActivePlayback() && !stalled;
 
   // A repeated 401 while the user is already signing in must not wipe a
   // pending play action or reset the login form.
   if (wasSignedIn) clearUserSessionUi();
-  if (options.resume && !deferPlayerSignOut) {
+  if (
+    (options.resume ||
+      player.hasPendingResumeAfterReconnect() ||
+      stalled) &&
+    !deferPlayerSignOut
+  ) {
     state.pendingPlayerResume = true;
   }
   syncPlayerConfig();
@@ -1927,8 +1966,12 @@ function syncPlayerConfig(): void {
       });
     },
     onError: (error) => {
-      if (error) showPlayerError(error);
-      else if (errorSource === 'player') hideError();
+      if (error) {
+        showPlayerError(error);
+        if (player.hasPendingResumeAfterReconnect()) void pollStatus();
+      } else if (errorSource === 'player') {
+        hideError();
+      }
     },
     onQueueNotice: (notice) => showToast(queueNoticeMessage(notice)),
     onArtistClick: (name) => navigateToSearch(artistTermFor(name)),
@@ -2404,6 +2447,9 @@ async function submitLogin(): Promise<void> {
       window.location.assign(target);
       return;
     }
+    // A plain sign-in can also restore playback interrupted by a connection
+    // loss, when no play action or explicit resume is already pending.
+    player.resumeAfterServerReconnect();
     refreshAlbumCards(true);
     syncUrl();
   } catch (error) {
@@ -6781,6 +6827,15 @@ function bindEvents(): void {
   window.addEventListener('focus', () => {
     void pollStatus();
     refreshLiveModeIfDue();
+  });
+  window.addEventListener('online', () => {
+    void pollStatus();
+    refreshLiveModeIfDue();
+  });
+  window.addEventListener('offline', () => {
+    if (!statusProbeInFlight) {
+      scheduleStatusPoll(STATUS_RETRY_MIN_MS);
+    }
   });
   document.addEventListener('auxclick', (event) => {
     if (state.audioStationLinkEnabled) return;

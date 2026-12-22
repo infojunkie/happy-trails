@@ -1463,6 +1463,57 @@ test('player state survives a reload; a restored queue waits for sign-in', async
   await expect(page.locator('#player-queue-count')).toHaveText('5');
 });
 
+test('playback resume intent survives a reload while playing', async ({
+  page,
+}) => {
+  await signIn(page);
+  await routeAudio(page);
+  await page.goto(`/?q=${encodeURIComponent('album:"abbey road"')}`);
+  await albumCard(page, 'Abbey Road').first().locator('.album-play').click();
+  await expect(page.locator('#player-title')).toHaveText('Come Together');
+  await expect.poll(() => audioPlaying(page)).toBe(true);
+
+  await page.reload();
+  await expect(page.locator('#player')).toBeVisible();
+  await expect(page.locator('#player-title')).toHaveText('Come Together');
+  await expect
+    .poll(() => audioPlaying(page), { timeout: 5_000 })
+    .toBe(true);
+  await expect(page.locator('#player-toggle')).toHaveAttribute(
+    'aria-label',
+    'Pause',
+  );
+  await expect(page.locator('#player-queue-count')).toHaveText('5');
+});
+
+test('playback resume intent survives a reload across session loss', async ({
+  page,
+}) => {
+  await signIn(page);
+  await routeAudio(page);
+  await page.goto(`/?q=${encodeURIComponent('album:"abbey road"')}`);
+  await albumCard(page, 'Abbey Road').first().locator('.album-play').click();
+  await expect(page.locator('#player-title')).toHaveText('Come Together');
+  await expect.poll(() => audioPlaying(page)).toBe(true);
+
+  const logout = await page.request.post('/api/session/logout');
+  expect(logout.ok()).toBeTruthy();
+  await page.reload();
+  await expect(page.locator('.album-card').first()).toBeVisible();
+  await expect(page.locator('#player')).toBeHidden();
+
+  await page.locator('#session-button').click();
+  await page.locator('#login-username').fill('alice');
+  await page.locator('#login-password').fill('secret');
+  await page.locator('#login-submit').click();
+  await expect(page.locator('#player')).toBeVisible();
+  await expect(page.locator('#player-title')).toHaveText('Come Together');
+  await expect
+    .poll(() => audioPlaying(page), { timeout: 5_000 })
+    .toBe(true);
+  await expect(page.locator('#player-queue-count')).toHaveText('5');
+});
+
 test('Audio Station links are hidden by default and enabled by the flag', async ({
   page,
 }) => {

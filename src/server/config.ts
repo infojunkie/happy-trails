@@ -75,6 +75,23 @@ export function parseIndexDbDir(rawValue: string | undefined): string | null {
   return path.resolve(raw || path.join(os.tmpdir(), 'happy-trails-index'));
 }
 
+/**
+ * Resolve the optional persisted-session file. `:memory:` disables disk
+ * sessions; otherwise an explicit path wins, falling back to
+ * happy-trails-sessions.json beside the SQLite index (or no file when the
+ * index itself is in memory).
+ */
+export function parseSessionStoreFile(
+  rawValue: string | undefined,
+  indexDbDir: string | null,
+): string | null {
+  const raw = (rawValue ?? '').trim();
+  if (raw === ':memory:') return null;
+  if (raw) return path.resolve(raw);
+  if (indexDbDir === null) return null;
+  return path.join(indexDbDir, 'happy-trails-sessions.json');
+}
+
 const DEFAULT_ARTIST_SEPARATOR_WORDS = [
   'feat.',
   'com',
@@ -499,6 +516,11 @@ export const config = {
       'happy-trails-index-build.log',
     );
   })(),
+  /** Token-only persisted user sessions; null disables disk persistence. */
+  sessionStoreFile: parseSessionStoreFile(
+    process.env.SESSION_STORE_FILE,
+    parseIndexDbDir(process.env.INDEX_DB_DIR),
+  ),
   schema: identifierFromEnv('MUSIC_SCHEMA', 'public'),
   table: identifierFromEnv('MUSIC_TABLE', 'music'),
   trackTable: identifierFromEnv('TRACK_TABLE', 'track'),

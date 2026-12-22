@@ -23,3 +23,6 @@ const TEST_ENV_DEFAULTS = [
 for (const name of TEST_ENV_DEFAULTS) {
   process.env[name] = '';
 }
+
+// Keep unit/API tests from reading or writing the developer's session file.
+process.env.SESSION_STORE_FILE = ':memory:';

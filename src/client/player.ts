@@ -117,6 +117,8 @@ interface StoredPlayerState {
   queue: StoredPlayerTrack[];
   currentIndex: number;
   position: number;
+  /** True when playback was active or waiting to resume at save time. */
+  resume?: boolean;
   /** Present when the queue came from a Play all source. */
   source?: QueueSourceState;
 }
@@ -149,6 +151,9 @@ function isStoredState(value: unknown): value is StoredPlayerState {
   if (!Array.isArray(record.queue) || record.queue.length === 0) return false;
   if (typeof record.currentIndex !== 'number') return false;
   if (typeof record.position !== 'number') return false;
+  if (record.resume !== undefined && typeof record.resume !== 'boolean') {
+    return false;
+  }
   if (
     record.source !== undefined &&
     !isStoredQueueSource(record.source)
@@ -297,6 +302,12 @@ class Player {
   /** Keep the queue panel open for the click that is changing the queue. */
   private keepQueueOpenForClick = false;
   private mobileSeeking = false;
+  /**
+   * The stream was interrupted because the server became unreachable. Keep
+   * the intended playback so it can resume automatically once the server and
+   * session are available again.
+   */
+  private resumeAfterReconnect = false;
   private volume = 1;
   private muted = false;
   private lastVolume = 1;
@@ -503,6 +514,7 @@ class Player {
   configure(config: Partial<PlayerConfig>): void {
     this.config = { ...this.config, ...config };
     if (!this.config.nativeEnabled || !this.config.signedIn) {
+      if (!this.config.nativeEnabled) this.resumeAfterReconnect = false;
       // Keep the resume point before removing the source. If this is an
       // ordinary signed-out page there is no source and this is a no-op.
       if (this.config.nativeEnabled && this.currentItem) {
@@ -532,6 +544,52 @@ class Player {
       Boolean(this.currentAudio.getAttribute('src')) &&
       (this.mode === 'playing' || this.mode === 'loading')
     );
+  }
+
+  /** True after a connection loss interrupted an unfinished playback. */
+  hasPendingResumeAfterReconnect(): boolean {
+    return this.resumeAfterReconnect;
+  }
+
+  /**
+   * True while an actively playing track is stalled on network data (some
+   * browsers keep the element in `playing` state without emitting an error).
+   */
+  isStalled(): boolean {
+    const audio = this.currentAudio;
+    return (
+      this.config.nativeEnabled &&
+      Boolean(audio.getAttribute('src')) &&
+      this.mode === 'playing' &&
+      this.buffering &&
+      audio.readyState < 3
+    );
+  }
+
+  /** Reload a stalled stream from its current position after reconnection. */
+  retryIfStalled(): void {
+    if (!this.isStalled()) return;
+    if (!this.config.nativeEnabled || !this.config.signedIn) return;
+    if (!this.currentItem) return;
+    this.restorePosition = Math.max(0, this.positionSeconds());
+    this.handlingError = false;
+    this.startCurrent(this.restorePosition, true);
+  }
+
+  /**
+   * Resume an interrupted current track once both the server and a valid
+   * session are available again (for example after a server restart).
+   */
+  resumeAfterServerReconnect(): void {
+    if (!this.resumeAfterReconnect) return;
+    if (!this.config.nativeEnabled || !this.config.signedIn) return;
+    if (!this.currentItem) {
+      this.resumeAfterReconnect = false;
+      return;
+    }
+    if (this.mode === 'playing' || this.mode === 'loading') return;
+    this.resumeAfterReconnect = false;
+    this.play();
   }
 
   /** Re-arm the next-track preload after a session recovery. */
@@ -570,7 +628,11 @@ class Player {
     this.source = stored.source ?? null;
     this.mode = 'paused';
     this.error = null;
+    this.resumeAfterReconnect = stored.resume === true;
     this.renderAll();
+    // Resume a track that was playing (or pending recovery) before reload,
+    // once playback is configured and signed in.
+    this.resumeAfterServerReconnect();
   }
 
   /** Keep an open queue panel visible for the click that follows. */
@@ -722,6 +784,7 @@ class Player {
     this.restorePosition = 0;
     this.error = null;
     this.buffering = false;
+    this.resumeAfterReconnect = false;
     this.mode = 'idle';
     this.setQueueOpen(false);
     try {
@@ -1060,6 +1123,7 @@ class Player {
     this.restorePosition = 0;
     this.error = null;
     this.buffering = false;
+    this.resumeAfterReconnect = false;
     this.mode = this.queue.length > 0 ? 'paused' : 'idle';
     this.renderAll();
   }
@@ -1150,6 +1214,7 @@ class Player {
     const generation = ++this.generation;
     this.mode = 'loading';
     this.error = null;
+    this.resumeAfterReconnect = false;
     this.buffering = position > 0;
     this.renderState();
 
@@ -1268,17 +1333,21 @@ class Player {
           this.buffering = false;
           this.error = null;
           this.mode = 'paused';
+          this.resumeAfterReconnect = Boolean(this.currentItem);
           this.renderState();
           this.config.onSessionExpired();
           return;
         }
         if (authenticated === null) {
           // The session check itself failed: the server is unreachable. Stop
-          // on this track instead of skipping through the queue.
+          // on this track instead of skipping through the queue, and remember
+          // the intended playback so it can resume after reconnection.
           this.handlingError = false;
           this.buffering = false;
+          this.restorePosition = Math.max(0, this.positionSeconds());
           this.mode = 'error';
           this.error = 'Lost connection to the server. Playback stopped.';
+          this.resumeAfterReconnect = Boolean(this.currentItem);
           this.renderState();
           this.save();
           return;
@@ -1305,6 +1374,7 @@ class Player {
     const target = this.queue.find((item) => item.uid === uid);
     if (!target) return;
 
+    this.resumeAfterReconnect = false;
     this.currentAudio.pause();
     this.generation += 1;
     this.currentUid = uid;
@@ -1596,6 +1666,10 @@ class Player {
         })),
         currentIndex: Math.max(this.currentIndex, 0),
         position: Number.isFinite(position) ? position : 0,
+        resume:
+          this.mode === 'playing' ||
+          this.mode === 'loading' ||
+          this.resumeAfterReconnect,
         ...(this.source ? { source: this.source } : {}),
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(data));

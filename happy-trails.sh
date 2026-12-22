@@ -11,6 +11,8 @@
 #     happy-trails.env.txt                      -> /app/.env
 #     artist-allowlist.txt, series-allowlist.txt } read from /config
 #     index/                                     -> /data/index
+#       happy-trails-index.sqlite                search index
+#       happy-trails-sessions.json               token-only persisted sessions
 #
 # The whole app directory is mounted read-only at /config so allowlist edits
 # are visible to the container as directory changes; the server is pointed at
@@ -137,7 +139,8 @@ set -- docker run -d \
   --network host \
   -v "$ENV_FILE:/app/.env:ro" \
   -v "$APP_DIR:/config:ro" \
-  -v "$DATA_DIR:/data/index"
+  -v "$DATA_DIR:/data/index" \
+  -e "SESSION_STORE_FILE=/data/index/happy-trails-sessions.json"
 
 if [ -f "$SHARED_FILE_HOST" ] && [ -r "$SHARED_FILE_HOST" ]; then
   set -- "$@" -v "$SHARED_FILE_HOST:$SHARED_FILE_CONTAINER:ro"

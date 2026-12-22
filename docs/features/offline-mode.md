@@ -14,19 +14,26 @@ In offline mode the app should:
 - keep serving a **cached snapshot of the search index** so Albums, Tracks,
   Artists, facets, and (where the cached data allows) album details remain
   browsable and searchable read-only;
-- **grey out actions that genuinely require the backend**: native/Audio
-  Station playback, Playlists, Pins, sign-in/session, Refresh/library reload,
-  artwork downloads, and similar;
+- **keep playback robust through backend outages**: keep playing buffered
+  audio, prefetch the current/next tracks into a browser cache, continue
+  already-cached tracks while the backend is unavailable, and resume
+  interrupted playback after reconnection or sign-in;
+- **grey out actions that genuinely require the backend**: uncached playback,
+  Audio Station links, Playlists, Pins, sign-in/session, Refresh/library
+  reload, artwork downloads, and similar (active/buffered/cached playback
+  remains available);
 - detect connectivity with both the **periodic status job** and the browser's
   `online`/`offline` events, and recover automatically when the backend
   returns.
 
-Out of scope for the first plan:
+Out of scope:
 
-- Offline playback / caching audio streams.
+- Streaming or playing tracks that were not already buffered or cached when
+  the backend became unavailable.
 - Offline access to personal or DSM data (playlists, pins, sessions,
   credentials). These are never cached.
-- Any writes; the app is read-only.
+- Any writes; the app is read-only (apart from local caches and player
+  state).
 
 ## How the app works today
 
@@ -53,6 +60,13 @@ Out of scope for the first plan:
   tabs, and silently ignores failures. Live mode timers quietly refresh
   Playlists/Pins. There are no `online`/`offline` listeners, no shared
   connectivity state, no header offline indicator, and no offline data source.
+- **Player resilience today:** active playback continues from the browser's
+  buffered audio while the backend is unreachable, and interrupted playback
+  preserves the queue/position and resumes after reconnection or sign-in
+  (`tests/ui/server-restart.spec.ts` covers a server outage/restart with a
+  slow stream). Only the browser's partial read-ahead is buffered per
+  `<audio>` element; the second audio element prefetches the next track only
+  partially, and there is no full-track audio cache yet.
 - There is no service worker or web app manifest in `public/`, and no
   IndexedDB/SQLite in the browser. `localStorage` only stores view preferences,
   search history, and the player queue.
@@ -218,9 +232,11 @@ minimal changes:
   `albumForKey`/source albums/series keys). The worker runs the same SQL
   predicates/sorts/pagination and returns `libraryVersion` from the cached
   index metadata.
-- Offline-unavailable endpoints (playlists, pins, playback stream, covers,
-  artwork, session mutations) fail with a typed offline error, and their UI is
-  greyed out before calling.
+- Offline-unavailable endpoints (playlists, pins, uncached playback stream,
+  covers, artwork, session mutations) fail with a typed offline error, and
+  their UI is greyed out before calling. Cached audio playback is served
+  locally as described in section 7; uncached streams still require the
+  backend.
 - **Album dialog:** `GET /api/albums/:key/tracks` is live PostgreSQL data, not
   part of the current index. Options: (a) reconstruct most track rows from the
   cached index (`tracks`, `album_sources`, album metadata) and omit fields the
@@ -246,9 +262,9 @@ users understand why a control is unavailable.
 | --- | --- |
 | Search, facets, sort, Albums/Tracks/Artists listings, pagination, album summary, album dialog (if cache-reconstructed), comments from cached index | **Enabled** using cached index; disabled/notice if no cache exists |
 | Refresh / library reload button, live background refresh, status-driven reloads | Disabled; status polling continues only as a connectivity probe |
-| Play buttons, Play all, album/track Play, native player transport/stream, Audio Station fallback links | Greyed/disabled; cannot stream offline. If the connection drops mid-playback, keep metadata/queue visible but stop/disable transport and report the offline state (decide whether to pause immediately). |
+| Play buttons, Play all, album/track Play, native player transport/stream, Audio Station fallback links | Active, buffered, or cached playback stays usable; transport remains enabled for the current/queued cached tracks. Uncached Play actions and Audio Station links are disabled with an offline explanation; attempting to stream an uncached track fails with a clear notice. If the connection drops mid-playback, keep playing buffered/cached audio; if it runs out, keep metadata/queue/position and resume on reconnect (section 7). |
 | Playlists tab/list/detail/pinned playlists, Pins tab/cards, personal data | Greyed/disabled; if that mode was active when connectivity dropped, switch to Albums/Tracks using the cached index or show an offline unavailable panel. |
-| Sign in / session / login dialog | Greyed/disabled; offline is treated as signed out (no credentials/auth calls); existing local player queue can remain paused |
+| Sign in / session / login dialog | Greyed/disabled; offline is treated as signed out (no credentials/auth calls). Active/buffered/cached player playback remains available; the player queue stays intact and visible where cached playback is allowed (see open questions). |
 | Album covers/artwork/PDF/original-cover lightbox | Placeholder covers remain; backend image/PDF actions disabled or fail to placeholder; optional cached covers could stay enabled |
 | Share search/playlist links | Local clipboard URL generation works without a backend, but opening the link needs the server; decide whether to keep share enabled with a note or grey it out |
 | About/Help/keyboard shortcuts | Available from the cached shell |
@@ -261,7 +277,8 @@ Also:
   “Offline — no cached library” state with retry, and disable the data views;
   keep the offline icon visible.
 - The player queue (stored in `localStorage`) remains intact across offline
-  periods; offline does not clear it.
+  periods; offline does not clear it, and active/cached playback is never
+  stopped just because the rest of the UI transitions to offline/signed-out.
 - Deep links: `/album/<key>` can be reopened offline from cached data when
   available; `/playlist/...` cannot (backend-only).
 
@@ -274,7 +291,8 @@ must be cached too:
   chunks, icons/assets (and map assets needed by already-loaded views).
 - Navigation requests fall back to the cached app shell when offline; do not
   serve the shell for `/api/*` requests (let the API adapter/worker handle
-  those).
+  those). Intercepting `/api/stream/:musicId` Range requests is the deliberate
+  exception, handled by the audio cache/retry layer in section 7.
 - Version caches by app build; activate/cleanup old caches carefully; a
   new deployment should not mix an old shell with a new API/index schema.
 - Service workers require HTTPS (or localhost); the NAS deployment behind a
@@ -294,8 +312,95 @@ must be cached too:
   refresh the current unfiltered view.
 - Retry the failed current view operation (if any) once connectivity returns;
   do not lose the current search/filter/mode or scroll position.
+- Player recovery follows the same connectivity transitions: keep
+  buffered/cached playback running, resume any interrupted current track when
+  the server/session is available again, and use cached audio for the current
+  or next track when available.
 - Keep the cached index available if a re-download or validation fails; only
   replace it after the new file validates.
+
+### 7. Audio caching and playback continuity
+
+The goal is to preserve playback as long as feasible across server outages,
+restarts, and offline periods, while the rest of the UI may react differently
+(sign-out, offline indicator, greyed controls, error notices). Audio caching
+is explicit here because the first offline-mode draft excluded it.
+
+**Layering:**
+
+1. **Browser buffer and pending resume (already present).**
+   - The active `<audio>` element keeps playing what it has buffered; the
+     second element prefetches the next track as far as the browser allows.
+   - On connection loss, the player preserves the queue, current track,
+     position, and pending-resume intent. It resumes after the server and
+     session are usable again (automatically on reconnect when the session is
+     still valid, or after sign-in when a server restart could not restore the session).
+   - Keep this behavior independent from offline/session UI state. A server
+     restart that cannot restore a valid DSM token/session still requires
+     sign-in before uncached streaming can continue; token-only session
+     persistence is handled by the backend session store, not this plan.
+
+2. **Full-track prefetch/cache (primary audio-caching extension).**
+   - Start native streaming immediately for low latency, while a background
+     fetch downloads the **entire current track** from `/api/stream/:musicId`
+     into browser storage (Cache Storage response, or OPFS/IndexedDB with a
+     manifest; avoid holding whole tracks on the main JS heap).
+   - Once the current track is playing, prefetch the **next queued track** in
+     full. Keep the window bounded (current + next by default; optional LRU
+     budget), cancel/retarget on queue replacement, removal, or reorder, and
+     skip unplayable or oversized tracks.
+   - Cache entries are keyed by track identity plus library/stream
+     validation metadata (for example musicId + index/library signature, or
+     response ETag/Last-Modified when available) so stale audio is not reused
+     after the library changes.
+   - If the live stream fails (including a fatal media error from a proxy
+     502/503) and a complete cached copy exists for the current track, switch
+     the audio source to the cached copy (Blob/object URL) at the saved
+     position, preserving rate/volume/mute. A cached next track can be played
+     directly without a network request. If the current prefetch is incomplete,
+     preserve the pending-resume state and continue/retry the fetch when the
+     backend is available again.
+   - Respect storage quota and user expectations: enforce per-track and total
+     cache limits with LRU eviction, honor `navigator.storage.persist()`/
+     `estimate()`, handle `QuotaExceededError`, skip caching in private or
+     ephemeral storage when appropriate, and provide a cache-size/clear
+     control. Audio cache contains library content (not credentials), but
+     should follow a documented clear-on-sign-out/privacy policy.
+   - Surface prefetch/cache state subtly if useful (e.g. cached/uncached
+     indicator in the player/queue), but never block playback waiting for a
+     cache download unless the user opts into download-before-play.
+
+3. **Service Worker audio Range retry/cache (later layer).**
+   - Intercept `/api/stream/:musicId` media requests from `<audio>` (the
+     explicit exception to the SW `/api/*` bypass) to retry upstream Range
+     requests with backoff while the backend is briefly unreachable, and to
+     serve complete or contiguous cached ranges locally when available.
+   - Correct Range semantics are mandatory: preserve `Range`, respond `206`
+     with matching `Content-Range`/`Content-Length`/`Accept-Ranges`, support
+     `HEAD`, slice cached bytes accurately, and abort upstream work when the
+     browser cancels a request. Never answer a Range request with an
+     unrelated `200`.
+   - This layer shields the media element from transient backend/proxy errors
+     while it still has buffered data, reducing fatal `MediaError` aborts. It
+     cannot conjure unbuffered/uncached bytes; a long outage still pauses
+     playback when both buffer and cache run out.
+   - Service worker interception has the same HTTPS/localhost requirement as
+     the offline shell; browsers without a service worker fall back to the
+     player's pending-resume and full-track cache behavior.
+
+**Offline/session interaction:**
+
+- Playing already-buffered or cached audio is allowed while the backend is
+  unavailable; uncached playback and new backend actions require connectivity
+  and a valid session.
+- The player queue, current track, and position survive UI sign-out/offline
+  transitions; if the user signs back in or reconnects, pending playback
+  resumes without losing the queue.
+- A 401 from a server whose restored session/token is no longer valid must
+  not trigger infinite stream retries: stop retrying, preserve pending resume,
+  and let sign-in/reconnect resume.
+- The cache is not a substitute for server-side sessions; never cache
+  credentials or signed URLs in a way that bypasses session expiry.
 
 ## Corner cases and open decisions
 
@@ -325,21 +430,41 @@ must be cached too:
 - **Album dialog offline:** reconstruct track rows from the cached index
   (missing `bitrate`/`frequency`, and check comment/`matches` behavior) vs
   cache album track responses on demand vs disable the detail offline.
-- **Playback:** no offline audio streaming; decide behavior when the
-  connection drops mid-track (pause immediately vs let buffered audio finish),
-  and whether cached audio is ever in scope.
+- **Playback and audio cache policy:** existing buffered/cached playback
+  should continue when offline; uncached streams need the backend. Decide the
+  cache window (current+next vs larger LRU), whether cached tracks can play
+  while the UI is treated as signed out, and how explicit sign-out/clear-cache
+  affects cached audio. Decide whether switching from a failed live stream to
+  a cached copy may incur a small seek/reload gap or should prefetch before
+  playback starts.
+- **Audio cache storage:** choose Cache Storage vs OPFS/IndexedDB vs
+  memory-backed Blob; define max track size/total cache budget, LRU eviction,
+  invalidation with library changes, metered-network behavior, private
+  browsing, and multi-tab prefetch coordination. Full FLAC tracks can be large
+  and compete with the ~400 MB index cache for quota.
+- **Service Worker audio handling:** verify HTTPS deployment, Range/206
+  correctness, retry/backoff limits, `401`/session-loss behavior, serving
+  partial versus complete cached ranges, and coexistence with the app-shell
+  cache and offline API adapter.
+- **Resume intent across reloads:** queue/position are persisted in
+  `localStorage`, but pending-resume intent currently lives in page memory;
+  decide whether to persist a small playback/resume marker across reloads.
 - **Greying choices:** define whether share URL generation, audio-station
   links, artwork/cover lightboxes, and smart-playlist query controls remain
   usable offline; make disabled controls keyboard/screen-reader accessible.
-- **Player queue:** local queue survives offline; transport disabled until
-  connectivity returns; restored queue after reload needs sign-in when online.
+- **Player queue:** local queue survives offline; buffered/cached playback
+  stays usable, while uncached transport requires connectivity; restored
+  queue after reload needs sign-in when online unless playback can be served
+  from cached audio under the chosen signed-out policy.
 - **Sync/update races:** downloading while the server rebuilds (stream a
   stable file), schema/build signature changes while offline, partial
   downloads, corrupted cache, multiple tabs accessing one OPFS file, and index
   version rollback/staleness.
-- **Session/privacy:** offline is signed out; never cache playlist/pin data
-  or credentials; clear-cache behavior on logout; cached library metadata is
-  public.
+- **Session/privacy:** offline/restarted server is treated as signed out;
+  never cache playlist/pin data or credentials; define whether cached audio
+  is cleared on logout, and how offline playback interacts with the signed-out
+  UI; cached library metadata is public but cached audio is still library
+  content. Persisting server sessions across restart is outside this plan.
 - **Offline covers:** placeholders work automatically; optional cover caching
   could improve visuals but adds another cache lifecycle.
 - **Boot/URL state:** preserve search/facets/mode/album dialog across the
@@ -361,8 +486,18 @@ must be cached too:
 4. **Offline album details and polish:** album dialog track reconstruction
    (or cached album track responses), cover placeholder/cache policy, cache
    update/sync UX, storage/quota handling, and multi-tab coordination.
-5. **Optional:** compact/compressed client index or offline audio cache if
-   requirements demand it.
+5. **Audio prefetch/cache for playback continuity:** cache full current/next
+   tracks (Cache Storage or OPFS/IndexedDB manifest), bounded/LRU size and
+   invalidation, cached fallback switching/position preservation, clear-on-sign-out
+   policy, optional cache status, and tests for backend-off playback and
+   restart/reconnect resume.
+6. **Service Worker audio Range retry/caching:** intercept `/api/stream/*`
+   Range requests, retry upstream requests with backoff while backend is
+   briefly unavailable, serve complete/contiguous cached ranges with correct
+   206 headers, preserve `401`/pending-resume behavior, and fall back cleanly
+   where service workers are unavailable.
+7. **Optional:** compact/compressed client index, wider queue-window prefetch,
+   or persistent resume-intent across reloads if requirements demand it.
 
 ## Test plan
 
@@ -382,12 +517,26 @@ must be cached too:
   during a library rebuild/swap, metadata endpoint, and no private data.
 - **Browser/Playwright offline scenarios:** `context.setOffline(true)` after
   cache warm-up; reload/deep link via service worker; cached browsing/search
-  works; offline icon appears; Play/player, Playlists, Pins, sign-in, Refresh,
-  artwork/PDF controls are disabled/greyed; player queue remains; reconnect
-  (`setOffline(false)` / `online` event / server responds again) hides the
-  icon, re-enables controls, detects a newer index, and retries the current
-  view. Also test offline with no cache, server 5xx/degraded, and
-  cache-download interrupted by disconnect.
+  works; offline icon appears; uncached Play actions, Playlists, Pins,
+  sign-in, Refresh, artwork/PDF controls are disabled/greyed; buffered/cached
+  playback continues and the player queue remains; reconnect (`setOffline(false)`
+  / `online` event / server responds again) hides the icon, re-enables
+  controls, detects a newer index, and retries the current view. Also test
+  offline with no cache, server 5xx/degraded, and cache-download interrupted
+  by disconnect.
+- **Audio cache and playback continuity:** prefetch current/next tracks into
+  Cache Storage/OPFS; verify cache hits play while the backend is stopped and
+  server sockets/requests fail; verify the current track switches to a cached
+  copy at the saved position after a fatal stream error; verify an incomplete
+  prefetch falls back to pending resume; abort/retarget prefetch on queue
+  changes; test large/unplayable/quota-exceeded tracks, LRU eviction,
+  library-version invalidation, clear-on-sign-out, and multi-tab prefetch.
+- **Service Worker audio Range behavior:** serve correct 206/Content-Range
+  slices and HEAD responses from cached bytes; retry upstream Range requests
+  through transient backend/proxy outages with backoff; stop on 401/session
+  loss and preserve pending resume; verify cancellation/abort; verify SW
+  unavailable fallback and that non-stream `/api/*` requests still bypass the
+  shell cache.
 - **Cross-browser/storage:** Chromium, Firefox, WebKit, mobile viewport/header
   layout, OPFS availability, storage quota/eviction, and service worker
   update behavior.
@@ -436,8 +585,9 @@ and full numbers). The experiments used the local 408,161-track index (schema
 
 ## Open questions
 
-1. Scope: cached browsing/search only, or also offline album dialog track
-   lists, cached covers, and/or audio playback?
+1. Scope/priority: cached browsing/search, offline album dialog track lists,
+   cached covers, audio prefetch/cache, and Service Worker audio Range retry
+   are now in scope; which of these ship in the first phase vs later phases?
 2. Cache engine: SQLite WASM + OPFS (full index) vs a trimmed client snapshot
    vs API/Service Worker response cache? Is a ~400 MB browser cache and a new
    WASM dependency acceptable across target browsers/devices?
@@ -446,7 +596,8 @@ and full numbers). The experiments used the local 408,161-track index (schema
    (`navigator.storage.persist()`)?
 4. Which exact controls should be greyed vs merely unavailable on click? In
    particular: share URLs, smart-playlist query buttons, cover lightbox/artwork,
-   and player transport when offline mid-playback.
+   and player transport when offline mid-playback (proposed: active/buffered/
+   cached transport remains enabled; uncached Play actions greyed).
 5. Album dialog offline: reconstruct from cached index (missing
    `bitrate`/`frequency`), cache per-album track responses, or disable the
    detailed tracks offline?
@@ -462,3 +613,9 @@ and full numbers). The experiments used the local 408,161-track index (schema
    while offline?
 10. Do we need a trimmed/compressed client index, and if so which fields/FTS
     columns can be omitted without changing search semantics?
+11. Audio cache policy: cache only current + next tracks or a larger LRU
+    window? What size limits and clear-on-sign-out/metered-network rules apply,
+    and is cached playback allowed while the UI is signed out/offline?
+12. Audio storage and Service Worker: Cache Storage vs OPFS/IndexedDB, how
+    partial prefetches are handled, and whether Service Worker Range retry
+    ships with the first audio-cache phase or as a follow-up.

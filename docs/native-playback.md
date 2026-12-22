@@ -113,8 +113,14 @@ happy-trails pipes the response back (and aborts upstream on disconnect)
   `/api/status`; user-specific UI is cleared, an already-playing stream is
   allowed to finish, and the next session-requiring action or stream rejection
   reopens sign-in.
-- A full page reload or server restart stops audio. The queue is restored
-  paused after a reload in Stage 4.
+- A full page reload stops the old audio element, but the saved queue,
+  current track, position, and resume intent are restored from `localStorage`.
+  If playback was active (or pending recovery), the player tries to resume
+  automatically once configured and signed in; a paused reload stays paused.
+  A server restart interrupts the in-flight stream, but the queue, current
+  track, and position are preserved and playback resumes automatically once
+  the server and a valid session are available again (after sign-in when the
+  restart could not restore a valid DSM token/session).
 
 ## HTTP API
 
@@ -193,8 +199,9 @@ apply to the fallback redirect.
 - Auto-advance with a preloaded next track; queue edits refresh the preload.
 - Deleting the playing item advances; deleting the last playing item selects
   the previous item paused.
-- Queue and position persist in `localStorage` and restore paused after a
-  reload.
+- Queue and position persist in `localStorage` with a resume flag: a paused
+  reload stays paused, while active or interrupted playback attempts to resume
+  after configuration/sign-in.
 
 ### Stage 3.5 — Play all search results (done)
 
@@ -234,7 +241,9 @@ apply to the fallback redirect.
 
 Already included:
 
-- Queue/current item/position persistence in `localStorage`, restored paused.
+- Queue/current item/position persistence in `localStorage` with a resume
+  intent flag: paused reloads stay paused, active/interrupted playback resumes
+  after configuration/sign-in.
 - Unsupported-format error state with the Audio Station fallback. Playback
   errors stop on the failing track (no automatic skip) and appear in the sticky
   header banner; an unreachable server is reported as a connection error.
@@ -268,8 +277,10 @@ Already included:
   begins at 0. A server restart also kills the in-flight stream. If the
   session probe reports an expired session, playback stops and the sign-in
   dialog opens; if the probe cannot reach the server, playback stops with a
-  connection error in the header and does not advance. Pressing Play after the
-  server returns retries from the saved position.
+  connection error in the header and does not advance. The interrupted
+  playback stays pending, and resumes automatically once a status poll finds
+  the server reachable again or the user signs back in; pressing Play earlier
+  retries immediately from the saved position.
 - Full-size cover lightbox from the album dialog cover and player-footer cover.
   It uses a native modal dialog with an X button, Escape, and backdrop-click
   dismissal; other cover clicks keep their existing album-opening behavior.
@@ -300,7 +311,8 @@ Remaining:
 - Session expiry or server restart while a track is playing: keep the current
   stream if the server is still up, otherwise preserve the position and resume
   two seconds earlier after sign-in. A track that failed before starting
-  resumes from 0. Server restart and explicit sign-out still stop playback.
+  resumes from 0. A server restart interrupts playback until the server and
+  session return; explicit sign-out still stops and clears playback.
 - The screen wake lock is released when the page is hidden or the browser/system
   denies it; the underlying browser/Android background-media limitation remains,
   and a manually locked phone still stops the transition.

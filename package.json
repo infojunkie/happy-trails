@@ -1,8 +1,8 @@
 {
   "name": "happy-trails",
-  "version": "6.3.0",
+  "version": "7.0.0",
   "private": true,
-  "description": "Browse the Synology mediaserver music library.",
+  "description": "Bringing back the joy of discovery into a Synology music collection!",
   "type": "module",
   "engines": {
     "node": ">=24"

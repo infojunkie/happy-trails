@@ -153,6 +153,14 @@ interface Session {
   sid?: string;
 }
 
+/** Token-only DSM session metadata; never includes the user's password. */
+export interface DsmSessionSnapshot {
+  token: string;
+  cookie: string;
+  account: string;
+  sid?: string;
+}
+
 interface RawResponse {
   status: number;
   headers: IncomingHttpHeaders;
@@ -383,11 +391,28 @@ export class DsmClient {
   private loginBackoffUntil = 0;
   private readonly agent: https.Agent;
 
-  constructor(private readonly settings: DsmSettings) {
+  constructor(
+    private readonly settings: DsmSettings,
+    restoredSession?: DsmSessionSnapshot,
+  ) {
     this.agent = new https.Agent({
       keepAlive: true,
       rejectUnauthorized: settings.rejectUnauthorized,
     });
+    if (restoredSession) {
+      this.session = { ...restoredSession };
+    }
+  }
+
+  /** Serializable token/cookie metadata for a token-only restored session. */
+  exportSession(): DsmSessionSnapshot | null {
+    if (!this.session) return null;
+    return {
+      token: this.session.token,
+      cookie: this.session.cookie,
+      account: this.session.account,
+      ...(this.session.sid ? { sid: this.session.sid } : {}),
+    };
   }
 
   async getCover(trackId: number): Promise<CoverImage | null> {
@@ -722,6 +747,11 @@ export class DsmClient {
   }
 
   private async login(): Promise<Session> {
+    if (!this.settings.user || !this.settings.pass) {
+      throw new DsmError(
+        'DSM credentials are unavailable for this restored session',
+      );
+    }
     const url = this.endpoint('/webapi/entry.cgi');
     url.searchParams.set('api', 'SYNO.API.Auth');
     url.searchParams.set('version', '7');

@@ -75,7 +75,7 @@ Use a local filesystem. SMB/NFS mounts do not provide the POSIX locking and
 file semantics SQLite expects, and the atomic rename requires the temporary
 file and the stable file to be on the same filesystem. Mount the containing
 **directory**, not a single `.sqlite` file. See the
-[Docker and non-Docker storage guidance](../README.md#index-storage) in the
+[Deployment storage guidance](deployment.md#persistent-storage) in the
 README for volume layout, permissions, and disk sizing.
 
 Measured on a 410k-track library: ~373 MB on disk, ~43–46 s total worker
@@ -740,6 +740,141 @@ immediately; only a first build (or a missing/incompatible file) makes
 `/api/status` report `ready:false` and data endpoints return `503`. A failed
 build leaves the previous index in place, deletes the temporary file, and is
 reported through `/api/status`.
+
+## Change detection and refresh
+
+Instead of rebuilding on a fixed interval, the server runs a cheap aggregate
+every `LIBRARY_CHECK_MS` (default 60s): row count, `MAX(date)`, `MAX(mdate)`,
+`SUM(filesize)`, and `MAX(id)` over `fs_online` rows. The fingerprint is stored
+in the SQLite index at build time and read back when a persisted index is
+reused. If it differs from the live fingerprint, the server rebuilds in the
+background, swaps the snapshot atomically, and increments `libraryVersion`.
+The first check runs immediately at startup, so a database that changed while
+the server was down is picked up without waiting for the first interval. The
+same check hashes `ARTIST_ALLOWLIST_FILE` and `SERIES_ALLOWLIST_FILE`: a
+meaningful edit reloads the allowlists, rebuilds the artist masking patterns,
+recomputes the build signature, and triggers the same atomic rebuild.
+Whitespace-only edits update the stored hash without rebuilding; unreadable
+files are logged and retried on the next interval. The rebuild reasons
+(`database fingerprint changed`, `artist allowlist changed (path)`,
+`series allowlist changed (path)`, `no index available`, `no persisted index`,
+`persisted index is incomplete or incompatible`, `in-memory index`) are
+written to the console and the build log and exposed as `lastChangeReasons` in
+`/api/status`.
+`/api/status` also exposes `libraryVersion`, `lastCheckedAt`, `refreshing`,
+and `checkIntervalMs`; `/api/albums` and `/api/genres` include the
+`libraryVersion` of the snapshot they served.
+
+Checks are serial: the next check is scheduled only after the previous check
+(including any worker rebuild) finishes. A rebuild longer than
+`LIBRARY_CHECK_MS` therefore delays the next check rather than overlapping it
+or queueing a second rebuild. Changes made during a rebuild are not lost; the
+next check compares the live fingerprint with the one stored at the start of
+the build and rebuilds again if it moved. The `rebuilding` guard is a second
+safety net against concurrent rebuilds.
+
+The frontend polls `/api/status` every 30s (paused while the tab is hidden).
+A failed probe retries quickly (starting at 2s and backing off to 30s), and
+browser `online`, focus, and visibility events trigger immediate probes. The
+same poll carries the session's `authenticated`/`account` state; if the
+session disappears, the client clears user-specific UI while leaving an active
+stream alone. When the server becomes reachable again, interrupted playback
+resumes automatically (or after sign-in when the restored session is no longer
+valid). The poll also compares the server's version with the version of the
+data it rendered.
+When they differ, the header Refresh button lights up with a dot; clicking it
+reloads the current view (Albums, Tracks, Artists, Playlists, playlist detail,
+or Pins) for the current search/filters. It re-fetches as many pages as were
+already loaded and restores the scroll position, clears the track cache, and
+updates the loaded version. It never triggers a rebuild. A failed rebuild keeps
+serving the old snapshot, and the button stays disabled until a newer version
+exists.
+
+The fingerprint catches inserts/deletes (count/id), uploads (`date`), and most
+metadata/file changes (`mdate`/size). An update that changes none of those
+fields would not be seen; a DB trigger or `pg_stat_user_tables` counters can be
+added if that matters. The check is a cheap scan (sub-second); the rebuild is
+the expensive part (~43–46s on the reference library, in a worker thread).
+
+Track lists are **not** cached: opening an album issues a parameterized,
+index-backed query against `music` for every raw title merged into it, and
+returns the current rows. The response carries each track's original title,
+composer tag, and source title, so the dialog can group merged CDs under their
+labels (`Main album`, `The Vanilla Tapes`, `CD02 …`) instead of relying on disc
+numbers that often repeat across the sources. Composer tags are surfaced under
+the track artist only when they add information (they are suppressed when
+equal to the track or album artist), and each parsed composer name links to a
+top-level search. The client caches responses for the lifetime of the page.
+
+## Artist parsing and allowlists
+
+Artist parsing applies to the effective album artist and to each track artist.
+A punctuation run is a separator only when whitespace surrounds it, so
+`Artist A & Artist B`, `Artist A / Artist B`, and `Artist A - Artist B` split,
+while `AC/DC`, `Jay-Z`, and `R.E.M.` stay intact. A comma followed by
+whitespace is also a separator, so `A, B, C` becomes three names; `A,B`
+without the following space is left intact.
+
+Names listed one per line in `ARTIST_ALLOWLIST_FILE` are masked before
+separator processing and restored verbatim, so configured names such as
+`Earth, Wind & Fire` and `Florence + The Machine` stay intact. There are no
+built-in entries. The file format is literal: blank lines are ignored and
+a leading `#` is part of the name, so commas, quotes, apostrophes, and pipes
+need no escaping.
+Matching is case-insensitive and whole-name only, but the original spelling is
+preserved. The artist and series allowlist files are re-read on every change
+check; a meaningful edit triggers an index rebuild whose reason is recorded in
+the build log and `/api/status`, so a container can pick up edits without a
+restart when the files come from a directory mount. A missing allowlist file
+is not fatal: it is logged, treated as empty at startup, and, if a watched
+file disappears later, the last loaded list is kept until the file returns.
+Current missing-file warnings are exposed as `allowlistWarnings` in
+`/api/status`.
+`npm run audit:artists -- path/to/discogs_artists.xml.gz`
+streams a Discogs artists dump, finds primary artist names and name variations
+that the current rules split, prints the merged allowlist sorted
+alphabetically with duplicates removed, and atomically replaces
+`ARTIST_ALLOWLIST_FILE` with it. The script reads the current entries before
+writing, so nothing is truncated; manual additions, deletions, and name edits
+are preserved (the file is de-duplicated and re-sorted), including review
+names you chose to add. Run the
+underlying node command without `--write-allowlist` to preview the merged
+list on stdout instead. The match report (raw tags, occurrence counts,
+Discogs spelling) including the review list goes to stderr. Names already in
+`ARTIST_ALLOWLIST_FILE` are excluded from suggestions. An optional
+`ARTIST_DENYLIST_FILE` (defaults to `artist-denylist.txt` at the project root
+when present) lists names that must never be suggested again, one per line.
+Missing allowlist or denylist files are warnings; the audit continues with
+empty lists. Matches are classified before output: if a split part exactly
+matches one of the Discogs entry's members, the tag is
+a member billing and is held for review (for example
+`Alison Krauss & Union Station`); if a split part is independently established
+in the library, the name is also held back because masking it would hide that
+artist's discography (for example `Béla Fleck & The Flecktones` vs a solo
+`Béla Fleck`, or `Anat Cohen & Trio Brasileiro`); other entries with members
+are asserted groups/duos; splits on name-internal punctuation are kept;
+unverified collaboration billings (`uncertain`) are also held for review. A
+candidate that matches only a Discogs name variation, not the entry's primary
+name, is held for review as `name variation`. Only asserted groups and
+name-punctuation names are printed to stdout. Candidates whose own name,
+matched Discogs primary name, or matched name variation is already in the
+allowlist are listed under an **overridden by ARTIST_ALLOWLIST_FILE** report
+section instead of the review list. Candidates that are only a nested
+sub-span of a larger raw tag whose full string also matches a Discogs entry
+are listed as ignored fragments and never added (for example `Wind & Fire`
+inside `Earth, Wind & Fire`). The allowlist is re-read after scanning, so
+entries added or removed while the audit runs are reflected in the report and
+the rewritten file.
+
+Words listed in `ARTIST_SEPARATOR_WORDS` are separators when they are
+standalone words surrounded by whitespace; the defaults are
+`feat., com, part., avec, with, et, e, con, vs., mit`, and
+`ARTIST_SEPARATOR_WORDS` adds more. Longer separators are tried first, so
+`y sus` wins over `y su` and `y` when all three are configured. One-letter
+words are matched case-sensitively, so `E Street Band` is not
+split. Parsed names are exposed as
+`artists` in the API and rendered as separate search links (joined by ` · `);
+the original string remains in `artist`/`albumArtist`.
 
 ## Current boundaries
 

@@ -12,6 +12,7 @@ import {
   parseIndexDbDir,
   parsePublicBaseUrl,
   parseSeriesAllowlistFile,
+  parseSessionStoreFile,
   parseTracksFolders,
   parseTrustProxy,
   resolveDsmFrontendBase,
@@ -343,4 +344,17 @@ test('PUBLIC_BASE_URL accepts origins and rejects paths or credentials', () => {
   assert.throws(() => parsePublicBaseUrl('https://user:pass@share.example'));
   assert.throws(() => parsePublicBaseUrl('ftp://share.example'));
   assert.throws(() => parsePublicBaseUrl('not a url'));
+});
+
+test('SESSION_STORE_FILE resolves explicit, derived, and :memory: paths', () => {
+  assert.equal(parseSessionStoreFile(' :memory: ', '/var/data/index'), null);
+  assert.equal(parseSessionStoreFile('', null), null);
+  assert.equal(
+    parseSessionStoreFile('', '/var/data/index'),
+    path.join('/var/data/index', 'happy-trails-sessions.json'),
+  );
+  assert.equal(
+    parseSessionStoreFile('/tmp/ht-sessions.json', '/var/data/index'),
+    path.resolve('/tmp/ht-sessions.json'),
+  );
 });
