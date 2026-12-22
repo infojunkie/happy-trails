@@ -2349,6 +2349,7 @@ function handlePlayLink(
   if (!state.playbackEnabled) return;
 
   event.preventDefault();
+  player.unlockAudio();
   if (!state.session.authenticated) {
     state.pendingPlayAction = action;
     openLoginDialog();
@@ -3777,6 +3778,7 @@ function playlistPlayButton(playlist: PlaylistSummary): HTMLButtonElement {
   );
   button.addEventListener('click', () => {
     player.keepQueueOpen();
+    player.unlockAudio();
     void playPlaylistFromCard(playlist, button);
   });
   return button;
@@ -4564,6 +4566,7 @@ function queryPinCard(pin: PinItem): HTMLElement {
       el('span', { text: 'Play' }),
     );
     play.addEventListener('click', () => {
+      player.unlockAudio();
       void playPinQuery(pin, play);
     });
     tags.append(play);
@@ -6671,6 +6674,7 @@ function bindEvents(): void {
   modePinsButton.addEventListener('click', () => setSearchMode('pins'));
   playAllButton.addEventListener('click', () => {
     player.keepQueueOpen();
+    player.unlockAudio();
     void playAllSearchResults();
   });
 
@@ -6846,6 +6850,7 @@ function bindEvents(): void {
 
   loginForm.addEventListener('submit', (event) => {
     event.preventDefault();
+    player.unlockAudio();
     void submitLogin();
   });
   loginCancel.addEventListener('click', closeLoginDialog);

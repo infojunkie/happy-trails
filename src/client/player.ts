@@ -131,6 +131,9 @@ const SAVE_INTERVAL_MS = 5_000;
 const SKIP_DELAY_MS = 700;
 /** Resume slightly before the pause point, matching common media players. */
 const RESUME_REWIND_SECONDS = 2;
+/** Short silent WAV used to unlock audio elements on the first user gesture. */
+const SILENT_WAV_URI =
+  'data:audio/wav;base64,UklGRmQBAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YUABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==';
 
 function formatTime(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
@@ -308,6 +311,9 @@ class Player {
    * session are available again.
    */
   private resumeAfterReconnect = false;
+  private audioUnlocked = false;
+  /** Audio elements currently playing the silent gesture-unlock clip. */
+  private readonly unlocking = new WeakSet<HTMLAudioElement>();
   private volume = 1;
   private muted = false;
   private lastVolume = 1;
@@ -347,10 +353,22 @@ class Player {
     this.audios = [first, second];
     this.markCurrentAudio();
 
-    toggleButton.addEventListener('click', () => this.toggle());
-    restartButton.addEventListener('click', () => this.restart());
-    previousButton.addEventListener('click', () => this.previous());
-    nextButton.addEventListener('click', () => this.next());
+    toggleButton.addEventListener('click', () => {
+      this.unlockAudio();
+      this.toggle();
+    });
+    restartButton.addEventListener('click', () => {
+      this.unlockAudio();
+      this.restart();
+    });
+    previousButton.addEventListener('click', () => {
+      this.unlockAudio();
+      this.previous();
+    });
+    nextButton.addEventListener('click', () => {
+      this.unlockAudio();
+      this.next();
+    });
     coverHost.addEventListener('click', () => {
       const item = this.currentItem;
       if (item) openCoverLightbox(item.albumKey, item.album, item.artist);
@@ -390,12 +408,30 @@ class Player {
       this.seek(value);
     });
 
-    mobileFooterToggle.addEventListener('click', () => this.toggle());
-    mobileFooterNext.addEventListener('click', () => this.next());
-    mobileRestartButton.addEventListener('click', () => this.restart());
-    mobilePreviousButton.addEventListener('click', () => this.previous());
-    mobileToggleButton.addEventListener('click', () => this.toggle());
-    mobileNextButton.addEventListener('click', () => this.next());
+    mobileFooterToggle.addEventListener('click', () => {
+      this.unlockAudio();
+      this.toggle();
+    });
+    mobileFooterNext.addEventListener('click', () => {
+      this.unlockAudio();
+      this.next();
+    });
+    mobileRestartButton.addEventListener('click', () => {
+      this.unlockAudio();
+      this.restart();
+    });
+    mobilePreviousButton.addEventListener('click', () => {
+      this.unlockAudio();
+      this.previous();
+    });
+    mobileToggleButton.addEventListener('click', () => {
+      this.unlockAudio();
+      this.toggle();
+    });
+    mobileNextButton.addEventListener('click', () => {
+      this.unlockAudio();
+      this.next();
+    });
     mobileOpenButton.addEventListener('click', () => this.openMobileNowPlaying());
     mobileFooter.addEventListener('click', (event) => {
       if (
@@ -537,11 +573,56 @@ class Player {
     this.renderState();
   }
 
+  private hasSource(audio: HTMLAudioElement): boolean {
+    const src = audio.getAttribute('src');
+    return Boolean(src) && src !== SILENT_WAV_URI;
+  }
+
+  /** Stop using an element for the silent gesture-unlock clip. */
+  private clearUnlockSource(audio: HTMLAudioElement): void {
+    if (!this.unlocking.has(audio)) return;
+    this.unlocking.delete(audio);
+    if (audio.getAttribute('src') === SILENT_WAV_URI) {
+      audio.pause();
+      audio.removeAttribute('src');
+      audio.load();
+    }
+  }
+
+  /**
+   * Unlock both audio elements during a user gesture so later async playback
+   * and preloaded next-track transitions are allowed by strict browsers
+   * (notably WebKit/Safari). Safe to call repeatedly.
+   */
+  unlockAudio(): void {
+    if (this.audioUnlocked) return;
+    this.audioUnlocked = true;
+    for (const audio of this.audios) {
+      if (this.hasSource(audio)) continue;
+      this.unlocking.add(audio);
+      audio.src = SILENT_WAV_URI;
+      const playback = audio.play();
+      if (!playback) {
+        this.unlocking.delete(audio);
+        continue;
+      }
+      const cleanup = (): void => {
+        if (audio.getAttribute('src') === SILENT_WAV_URI) {
+          audio.pause();
+          audio.removeAttribute('src');
+          audio.load();
+        }
+        this.unlocking.delete(audio);
+      };
+      void playback.then(cleanup, cleanup);
+    }
+  }
+
   /** True while the current element is playing or about to start playing. */
   hasActivePlayback(): boolean {
     return (
       this.config.nativeEnabled &&
-      Boolean(this.currentAudio.getAttribute('src')) &&
+      this.hasSource(this.currentAudio) &&
       (this.mode === 'playing' || this.mode === 'loading')
     );
   }
@@ -559,7 +640,7 @@ class Player {
     const audio = this.currentAudio;
     return (
       this.config.nativeEnabled &&
-      Boolean(audio.getAttribute('src')) &&
+      this.hasSource(audio) &&
       this.mode === 'playing' &&
       this.buffering &&
       audio.readyState < 3
@@ -683,7 +764,7 @@ class Player {
     }
 
     const audio = this.currentAudio;
-    if (!audio.getAttribute('src')) {
+    if (!this.hasSource(audio)) {
       this.restorePosition = Math.max(
         0,
         this.restorePosition - RESUME_REWIND_SECONDS,
@@ -1011,10 +1092,13 @@ class Player {
   }
 
   private bindAudio(slot: 0 | 1, audio: HTMLAudioElement): void {
+    const isUnlocking = (): boolean => this.unlocking.has(audio);
     audio.addEventListener('ended', () => {
+      if (isUnlocking()) return;
       if (slot === this.currentSlot) this.handleEnded();
     });
     audio.addEventListener('error', () => {
+      if (isUnlocking()) return;
       // Starting a new track clears the previous MediaError; a queued error
       // event from the aborted load is stale and must not skip the new track.
       if (
@@ -1026,45 +1110,54 @@ class Player {
       }
     });
     audio.addEventListener('timeupdate', () => {
+      if (isUnlocking()) return;
       if (slot !== this.currentSlot) return;
       this.renderProgress();
       this.updatePositionState();
     });
     audio.addEventListener('seeked', () => {
+      if (isUnlocking()) return;
       if (slot !== this.currentSlot) return;
       this.pendingSeek = null;
       this.renderProgress();
       this.updatePositionState(true);
     });
     audio.addEventListener('durationchange', () => {
+      if (isUnlocking()) return;
       if (slot !== this.currentSlot) return;
       this.renderProgress();
       this.updatePositionState(true);
     });
     audio.addEventListener('loadedmetadata', () => {
+      if (isUnlocking()) return;
       if (slot !== this.currentSlot) return;
       this.renderProgress();
       this.updatePositionState(true);
     });
     audio.addEventListener('waiting', () => {
+      if (isUnlocking()) return;
       if (slot !== this.currentSlot) return;
       this.buffering = true;
       this.renderState();
     });
     audio.addEventListener('stalled', () => {
+      if (isUnlocking()) return;
       if (slot !== this.currentSlot) return;
       this.buffering = true;
       this.renderState();
     });
     audio.addEventListener('canplay', () => {
+      if (isUnlocking()) return;
       if (slot !== this.currentSlot) return;
       this.buffering = false;
       this.renderState();
     });
     audio.addEventListener('playing', () => {
+      if (isUnlocking()) return;
       if (slot === this.currentSlot) this.handlePlaying();
     });
     audio.addEventListener('pause', () => {
+      if (isUnlocking()) return;
       if (slot !== this.currentSlot) return;
       if (this.mode !== 'playing' && this.mode !== 'loading') return;
       this.mode = 'paused';
@@ -1141,6 +1234,7 @@ class Player {
 
   private clearStandby(): void {
     const audio = this.standbyAudio;
+    this.unlocking.delete(audio);
     audio.pause();
     audio.removeAttribute('src');
     audio.load();
@@ -1211,6 +1305,7 @@ class Player {
     if (!item) return;
 
     const audio = this.currentAudio;
+    this.clearUnlockSource(audio);
     const generation = ++this.generation;
     this.mode = 'loading';
     this.error = null;
@@ -1381,7 +1476,7 @@ class Player {
     this.restorePosition = 0;
     const useStandby =
       this.preloadedUid === uid &&
-      Boolean(this.standbyAudio.getAttribute('src'));
+      this.hasSource(this.standbyAudio);
 
     if (useStandby) {
       const nextSlot = this.currentSlot === 0 ? 1 : 0;
@@ -1420,11 +1515,12 @@ class Player {
     }
     if (
       this.preloadedUid === next.uid &&
-      this.standbyAudio.getAttribute('src')
+      this.hasSource(this.standbyAudio)
     ) {
       return;
     }
     const audio = this.standbyAudio;
+    this.clearUnlockSource(audio);
     this.preloadedUid = next.uid;
     audio.src = this.streamUrl(next);
     audio.load();
@@ -2062,6 +2158,7 @@ class Player {
         ) {
           return;
         }
+        this.unlockAudio();
         this.selectItem(item.uid);
       });
       row.addEventListener('dragstart', (event) => {
