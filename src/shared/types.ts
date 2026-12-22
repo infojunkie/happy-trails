@@ -281,10 +281,8 @@ export interface LibraryStatus {
   error: string | null;
   /** True when a Synology DSM URL is configured, so users can sign in to play. */
   playbackEnabled: boolean;
-  /** True when the native HTML5 player can stream through this server. */
-  nativePlaybackEnabled: boolean;
-  /** True when the Audio Station handoff is available as a fallback. */
-  audioStationFallbackEnabled: boolean;
+  /** True when Audio Station handoff links/routes are enabled. */
+  audioStationLinkEnabled: boolean;
   /**
    * True when the player may hold a screen wake lock while it is playing. The
    * browser may still deny or release the lock (visible pages only).

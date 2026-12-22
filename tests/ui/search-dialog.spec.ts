@@ -31,6 +31,9 @@ test('desktop field opens the dialog with the applied query', async ({
     'composer:',
     'AND',
     '( )',
+    'Whole word',
+    '=word',
+    '="…"',
   ]) {
     await expect(summary).toContainText(text);
   }

@@ -113,7 +113,11 @@ function matchesNode(node: SearchNode, fields: TrackFields): boolean {
 
       const value = foldAlnum(node.value).trim();
       if (!value || CONTROL_CHARS.test(value)) return false;
-      return fields[node.field].includes(value);
+      const field = fields[node.field];
+      if (node.fullWord) {
+        return ` ${field} `.includes(` ${value} `);
+      }
+      return field.includes(value);
     }
     case 'and':
       return matchesNode(node.left, fields) && matchesNode(node.right, fields);

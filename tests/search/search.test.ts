@@ -82,6 +82,38 @@ test('parser understands fielded terms, phrases, operators, and parentheses', ()
     value: 'Miles Davis',
     quoted: true,
   });
+  assert.deepEqual(parseSearchQuery('=beatles'), {
+    kind: 'term',
+    field: 'all',
+    value: 'beatles',
+    quoted: false,
+    fullWord: true,
+  });
+  assert.deepEqual(parseSearchQuery('album:="abbey road"'), {
+    kind: 'term',
+    field: 'album',
+    value: 'abbey road',
+    quoted: true,
+    fullWord: true,
+  });
+  assert.deepEqual(parseSearchQuery('artist:=beatles AND =stones'), {
+    kind: 'and',
+    left: {
+      kind: 'term',
+      field: 'artist',
+      value: 'beatles',
+      quoted: false,
+      fullWord: true,
+    },
+    right: {
+      kind: 'term',
+      field: 'all',
+      value: 'stones',
+      quoted: false,
+      fullWord: true,
+    },
+  });
+  assert.equal(parseSearchQuery('NOT(=beatles)')?.kind, 'not');
   assert.deepEqual(parseSearchQuery('album_artist:miles'), {
     kind: 'term',
     field: 'albumartist',
@@ -399,6 +431,44 @@ test('Artists mode uses its own phrase fallback', () => {
   });
   assert.equal(quoted.total, 0);
   assert.equal(quoted.fallback, undefined);
+});
+
+test('equals operator matches whole words and bounded phrases', () => {
+  assert.deepEqual(
+    names(query({ q: 'album:=road' }).albums).sort(),
+    ['Abbey Road', 'Live At Abbey Road', 'Live at Abbey Road'],
+  );
+  // Substring matches still work when the operator is omitted.
+  assert.ok(query({ q: 'album:roa' }).total > 0);
+  assert.equal(query({ q: 'album:=roa' }).total, 0);
+  assert.equal(query({ q: 'album:="kind of blue"' }).total, 1);
+  assert.equal(query({ q: 'album:="kind of blu"' }).total, 0);
+  assert.equal(query({ q: 'artist:=beatles' }).total, 1);
+  assert.equal(query({ q: 'artist:=beatle' }).total, 0);
+  assert.equal(query({ q: 'artist:="the beatles"' }).total, 1);
+  assert.equal(query({ q: 'artist:="the beat"' }).total, 0);
+  assert.equal(query({ q: '=road' }).total, 3);
+  assert.equal(query({ q: '=roa' }).total, 0);
+  // Short whole words use the padded instr() path.
+  assert.equal(query({ q: 'artist:=i' }).total, 1);
+  assert.deepEqual(names(query({ q: 'artist:=i' }).albums), ['Corsica']);
+  assert.equal(query({ q: 'track:=guitar' }).total, 1);
+  assert.equal(query({ q: 'composer:=jobim' }).total, 1);
+  assert.equal(query({ q: 'composer:=jobi' }).total, 0);
+
+  const and = query({
+    q: 'album:=road AND artist:=beatles',
+  });
+  assert.equal(and.total, 1);
+  assert.deepEqual(names(and.albums), ['Abbey Road']);
+
+  const or = query({ q: 'album:=road OR artist:=miles' });
+  assert.equal(or.total, 4);
+  assert.ok(names(or.albums).includes('Kind of Blue'));
+
+  const not = query({ q: 'NOT(album:=road)' });
+  assert.ok(not.total > 0);
+  assert.ok(!names(not.albums).includes('Abbey Road'));
 });
 
 test('plain keyword lists are phrases; explicit AND stays independent', () => {

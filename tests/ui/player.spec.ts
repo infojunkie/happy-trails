@@ -1344,6 +1344,14 @@ test('format errors appear in the header with the Audio Station link', async ({
   page,
 }) => {
   await signIn(page);
+  const status = (await (
+    await page.request.get('/api/status')
+  ).json()) as Record<string, unknown>;
+  await page.route('**/api/status', (route) =>
+    route.fulfill({
+      json: { ...status, audioStationLinkEnabled: true },
+    }),
+  );
   await routeAudio(page);
   await page.goto(`/?q=${encodeURIComponent('album:"abbey road"')}`);
   await albumCard(page, 'Abbey Road').first().locator('.album-play').click();
@@ -1437,50 +1445,42 @@ test('player state survives a reload; a restored queue waits for sign-in', async
   await expect(page.locator('#player-queue-count')).toHaveText('5');
 });
 
-test('play controls adapt to native and Audio Station settings', async ({
+test('Audio Station links are hidden by default and enabled by the flag', async ({
   page,
 }) => {
   await signIn(page);
   const status = (await (
     await page.request.get('/api/status')
   ).json()) as Record<string, unknown>;
+  expect(status.audioStationLinkEnabled).toBe(false);
 
-  await page.route('**/api/status', (route) =>
-    route.fulfill({
-      json: {
-        ...status,
-        nativePlaybackEnabled: false,
-        audioStationFallbackEnabled: true,
-      },
-    }),
-  );
   await page.goto(`/?q=${encodeURIComponent('album:"abbey road"')}`);
   const card = albumCard(page, 'Abbey Road').first();
   await expect(card).toBeVisible();
   const play = card.locator('.album-play');
-  await expect(play).toContainText('Play in Audio Station');
-  await expect(play).toHaveAttribute('href', /^\/play\//);
+  await expect(play).toContainText('Play');
+  await expect(play).toHaveAttribute('title', 'Play Abbey Road');
   await expect(page.locator('#player')).toBeHidden();
-
-  // Native Play replaces the handoff and hides the dialog fallback.
-  await page.unroute('**/api/status');
-  await page.route('**/api/status', (route) =>
-    route.fulfill({
-      json: {
-        ...status,
-        nativePlaybackEnabled: true,
-        audioStationFallbackEnabled: false,
-      },
-    }),
-  );
-  await page.reload();
-  await expect(card).toBeVisible();
-  await expect(card.locator('.album-play')).toContainText('Play');
   await card.locator('.album-title').click();
   await expect(page.locator('#album-dialog .dialog-play')).toContainText(
     'Play',
   );
   await expect(page.locator('#album-dialog .dialog-fallback')).toHaveCount(0);
+
+  await page.unroute('**/api/status');
+  await page.route('**/api/status', (route) =>
+    route.fulfill({
+      json: { ...status, audioStationLinkEnabled: true },
+    }),
+  );
+  await page.goto(`/?q=${encodeURIComponent('album:"abbey road"')}`);
+  await expect(card).toBeVisible();
+  await expect(card.locator('.album-play')).toHaveAttribute(
+    'title',
+    /Ctrl\/Cmd-click for Audio Station/,
+  );
+  await card.locator('.album-title').click();
+  await expect(page.locator('#album-dialog .dialog-fallback')).toBeVisible();
 });
 
 test('the player holds a screen wake lock while playing', async ({ page }) => {

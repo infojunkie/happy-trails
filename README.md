@@ -133,7 +133,7 @@ design and current status.
   (the restored queue
   appears after sign-in). Tracks whose format the browser cannot decode are
   marked with an unsupported-format warning and can use the Audio Station
-  fallback. Playback failures appear in the sticky header error banner and stop
+  fallback when `AUDIO_STATION_LINK_ENABLED` is on. Playback failures appear in the sticky header error banner and stop
   on the failed track instead of skipping ahead; an unreachable server is
   reported as a connection error. Clicking the album-dialog cover or the
   player-footer cover opens a
@@ -232,7 +232,10 @@ design and current status.
 - Fielded search syntax: `album:"abbey road" artist:beatles`,
   `track:"come together"`, `genre:"Jazz" region:"Brazil"`, `composer:jobim`,
   `serie:"Rock Candy"`, `source:"Bonus Tracks"`, combined with `AND`, `OR`,
-  `NOT(...)`, implicit AND, and parentheses. `NOT(...)` excludes a
+  `NOT(...)`, implicit AND, and parentheses. Prefix a value with `=` for a
+  whole-word match (`=road`, `="abbey road"`, `artist:=beatles`,
+  `album:="abbey road"`); it composes with `AND`/`OR`/`NOT` and does not
+  match substrings inside longer words. `NOT(...)` excludes a
   parenthesized expression and requires the parentheses, so a literal word
   `NOT` stays searchable. Quoted values are matched as contiguous
   phrases. A query made only of plain keywords is treated as one phrase; use
@@ -240,7 +243,7 @@ design and current status.
   opens a collapsible **Help** dialog with **Keyboard shortcuts**, **Search
   syntax**, and **About Happy Trails** sections, including clickable examples,
   the package version with the index schema version (for example
-  `4.19.0 · schema 19`), package author/contributor links, and a
+  `4.19.0 · schema 20`), package author/contributor links, and a
   bug/feedback link.
 - Recent searches: the search dialog remembers the last
   `SEARCH_HISTORY_LIMIT` explicit searches (default 50) in the browser's
@@ -303,12 +306,12 @@ design and current status.
   **Booklet**), labelled with the filename minus its extension. The server
   lists the folder through Synology FileStation and streams each PDF to the
   browser, which opens it with its normal PDF viewer.
-- Sign in with your own Synology account, then **Play** hands an album to
-  Audio Station: the server replaces the Audio Station web-player queue with
-  the album's tracks and opens Audio Station. Each track row also has a small
-  blue play control that queues just that track. No audio player lives in this
-  app. Play controls are always visible; when signed out, clicking one opens
-  the sign-in dialog and continues to playback after a successful login.
+- Sign in with your own Synology account, then **Play** streams albums and
+  tracks in the in-app footer player. When `AUDIO_STATION_LINK_ENABLED=true`,
+  the Audio Station handoff is also available (modifier/middle-click Play,
+  the album dialog link, error fallback, and `/play` routes). Play controls
+  are always visible; when signed out, clicking one opens the sign-in dialog
+  and continues to playback after a successful login.
 - Shareable URL state. Searches and filters stay in the query string
   (`?q=genre%3A%22Jazz%22+region%3A%22France%22&sort=artist&order=asc&view=tracks`);
   an open album is `/album/<key>` and a playlist detail is `/playlist/<key>`.
@@ -655,9 +658,8 @@ All variables are optional; see [`.env.example`](.env.example).
 | `TRACK_TABLE` | `track` | Table used to map a music path to an AudioStation cover id. |
 | `INDEX_DB_DIR` | `$TMPDIR/happy-trails-index` | Directory for the on-disk SQLite search index. The index is stored as `happy-trails-index.sqlite` and reused across restarts while its fingerprint and build signature are current. Must be writable and on a local filesystem; use a dedicated directory per running instance. Set to `:memory:` to keep the index in RAM (rebuilt every start). See [Index storage](#index-storage). |
 | `INDEX_BUILD_LOG_FILE` | `INDEX_DB_DIR/happy-trails-index-build.log` | Append-only JSONL diagnostics for index builds: trigger/restore reason, query and SQLite phase timings, row counts, FTS rebuild times, memory/CPU/disk snapshots, and errors. Contains no library contents or credentials. |
-| `DSM_URL` | — | Synology DSM base URL; required for user sign-in, native streaming, and album covers. Falls back to `DSADDR`. |
-| `NATIVE_PLAYBACK_ENABLED` | `true` | Expose `GET /api/stream/:id` for the native player. Requires `DSM_URL`. Set to `false` to use the Audio Station handoff only. |
-| `AUDIO_STATION_FALLBACK_ENABLED` | `true` | Keep the Audio Station handoff available as a fallback. Also requires a resolved `DSM_FRONTEND_URL` (or `DSM_URL`). |
+| `DSM_URL` | — | Synology DSM base URL; required for user sign-in, in-app playback, and album covers. Falls back to `DSADDR`. |
+| `AUDIO_STATION_LINK_ENABLED` | `false` | Enable Audio Station handoff links: modifier/middle-click on Play links, the album dialog's secondary Audio Station link, the error fallback link, and the `/play` routes. Requires a resolved `DSM_FRONTEND_URL` (or `DSM_URL`). The legacy `AUDIO_STATION_FALLBACK_ENABLED` name is accepted when this variable is unset. |
 | `SCREEN_WAKE_LOCK_ENABLED` | `true` | Keep the screen awake while the native player is playing. Uses the browser Screen Wake Lock API; best-effort and only while the page is visible. Set to `false` to disable. |
 | `DSM_FRONTEND_URL` | value of `DSM_URL` | Synology DSM frontend URL for playback redirection. A full http(s) URL is used verbatim; empty falls back to `DSM_URL` / `DSADDR`. Otherwise use `:port` to keep the host the browser used and change only the port (for example `:5001`); path rewriting is not supported. With `:port`, the host must match `DSM_FRONTEND_ALLOWED_ORIGINS`. |
 | `DSM_FRONTEND_ALLOWED_ORIGINS` | — | Comma-separated exact origins the app is served from (`scheme://host[:port]`, no path), for example `https://mediatheque.example:8443,https://nas-local:8443`. Required when `DSM_FRONTEND_URL` is `:port`. A request whose `Host` (or `X-Forwarded-Host`, for proxies that rewrite it) matches an entry uses that origin; any other host disables the redirect. The entry's scheme is also used for the redirect, so list the scheme DSM is served under (normally the same as the app). `Origin` and `Referer` are never trusted for this. |
@@ -1202,13 +1204,12 @@ returns `401` without a session. Album and playlist Play start their paged
 queues from the first track. A track Play starts the same queue from the
 clicked track (fetching its page when it is beyond the first page) and always
 starts playing.
+When `AUDIO_STATION_LINK_ENABLED=true` and a frontend target is configured,
 Ctrl/Cmd-click (or a middle-click) on a Play link opens the Audio Station
 handoff instead. The album dialog also shows a secondary **Audio Station** link
-when the fallback is enabled, and an unplayable track's error state links to
-it.
-
-The Audio Station handoff below remains available as a fallback when
-`AUDIO_STATION_FALLBACK_ENABLED` is true and a frontend target is configured.
+and an unplayable track's error state links to it. Audio Station links are
+disabled by default (`AUDIO_STATION_LINK_ENABLED=false`), and the `/play`
+routes return `503` while disabled.
 
 Users sign in with their own DSM account from the app's header. The browser
 posts the username and password to `POST /api/session/login`; the server
@@ -1316,7 +1317,7 @@ not Apple Safari; real Safari/iOS behavior still needs a device or cloud-browser
 check.
 
 - API tests start the real Express app via `createApp()` with an injected fixture index.
-- Stream tests cover native playback auth, `Range`/`HEAD` forwarding, MIME normalization, missing tracks, unsupported ranges, disabled playback, and DSM failure mapping.
+- Stream tests cover native playback auth, `Range`/`HEAD` forwarding, MIME normalization, missing tracks, unsupported ranges, and DSM failure mapping.
 - Search tests cover bare and fielded terms, quoted phrases, `AND`/`OR`/`NOT`, parentheses, aliases, accent folding, composer search, genre/region modes, combinations, the album and track indexes, `track:`-in-Albums matching, and file-backed index creation/cleanup plus the worker handoff (`persist`/`open`).
 - Artwork tests cover the `/volumeN/share` to `/share` path conversion used by FileStation.
 - UI tests use a fixture server with expanded sample data, so facet counts, artist punctuation, composer links, Play controls and sign-in continuation, album PDF pill visibility, recent-search recall and limits, the Albums/Tracks/Playlists/Pins switch, compact track rows, playlist lists/details/paging/Play, pinned playlist sections, Pins grid/album/artist/genre actions, and smart-query click-through, Back/Forward search/mode/dialog restoration, help popups, the full-screen Cover Flow slideshow (auto-advance, lazy page loading, looping, dialog pause/resume, and exit-stops), and the sticky error banner are checked against stable data. The player tests cover album and track-started album queues, transport controls, seeking, queue reorder/removal, volume/mute, keyboard shortcuts, unsupported-format warnings, reload persistence, playback continuing while album dialogs open, and Play all in both modes including page-size-based refills after the visible query changes.
@@ -1342,7 +1343,7 @@ Package metadata for Help → **About Happy Trails**, read from the repository's
 {
   "name": "happy-trails",
   "version": "4.4.0",
-  "schemaVersion": 19,
+  "schemaVersion": 20,
   "description": "Browse the Synology mediaserver music library.",
   "author": { "name": "Karim Ratib", "url": "https://karimratib.me/" },
   "contributors": [
@@ -1366,7 +1367,9 @@ window. `coverflowIntervalMs` is the full-screen Cover Flow album duration.
 `lastChangeReasons` lists why the most recent rebuild was triggered, and
 `allowlistWarnings` lists missing allowlist files.
 `playbackEnabled` is true when a DSM URL is
-configured, i.e. when users can sign in and use the Play links.
+configured, i.e. when users can sign in and use the native Play controls.
+`audioStationLinkEnabled` reports whether the optional Audio Station handoff
+links/routes are enabled (`AUDIO_STATION_LINK_ENABLED`, off by default).
 `screenWakeLockEnabled` controls whether the native player may hold a screen
 wake lock while it is playing. `authenticated` and `account` report whether
 this request carries a valid session; the frontend uses them as its session
@@ -1388,8 +1391,7 @@ watchdog. Status polling does not renew the session.
   "coverflowIntervalMs": 6000,
   "error": null,
   "playbackEnabled": true,
-  "nativePlaybackEnabled": true,
-  "audioStationFallbackEnabled": true,
+  "audioStationLinkEnabled": false,
   "screenWakeLockEnabled": true,
   "authenticated": true,
   "account": "alice"
@@ -1498,6 +1500,13 @@ matches the entire query, tracks matching at least one positive query term are
 marked as matching so the contributing tracks are shown instead of an empty
 list; terms under `NOT(...)` are not counted as contributors.
 
+Prefix a term value with `=` to require complete folded words rather than a
+substring: `=road`, `="abbey road"`, `artist:=beatles`,
+`album:="abbey road"`, `track:=guitar`. A quoted phrase must match complete
+adjacent words, and the operator works with fields, parentheses, and
+`AND`/`OR`/`NOT(...)`. The operator has no effect on fields that are already
+exact (`albumartist:`, `genre:`, `region:`, `serie:`).
+
 | Field | Matches |
 | --- | --- |
 | `album` | Merged album title and all raw source titles. |
@@ -1536,6 +1545,8 @@ separators.
 
 ```text
 album:"abbey road"
+album:="abbey road"
+artist:=beatles
 artist:beatles OR artist:stones
 albumartist:"Miles Davis"
 genre:"Jazz" region:"Brazil"
@@ -1880,8 +1891,7 @@ song id (`music_<track.id>`) and proxies `AudioStation/stream.cgi`. `Range` and
 `If-Range` are forwarded and `206`/`Content-Range`/`Accept-Ranges` are passed
 back, so seeking works. Unknown tracks return `404`, an unsigned session `401`,
 an out-of-range request `416`, and a DSM failure `502`. Responses are
-`Cache-Control: private, max-age=3600`. The endpoint is unavailable (`503`) when
-`NATIVE_PLAYBACK_ENABLED=false`.
+`Cache-Control: private, max-age=3600`.
 
 ### `GET /album/:key` and `GET /playlist/:key`
 
@@ -1894,8 +1904,10 @@ dialog or playlist detail from the path; see [Social cards](#social-cards).
 
 ### `GET /play/:key`
 
-The Audio Station fallback target for album Play links; it is an HTML/redirect
-endpoint rather than JSON. If the browser has no signed-in DSM session, it redirects to
+The Audio Station handoff target for album Play links; it is an HTML/redirect
+endpoint rather than JSON. It returns `503` unless
+`AUDIO_STATION_LINK_ENABLED=true` and a frontend target is configured. If the
+browser has no signed-in DSM session, it redirects to
 `/?login=1&play=…` (plus `playQuery=…` when filtering is active) so the app can
 show the sign-in dialog. Otherwise it queues the album in Audio Station using
 that user's session (replacing the web-player queue) and redirects `303` to the
@@ -1906,9 +1918,11 @@ changes playback state and is meant to be opened in a browser tab.
 
 ### `GET /play/track/:id`
 
-The Audio Station fallback target for per-track Play controls. `id` is the
-track's `music.id`. It follows the same sign-in and redirect flow as the album
-Play endpoint, but queues only that track in Audio Station. Signed-out requests redirect to
+The Audio Station handoff target for per-track Play controls. `id` is the
+track's `music.id`. It returns `503` unless `AUDIO_STATION_LINK_ENABLED=true`
+and a frontend target is configured, and follows the same sign-in and redirect
+flow as the album Play endpoint, but queues only that track in Audio Station.
+Signed-out requests redirect to
 `/?login=1&playTrack=…`; invalid ids show an HTML `400` page, and playback
 failures show the standard HTML error page. This route changes playback state.
 

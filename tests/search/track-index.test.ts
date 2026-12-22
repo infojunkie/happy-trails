@@ -116,6 +116,28 @@ test('unquoted track phrases fall back to all-words AND when the phrase has no h
   assert.equal(quoted.fallback, undefined);
 });
 
+test('equals operator matches whole words in Tracks mode', () => {
+  assert.deepEqual(titles(tracks('track:=guitar').tracks), [
+    'While My Guitar Gently Weeps',
+  ]);
+  assert.equal(tracks('track:=guita').total, 0);
+  assert.equal(tracks('composer:=jobim').total, 8);
+  assert.equal(tracks('composer:=jobi').total, 0);
+  assert.equal(tracks('artist:=beatles').tracks.every((track) => track.album === 'Abbey Road'), true);
+  assert.equal(tracks('artist:=beatle').total, 0);
+  assert.equal(tracks('album:="kind of blue"').total, 5);
+  assert.equal(tracks('album:="kind of blu"').total, 0);
+
+  const boolean = tracks('track:=guitar OR album:="kind of blue"');
+  assert.equal(boolean.total, 6);
+  assert.ok(titles(boolean.tracks).includes('While My Guitar Gently Weeps'));
+  assert.ok(titles(boolean.tracks).includes('So What'));
+  assert.equal(
+    tracks('artist:=beatles NOT(composer:=harrison)').total,
+    16,
+  );
+});
+
 test('fielded track search targets the right per-track field', () => {
   assert.deepEqual(titles(tracks('track:"guitar"').tracks), [
     'While My Guitar Gently Weeps',

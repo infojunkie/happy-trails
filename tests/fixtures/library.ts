@@ -514,8 +514,7 @@ export interface FixtureOptions {
   loginError?: Error | null;
   playbackUrl?: string | null;
   playbackError?: Error | null;
-  nativePlaybackEnabled?: boolean;
-  audioStationFallbackEnabled?: boolean;
+  audioStationLinkEnabled?: boolean;
   screenWakeLockEnabled?: boolean;
   /** Raw bytes returned by the fake native stream endpoint, or null for 404. */
   audioStream?: Buffer | null;
@@ -623,11 +622,9 @@ export async function createFixtureContext(
     searchHistoryLimit: options.searchHistoryLimit ?? 50,
     error: options.ready === false ? 'Fixture library is unavailable' : null,
     playbackEnabled: options.authEnabled ?? true,
-    nativePlaybackEnabled:
-      options.nativePlaybackEnabled ?? (options.authEnabled ?? true),
-    audioStationFallbackEnabled:
-      options.audioStationFallbackEnabled ??
-      (options.playbackUrl === undefined ? true : options.playbackUrl !== null),
+    audioStationLinkEnabled:
+      (options.audioStationLinkEnabled ?? false) &&
+      options.playbackUrl !== null,
     screenWakeLockEnabled: options.screenWakeLockEnabled ?? true,
   };
 
@@ -940,7 +937,7 @@ export async function createFixtureContext(
     userSessions,
     playback: {
       enabled:
-        (options.audioStationFallbackEnabled ?? true) &&
+        (options.audioStationLinkEnabled ?? false) &&
         playbackUrl !== null,
       audioStationUrlFor: (origin) => {
         playbackOrigins.push(origin);
@@ -1017,8 +1014,6 @@ export async function createFixtureContext(
       maxPageSize: 200,
       dsmUrl: authEnabled ? 'https://dsm.example' : null,
       dsmFrontendAllowedOrigins: options.allowedFrontendOrigins ?? [],
-      nativePlaybackEnabled:
-        options.nativePlaybackEnabled ?? (options.authEnabled ?? true),
       publicBaseUrl: options.publicBaseUrl ?? null,
       trustProxy: options.trustProxy ?? false,
     },

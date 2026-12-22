@@ -28,20 +28,20 @@ export class PlaybackUnavailableError extends Error {
 export class PlaybackService {
   constructor() {
     console.log(
-      config.nativePlaybackEnabled
+      config.dsmUrl
         ? '[playback] native streaming enabled'
-        : '[playback] native streaming disabled (NATIVE_PLAYBACK_ENABLED=false or DSM_URL is not configured)',
+        : '[playback] native streaming disabled (DSM_URL is not configured)',
     );
     console.log(
       this.enabled
-        ? '[playback] Audio Station fallback enabled'
-        : '[playback] Audio Station fallback disabled',
+        ? '[playback] Audio Station links enabled'
+        : '[playback] Audio Station links disabled',
     );
   }
 
-  /** Whether the Audio Station handoff is offered as a fallback. */
+  /** Whether the Audio Station handoff links are enabled. */
   get enabled(): boolean {
-    return config.audioStationFallbackEnabled;
+    return config.audioStationLinkEnabled;
   }
 
   /**

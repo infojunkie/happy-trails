@@ -104,11 +104,11 @@ CREATE TABLE albums (
   latest      TEXT,                   -- MAX(music.date), ISO-like text
   cover_path  TEXT,                   -- representative file path
   track_only    INTEGER NOT NULL,       -- 1 = every track is in a loose folder
-  search_text TEXT NOT NULL,          -- folded album + artist + sources + guests
-  search_album TEXT NOT NULL,         -- folded album title + source titles
-  search_artist TEXT NOT NULL,        -- folded album, parsed, and track artists
-  search_source TEXT NOT NULL,        -- folded raw source titles
-  search_composer TEXT NOT NULL,      -- folded composer tags
+  search_text TEXT NOT NULL,          -- space-padded folded album + artist + sources + guests
+  search_album TEXT NOT NULL,         -- space-padded folded album title + source titles
+  search_artist TEXT NOT NULL,        -- space-padded folded album, parsed, and track artists
+  search_source TEXT NOT NULL,        -- space-padded folded raw source titles
+  search_composer TEXT NOT NULL,      -- space-padded folded composer tags
   album_rank  INTEGER NOT NULL,       -- Intl.Collator rank for album
   artist_rank INTEGER NOT NULL,       -- Intl.Collator rank for artist
   key_rank    INTEGER NOT NULL        -- Intl.Collator rank for key
@@ -202,10 +202,10 @@ CREATE TABLE tracks (
   region_names    TEXT NOT NULL,         -- JSON array of this track's regions
   track_series_names TEXT NOT NULL,      -- TRACKS_FOLDERS series names
   track_series_keys  TEXT NOT NULL,      -- folded track-series lookup keys
-  search_title    TEXT NOT NULL,
-  search_artist   TEXT NOT NULL,         -- folded track artist + album artist
-  search_source   TEXT NOT NULL,
-  search_composer TEXT NOT NULL,
+  search_title    TEXT NOT NULL,         -- space-padded folded track title
+  search_artist   TEXT NOT NULL,         -- space-padded folded track artist + album artist
+  search_source   TEXT NOT NULL,         -- space-padded folded raw source title
+  search_composer TEXT NOT NULL,         -- space-padded folded composer tags
   artist_rank     INTEGER NOT NULL,      -- visible artist, for sorting
   album_rank      INTEGER NOT NULL       -- copied from albums
 ) STRICT;
@@ -339,6 +339,14 @@ The match string includes a field column, for example
 `instr(a.search_album, ?) > 0`. Boolean `AND`/`OR`/parentheses are composed at
 the SQL level from these leaves.
 
+Non-empty folded search columns are stored with one leading and one trailing
+space. This costs only two characters per populated column but puts boundary
+trigrams in the existing trigram FTS index. The `=` whole-word operator
+(`=word`, `="two words"`, `album:="abbey road"`) queries the same FTS phrase
+with matching outer spaces (`search_album : " abbey road "`); short terms use
+`instr(paddedColumn, ' word ') > 0`. No extra index or per-row post-filter is
+needed. Normal substring queries are unchanged.
+
 Both paths use the same `foldAlnum()` output that was written to the index:
 NFKD, combining-mark removal, lowercasing, explicit mappings for Latin letters
 that NFKD leaves alone (`ø`, `æ`, `œ`, `ß`, `ł`, …), and removal of every
@@ -391,6 +399,13 @@ all-field terms for each keyword and reports `fallback: 'all-words'` in the
 result/API response. Explicit quotes, fielded/boolean expressions, and single
 keywords have no fallback; the album-dialog JavaScript matcher and Pins use the
 same phrase-then-AND rule for their own result sets.
+
+A term prefixed with `=` sets `fullWord` on the AST node. The album and track
+SQL builders pad the folded term with spaces for both FTS and short-`instr`
+paths, and the album-dialog JavaScript matcher checks the same space-bounded
+form in its folded field strings. `AND`/`OR`/`NOT(...)` compose these leaves
+normally; exact fields (`albumartist:`, `genre:`, `region:`, `serie:`)
+already use exact keys and ignore the flag.
 
 ### Genre, region, and series terms
 
@@ -540,9 +555,9 @@ matching would make the query total larger than the facet count.
    list/value in `TRIGGER_SQL`, the bulk `INSERT` statement, and the bound
    values. Bump `schema_version` and `PRAGMA user_version`.
 3. **Build**: in the per-album and/or per-track loop, compute
-   `const searchField = foldAlnum(values.join(' '))` and insert it. Include
-   the raw values in the mode's `all` text if bare terms should match the field
-   too.
+   `const searchField = padSearchColumn(foldAlnum(values.join(' ')))` and
+   insert it. Include the raw values in the mode's `all` text if bare terms
+   should match the field too.
 4. **Track filter**: `TrackFields` is `Record<SearchField, string>`, so
    TypeScript forces a value. Add `field: foldAlnum(...)` in `trackFields()`;
    `matchesNode()` then uses the normal substring path automatically.

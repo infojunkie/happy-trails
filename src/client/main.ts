@@ -171,8 +171,7 @@ interface State {
   /** Recent searches kept in localStorage; 0 disables history. */
   searchHistoryLimit: number;
   playbackEnabled: boolean;
-  nativePlaybackEnabled: boolean;
-  audioStationFallbackEnabled: boolean;
+  audioStationLinkEnabled: boolean;
   screenWakeLockEnabled: boolean;
   session: SessionResponse;
   pendingPlayUrl: string | null;
@@ -231,8 +230,7 @@ const state: State = {
   coverflowIntervalMs: 6_000,
   searchHistoryLimit: 50,
   playbackEnabled: false,
-  nativePlaybackEnabled: false,
-  audioStationFallbackEnabled: false,
+  audioStationLinkEnabled: false,
   screenWakeLockEnabled: false,
   session: { authenticated: false, account: null },
   pendingPlayUrl: null,
@@ -1389,9 +1387,8 @@ async function pollStatus(): Promise<void> {
     state.libraryReady = status.ready;
     state.serverVersion = status.libraryVersion;
     state.libraryRefreshing = status.refreshing;
-    state.nativePlaybackEnabled = status.nativePlaybackEnabled === true;
-    state.audioStationFallbackEnabled =
-      status.audioStationFallbackEnabled === true;
+    state.playbackEnabled = status.playbackEnabled === true;
+    state.audioStationLinkEnabled = status.audioStationLinkEnabled === true;
     state.screenWakeLockEnabled = status.screenWakeLockEnabled === true;
     state.pageSize = status.pageSize;
     state.searchHistoryLimit = status.searchHistoryLimit;
@@ -1912,8 +1909,8 @@ function syncPlayerConfig(): void {
     deferPlayerSignOut && player.hasActivePlayback();
   if (deferPlayerSignOut && !keepPlaying) deferPlayerSignOut = false;
   player.configure({
-    nativeEnabled: state.nativePlaybackEnabled,
-    fallbackEnabled: state.audioStationFallbackEnabled,
+    nativeEnabled: state.playbackEnabled,
+    audioStationLinkEnabled: state.audioStationLinkEnabled,
     screenWakeLockEnabled: state.screenWakeLockEnabled,
     signedIn: state.session.authenticated || keepPlaying,
     queueWindowSize: state.pageSize,
@@ -1939,7 +1936,7 @@ function syncPlayerConfig(): void {
       void openAlbumDialogByKey(albumKey);
     },
   });
-  if (!playerRestored && state.nativePlaybackEnabled) {
+  if (!playerRestored && state.playbackEnabled) {
     playerRestored = true;
     player.restore();
   }
@@ -1965,29 +1962,23 @@ function ensurePlayerAuthenticated(): boolean {
 }
 
 function playbackActionsAvailable(): boolean {
-  return (
-    state.playbackEnabled &&
-    (state.nativePlaybackEnabled || state.audioStationFallbackEnabled)
-  );
+  return state.playbackEnabled;
 }
 
 function playLinkTitle(what: string): string {
-  if (state.nativePlaybackEnabled && state.audioStationFallbackEnabled) {
+  if (state.audioStationLinkEnabled) {
     return `Play ${what} (Ctrl/Cmd-click for Audio Station)`;
   }
-  return state.nativePlaybackEnabled
-    ? `Play ${what}`
-    : `Play ${what} in Audio Station`;
+  return `Play ${what}`;
 }
 
 function playLinkLabel(): string {
-  return state.nativePlaybackEnabled ? 'Play' : 'Play in Audio Station';
+  return 'Play';
 }
 
 /** Track Play starts the surrounding queue from the clicked track. */
 function trackPlayTitle(title: string): string {
-  if (!state.nativePlaybackEnabled) return `Play ${title} in Audio Station`;
-  if (state.audioStationFallbackEnabled) {
+  if (state.audioStationLinkEnabled) {
     return `Play ${title} (Ctrl/Cmd-click for Audio Station)`;
   }
   return `Play ${title}`;
@@ -2093,7 +2084,7 @@ interface StartPagedQueueOptions {
 async function startPagedQueue(
   options: StartPagedQueueOptions,
 ): Promise<void> {
-  if (!state.nativePlaybackEnabled) return;
+  if (!state.playbackEnabled) return;
   const limit = Math.max(1, Math.floor(state.pageSize));
   const token = cancelPendingPlayAll();
   try {
@@ -2152,7 +2143,6 @@ function updatePlayAllButton(): void {
     state.searchMode === 'tracks' ? state.trackTotal : state.total;
   const visible =
     playbackActionsAvailable() &&
-    state.nativePlaybackEnabled &&
     count > 0 &&
     !resultsLoading;
   playAllButton.hidden = !visible;
@@ -2175,7 +2165,7 @@ async function playQueryAll(
   label: string,
 ): Promise<void> {
   if (playAllStarting) return;
-  if (!state.nativePlaybackEnabled) return;
+  if (!state.playbackEnabled) return;
 
   if (!state.session.authenticated) {
     state.pendingPlayAction = () => playQueryAll(query, mode, label);
@@ -2305,9 +2295,15 @@ function handlePlayLink(
 ): void {
   player.keepQueueOpen();
   if (event.defaultPrevented) return;
-  if (event.button !== 0) return;
-  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-  if (!state.nativePlaybackEnabled) return;
+  const modified =
+    event.metaKey || event.ctrlKey || event.shiftKey || event.altKey;
+  if (event.button !== 0 || modified) {
+    // Modifier/middle clicks are the Audio Station handoff only when enabled.
+    if (state.audioStationLinkEnabled) return;
+    event.preventDefault();
+    return;
+  }
+  if (!state.playbackEnabled) return;
 
   event.preventDefault();
   if (!state.session.authenticated) {
@@ -2762,10 +2758,8 @@ async function loadLibrary(): Promise<void> {
   try {
     const status = await api.status();
     renderStats(status);
-    state.playbackEnabled = status.playbackEnabled;
-    state.nativePlaybackEnabled = status.nativePlaybackEnabled === true;
-    state.audioStationFallbackEnabled =
-      status.audioStationFallbackEnabled === true;
+    state.playbackEnabled = status.playbackEnabled === true;
+    state.audioStationLinkEnabled = status.audioStationLinkEnabled === true;
     state.screenWakeLockEnabled = status.screenWakeLockEnabled === true;
     if (state.session === sessionAtRequest) {
       applyServerSession(
@@ -3118,7 +3112,7 @@ function renderArtistCard(artist: ArtistFacet): HTMLElement {
   open.addEventListener('click', () => openArtistSearch(artist.name));
 
   const tags = el('div', { class: 'album-genres tag-list' });
-  if (playbackActionsAvailable() && state.nativePlaybackEnabled) {
+  if (playbackActionsAvailable()) {
     const play = el(
       'button',
       {
@@ -3774,7 +3768,7 @@ function playlistCard(playlist: PlaylistSummary): HTMLElement {
     'article',
     { class: 'playlist-card' },
     open,
-    ...(playbackActionsAvailable() && state.nativePlaybackEnabled
+    ...(playbackActionsAvailable()
       ? [playlistPlayButton(playlist)]
       : []),
   );
@@ -4081,9 +4075,7 @@ function playlistTrackRow(
   index: number,
 ): HTMLElement {
   const canPlay =
-    track.musicId !== null &&
-    playbackActionsAvailable() &&
-    state.nativePlaybackEnabled;
+    track.musicId !== null && playbackActionsAvailable();
   const titleRow = el(
     'span',
     { class: 'track-title-row' },
@@ -4193,11 +4185,7 @@ function renderPlaylistDetail(): void {
   back.addEventListener('click', closePlaylistDetail);
 
   const actions: HTMLElement[] = [];
-  if (
-    playbackActionsAvailable() &&
-    state.nativePlaybackEnabled &&
-    state.playlistTotal > 0
-  ) {
+  if (playbackActionsAvailable() && state.playlistTotal > 0) {
     const play = el(
       'button',
       { class: 'play-all', type: 'button' },
@@ -4322,7 +4310,7 @@ async function playPlaylist(
   startRowIndex: number,
   trackId?: number,
 ): Promise<void> {
-  if (!state.nativePlaybackEnabled) return;
+  if (!state.playbackEnabled) return;
   if (!state.session.authenticated) {
     state.pendingPlayAction = () =>
       playPlaylist(playlist, startRowIndex, trackId);
@@ -4344,7 +4332,7 @@ async function playPlaylistFromCard(
   playlist: PlaylistSummary,
   button: HTMLButtonElement,
 ): Promise<void> {
-  if (!state.nativePlaybackEnabled) return;
+  if (!state.playbackEnabled) return;
   if (!state.session.authenticated) {
     state.pendingPlayAction = () => {
       void playPlaylistFromCard(playlist, button);
@@ -4438,7 +4426,7 @@ async function playPinQuery(
   pin: PinItem,
   button: HTMLButtonElement,
 ): Promise<void> {
-  if (!state.nativePlaybackEnabled || !pin.query) return;
+  if (!state.playbackEnabled || !pin.query) return;
   if (!state.session.authenticated) {
     state.pendingPlayAction = () => {
       void playPinQuery(pin, button);
@@ -4517,7 +4505,7 @@ function queryPinCard(pin: PinItem): HTMLElement {
   title.addEventListener('click', open);
 
   const tags = el('div', { class: 'album-genres tag-list' });
-  if (playbackActionsAvailable() && state.nativePlaybackEnabled) {
+  if (playbackActionsAvailable()) {
     const play = el(
       'button',
       {
@@ -5879,7 +5867,7 @@ function renderDialog(
     });
     actions.push(playLink);
 
-    if (state.nativePlaybackEnabled && state.audioStationFallbackEnabled) {
+    if (state.audioStationLinkEnabled) {
       actions.push(
         el(
           'a',
@@ -6793,6 +6781,12 @@ function bindEvents(): void {
   window.addEventListener('focus', () => {
     void pollStatus();
     refreshLiveModeIfDue();
+  });
+  document.addEventListener('auxclick', (event) => {
+    if (state.audioStationLinkEnabled) return;
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    if (target.closest('a[href^="/play/"]')) event.preventDefault();
   });
 
   loginForm.addEventListener('submit', (event) => {

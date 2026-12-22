@@ -6,10 +6,12 @@
  *   expression := andExpr (OR andExpr)*
  *   andExpr    := primary ((AND)? primary)*
  *   primary    := NOT '(' expression ')' | '(' expression ')' | term
- *   term       := [field ':'] (quoted | word)
+ *   term       := [field ':'] ['='] (quoted | word)
  *   quoted     := '"' ... '"'
  *
- * Bare terms search every indexed field. Values may contain punctuation; spaces
+ * Prefixing a value with `=` restricts a text term to whole-word boundaries
+ * (`=beatles`, `album:="abbey road"`). Bare terms search every indexed field.
+ * Values may contain punctuation; spaces
  * require quotes. A query consisting only of unquoted, fieldless keywords is
  * treated as one quoted phrase. Unknown field names are treated as ordinary
  * text so titles containing colons still work. A malformed expression is
@@ -30,6 +32,8 @@ export interface SearchTermNode {
   field: SearchField;
   value: string;
   quoted: boolean;
+  /** True for the `=` whole-word operator (single word or quoted phrase). */
+  fullWord?: true;
 }
 
 export interface SearchAndNode {
@@ -80,6 +84,7 @@ type Token =
       field: SearchField;
       value: string;
       quoted: boolean;
+      fullWord: boolean;
     }
   | { type: 'op'; op: 'AND' | 'OR' }
   | { type: 'not' }
@@ -140,6 +145,12 @@ function tokenize(input: string): Token[] | null {
       }
     }
 
+    let fullWord = false;
+    if (input[index] === '=') {
+      fullWord = true;
+      index += 1;
+    }
+
     let value = '';
     let quoted = false;
 
@@ -176,7 +187,7 @@ function tokenize(input: string): Token[] | null {
     const trimmed = value.trim();
     if (!trimmed) return null;
 
-    if (field === 'all' && !quoted) {
+    if (field === 'all' && !quoted && !fullWord) {
       const upper = trimmed.toUpperCase();
       if (upper === 'AND' || upper === 'OR') {
         tokens.push({ type: 'op', op: upper });
@@ -193,6 +204,7 @@ function tokenize(input: string): Token[] | null {
       field,
       value: quoted ? value : trimmed,
       quoted,
+      fullWord,
     });
   }
 
@@ -285,6 +297,7 @@ class Parser {
         field: token.field,
         value: token.value,
         quoted: token.quoted,
+        ...(token.fullWord ? { fullWord: true as const } : {}),
       };
     }
 
@@ -337,7 +350,12 @@ export function parseSearchQueryDetailed(input: string): ParsedSearchQuery {
   const keywords: string[] = [];
   let keywordOnly = tokens.length > 0;
   for (const token of tokens) {
-    if (token.type !== 'term' || token.field !== 'all' || token.quoted) {
+    if (
+      token.type !== 'term' ||
+      token.field !== 'all' ||
+      token.quoted ||
+      token.fullWord
+    ) {
       keywordOnly = false;
       break;
     }

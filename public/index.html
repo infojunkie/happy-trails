@@ -129,7 +129,9 @@
         </button>
         <span id="search-syntax" class="visually-hidden">
           FIELDS: all, album, artist, albumartist, track, genre, region,
-          serie, source, composer — COMBINE: AND, OR, NOT, "…", ( ). A plain sequence of
+          serie, source, composer — COMBINE: AND, OR, NOT, "…", ( ) — WHOLE
+          WORD: =word, ="…" (for example artist:=beatles or album:="abbey
+          road"). A plain sequence of
           keywords searches all fields as one phrase. Use the Albums and
           Tracks buttons in the header to switch between album and track
           results.
@@ -616,6 +618,12 @@
               <code>"…"</code>
               <code>( )</code>
             </span>
+            <span class="search-operator-separator" aria-hidden="true">·</span>
+            <span class="search-operator-label">Whole word</span>
+            <span class="search-operator-codes">
+              <code>=word</code>
+              <code>="…"</code>
+            </span>
             <span id="search-history-hint" class="search-operator-hint" hidden>
               <span class="search-operator-separator" aria-hidden="true">·</span>
               <span class="search-operator-label">History</span>
@@ -710,9 +718,13 @@
               as independent terms combined with AND. Add a field prefix to
               narrow the search, quote field values that contain spaces or
               parentheses, and use AND or OR to combine terms independently.
-              Use the Albums / Tracks switch to search whole albums or
-              individual tracks. In Tracks mode, genre, region, and series
-              terms still match the album's tags.
+              Prefix a value with <code>=</code> to require a whole-word match
+              (<code>=word</code> or <code>="two words"</code>), optionally
+              with a field (<code>artist:=beatles</code>,
+              <code>album:="abbey road"</code>); it combines with AND, OR, and
+              NOT like any other term. Use the Albums / Tracks switch to
+              search whole albums or individual tracks. In Tracks mode, genre,
+              region, and series terms still match the album's tags.
             </p>
 
             <dl class="search-help-fields">
@@ -775,6 +787,14 @@
                 Quote <code>"abbey road"</code> to keep it phrase-only.
               </li>
               <li>
+                <code>=word</code> or <code>="two words"</code> requires
+                complete words rather than a substring (for example
+                <code>=road</code> does not match <code>roadhouse</code>).
+                Fielded forms are <code>artist:=beatles</code> and
+                <code>album:="abbey road"</code>; combine them with
+                <code>AND</code>, <code>OR</code>, and <code>NOT(...)</code>.
+              </li>
+              <li>
                 <code>AND</code> binds more tightly than <code>OR</code>;
                 parentheses group expressions.
               </li>
@@ -793,6 +813,22 @@
               >
                 <code>album:"abbey road"</code>
                 <span>quoted phrase in the album field</span>
+              </button>
+              <button
+                type="button"
+                class="syntax-example"
+                data-search-example='album:="abbey road"'
+              >
+                <code>album:="abbey road"</code>
+                <span>whole-word phrase in the album field</span>
+              </button>
+              <button
+                type="button"
+                class="syntax-example"
+                data-search-example="artist:=beatles"
+              >
+                <code>artist:=beatles</code>
+                <span>whole-word artist match</span>
               </button>
               <button
                 type="button"

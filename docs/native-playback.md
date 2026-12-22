@@ -11,8 +11,9 @@ playback, and Play all result sources). Stage 4 (polish and hardening) remains.
   metadata, and a replaceable play queue with reorder/delete.
 - Keep playback running while the user searches, filters, opens album dialogs,
   or otherwise interacts with the backend.
-- Keep the existing Audio Station handoff as an optional fallback for
-  unsupported formats and as an escape hatch.
+- Keep the existing Audio Station handoff as an optional, off-by-default
+  fallback for unsupported formats and as an escape hatch
+  (`AUDIO_STATION_LINK_ENABLED`).
 
 ## Decisions (2026-11-15)
 
@@ -25,7 +26,7 @@ playback, and Play all result sources). Stage 4 (polish and hardening) remains.
 | Persistence | Restore the queue/current item/position after a reload, paused. |
 | Crossfade | Not implemented. Use an instant switch between two preloaded `<audio>` elements. |
 | Screen wake lock | Automatic while playing, gated by `SCREEN_WAKE_LOCK_ENABLED`; released on pause/end/error/hide and re-acquired when visible. Best-effort. |
-| Audio Station fallback | Retained, gated by `AUDIO_STATION_FALLBACK_ENABLED` and the existing frontend target. |
+| Audio Station fallback | Retained as an optional handoff, gated by `AUDIO_STATION_LINK_ENABLED` (default `false`) and the existing frontend target. |
 | Unsupported formats | WMA is ignored for native playback. No transcoding or special-case detection; the generic error state can offer the Audio Station fallback. |
 
 ## Prototype findings (verified against the NAS on 2026-11-15)
@@ -69,7 +70,7 @@ the server maps it to `track.id` with the existing
 | FLAC | `audio/x-flac` | Plays in Chromium and Firefox; normalize to `audio/flac` for broader compatibility. |
 | MP3 | `audio/mpeg` | Plays. |
 | WAV | `audio/wav` | Plays. |
-| WMA | `audio/x-ms-wma` | Not supported natively; use the Audio Station fallback. |
+| WMA | `audio/x-ms-wma` | Not supported natively; use the Audio Station fallback when enabled. |
 
 Library composition at the time of the spike: 372,408 FLAC (90.8%), 37,525 MP3
 (9.1%), 311 WMA (0.08%), 1 WAV.
@@ -129,7 +130,6 @@ Requires a signed-in happy-trails session.
 | `404` | No playable file for this track. |
 | `416` | The requested range is beyond the end. |
 | `502` | DSM could not open the stream. |
-| `503` | Native playback is disabled. |
 
 Forwarded headers: `Content-Type` (with FLAC/WAV aliases normalized),
 `Content-Length`, `Content-Range`, `Accept-Ranges`, `Last-Modified`, `ETag`.
@@ -140,9 +140,11 @@ Responses use `Cache-Control: private, max-age=3600` and
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `NATIVE_PLAYBACK_ENABLED` | `true` | Enables the native player and `/api/stream`. Requires `DSM_URL`. |
-| `AUDIO_STATION_FALLBACK_ENABLED` | `true` | Keeps the Audio Station handoff available as a fallback. Also requires a resolved frontend target (`DSM_FRONTEND_URL` or `DSM_URL`). |
+| `AUDIO_STATION_LINK_ENABLED` | `false` | Enables Audio Station handoff links (modifier/middle-click Play, dialog/error links, and `/play` routes). Requires a resolved frontend target (`DSM_FRONTEND_URL` or `DSM_URL`). The legacy `AUDIO_STATION_FALLBACK_ENABLED` name is accepted when this variable is unset. |
 | `SCREEN_WAKE_LOCK_ENABLED` | `true` | Holds a screen wake lock while the player is playing. Best-effort: only while the page is visible, and browsers may deny or release the lock. |
+
+In-app playback is always available when `DSM_URL` is configured; there is no
+separate native-playback feature flag.
 
 The existing `DSM_FRONTEND_URL` / `DSM_FRONTEND_ALLOWED_ORIGINS` rules still
 apply to the fallback redirect.
@@ -156,8 +158,8 @@ apply to the fallback redirect.
 - `PlaybackService.openStream()` mapping `music.id` → `track.id`.
 - `GET|HEAD /api/stream/:musicId` with session auth, status mapping, streaming,
   abort-on-disconnect, and cache/proxy headers.
-- Tests: signed-out, invalid id, Range, HEAD, 416, missing track, disabled
-  native playback, DSM failure, MIME normalization.
+- Tests: signed-out, invalid id, Range, HEAD, 416, missing track, DSM failure,
+  MIME normalization.
 - Verified through the real app against the NAS: `206`, 1024 bytes,
   `audio/flac`, `Content-Range: bytes 0-1023/9193`.
 
@@ -170,7 +172,8 @@ apply to the fallback redirect.
   playback through the proxy in Chromium.
 - Existing play links are intercepted; signed-out clicks route through the
   login dialog first, then resume the pending action.
-- Modifier-click / middle-click still opens the Audio Station handoff.
+- Modifier-click / middle-click opens the Audio Station handoff when
+  `AUDIO_STATION_LINK_ENABLED=true`.
 - Login copy updated (streaming, not queueing in Audio Station).
 
 ### Stage 3 — Album playback and queue (done)

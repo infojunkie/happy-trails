@@ -91,7 +91,7 @@ let covers: RunningFixture;
 let artwork: RunningFixture;
 
 before(async () => {
-  main = await runFixture();
+  main = await runFixture({ audioStationLinkEnabled: true });
   covers = await runFixture({
     coverImages: new Map([
       [
@@ -142,8 +142,7 @@ test('GET /api/status exposes library and playback state', async () => {
   assert.equal(body.searchHistoryLimit, 50);
   assert.equal(body.error, null);
   assert.equal(body.playbackEnabled, true);
-  assert.equal(body.nativePlaybackEnabled, true);
-  assert.equal(body.audioStationFallbackEnabled, true);
+  assert.equal(body.audioStationLinkEnabled, true);
   assert.equal(body.screenWakeLockEnabled, true);
   assert.equal(body.authenticated, false);
   assert.equal(body.account, null);
@@ -310,12 +309,10 @@ test('session login is unavailable when DSM is not configured', async () => {
     assert.match(body.error, /not configured/i);
     const status = await json<{
       playbackEnabled: boolean;
-      nativePlaybackEnabled: boolean;
-      audioStationFallbackEnabled: boolean;
+      audioStationLinkEnabled: boolean;
     }>(fixture.server.baseUrl, '/api/status');
     assert.equal(status.body.playbackEnabled, false);
-    assert.equal(status.body.nativePlaybackEnabled, false);
-    assert.equal(status.body.audioStationFallbackEnabled, false);
+    assert.equal(status.body.audioStationLinkEnabled, false);
   } finally {
     await closeFixture(fixture);
   }
@@ -884,6 +881,50 @@ test('albumartist: targets parsed album artists and matches artist card counts',
   );
   assert.equal(wrongDialog.response.status, 200);
   assert.ok(wrongDialog.body.tracks.every((track) => !track.matches));
+});
+
+test('equals operator matches whole words through the API', async () => {
+  const whole = await albums(
+    main.server.baseUrl,
+    `/api/albums?q=${encodeURIComponent('album:=road')}`,
+  );
+  assert.equal(whole.total, 3);
+  assert.equal(whole.fallback, undefined);
+  assert.ok(whole.albums.some((album) => album.album === 'Abbey Road'));
+
+  const partial = await albums(
+    main.server.baseUrl,
+    `/api/albums?q=${encodeURIComponent('album:=roa')}`,
+  );
+  assert.equal(partial.total, 0);
+  assert.ok(
+    (
+      await albums(
+        main.server.baseUrl,
+        `/api/albums?q=${encodeURIComponent('album:roa')}`,
+      )
+    ).total > 0,
+  );
+
+  const boolean = await albums(
+    main.server.baseUrl,
+    `/api/albums?q=${encodeURIComponent('album:=road AND artist:=beatles')}`,
+  );
+  assert.equal(boolean.total, 1);
+  assert.equal(boolean.albums[0]?.album, 'Abbey Road');
+
+  const partialTracks = await trackSearch(
+    main.server.baseUrl,
+    `/api/tracks?q=${encodeURIComponent('composer:=jobi')}`,
+  );
+  assert.equal(partialTracks.total, 0);
+
+  const wholeTracks = await trackSearch(
+    main.server.baseUrl,
+    `/api/tracks?q=${encodeURIComponent('track:=guitar')}`,
+  );
+  assert.equal(wholeTracks.total, 1);
+  assert.equal(wholeTracks.tracks[0]?.title, 'While My Guitar Gently Weeps');
 });
 
 test('unquoted keyword phrases fall back to all-words AND with metadata', async () => {
@@ -1792,30 +1833,42 @@ test('GET /play/track/:id queues a single track', async () => {
   assert.ok(main.context.trackPlaybackCalls.includes(1));
 });
 
-test('the Audio Station fallback can be disabled independently', async () => {
-  const fixture = await runFixture({ audioStationFallbackEnabled: false });
+test('Audio Station links are off by default and can be enabled', async () => {
+  const fixture = await runFixture();
   try {
     const status = await json<{
-      nativePlaybackEnabled: boolean;
-      audioStationFallbackEnabled: boolean;
+      playbackEnabled: boolean;
+      audioStationLinkEnabled: boolean;
     }>(fixture.server.baseUrl, '/api/status');
-    assert.equal(status.body.nativePlaybackEnabled, true);
-    assert.equal(status.body.audioStationFallbackEnabled, false);
+    assert.equal(status.body.playbackEnabled, true);
+    assert.equal(status.body.audioStationLinkEnabled, false);
 
     const abbey = await findAlbum(fixture.server.baseUrl, 'Abbey Road');
-    const response = await fetch(
+    const albumLink = await fetch(
       `${fixture.server.baseUrl}/play/${encodeURIComponent(abbey.key)}`,
       { redirect: 'manual' },
     );
-    assert.equal(response.status, 503);
-    assert.match(await response.text(), /Playback unavailable/);
+    assert.equal(albumLink.status, 503);
+    const albumBody = await albumLink.text();
+    assert.match(albumBody, /Playback unavailable/);
+    assert.match(albumBody, /Audio Station links are disabled/);
+
+    const trackLink = await fetch(
+      `${fixture.server.baseUrl}/play/track/1`,
+      { redirect: 'manual' },
+    );
+    assert.equal(trackLink.status, 503);
+    assert.match(await trackLink.text(), /Audio Station links are disabled/);
   } finally {
     await closeFixture(fixture);
   }
 });
 
 test('GET /play/:key reports playback failures and unavailable playback', async () => {
-  const failing = await runFixture({ playbackError: new Error('queue full') });
+  const failing = await runFixture({
+    playbackError: new Error('queue full'),
+    audioStationLinkEnabled: true,
+  });
   try {
     const login = await json(
       failing.server.baseUrl,

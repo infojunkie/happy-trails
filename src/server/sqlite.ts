@@ -746,6 +746,7 @@ function buildAlbumFilterFromAst(searchAst: SearchNode | null): AlbumFilter {
     if (term.field === 'track') {
       const phrase = foldAlnum(term.value).trim();
       if (!phrase || CONTROL_CHARS.test(phrase)) return '0';
+      const matchText = term.fullWord ? ` ${phrase} ` : phrase;
       if ([...phrase].length >= 3) {
         const name = `track_term_${ctes.length}`;
         ctes.push(
@@ -754,14 +755,14 @@ function buildAlbumFilterFromAst(searchAst: SearchNode | null): AlbumFilter {
               WHERE track_search MATCH ?
            )`,
         );
-        cteParams.push(`search_title : ${ftsPhrase(phrase)}`);
+        cteParams.push(`search_title : ${ftsPhrase(matchText)}`);
         return `EXISTS (
           SELECT 1 FROM tracks tr
             JOIN ${name} ON ${name}.rowid = tr.id
            WHERE tr.album_id = a.id
         )`;
       }
-      params.push(phrase);
+      params.push(matchText);
       return `EXISTS (
         SELECT 1 FROM tracks tr
          WHERE tr.album_id = a.id AND instr(tr.search_title, ?) > 0
@@ -770,6 +771,7 @@ function buildAlbumFilterFromAst(searchAst: SearchNode | null): AlbumFilter {
 
     const phrase = foldAlnum(term.value).trim();
     if (!phrase || CONTROL_CHARS.test(phrase)) return '0';
+    const matchText = term.fullWord ? ` ${phrase} ` : phrase;
 
     const column = SEARCH_FIELD_COLUMNS[term.field];
     if (!column) return '0';
@@ -781,13 +783,13 @@ function buildAlbumFilterFromAst(searchAst: SearchNode | null): AlbumFilter {
             WHERE album_search MATCH ?
          )`,
       );
-      cteParams.push(`${column} : ${ftsPhrase(phrase)}`);
+      cteParams.push(`${column} : ${ftsPhrase(matchText)}`);
       return `EXISTS (SELECT 1 FROM ${name} WHERE ${name}.rowid = a.id)`;
     }
 
     // Trigram indexes only phrases of three or more characters; shorter
     // phrases fall back to an exact substring scan of the folded column.
-    params.push(phrase);
+    params.push(matchText);
     return `instr(a.${column}, ?) > 0`;
   };
 
@@ -936,6 +938,16 @@ function parseStringArray(value: unknown): string[] {
 /** JSON-quote a token as an FTS5 phrase, escaping embedded double quotes. */
 function ftsPhrase(token: string): string {
   return `"${token.replaceAll('"', '""')}"`;
+}
+
+/**
+ * Surround non-empty folded search text with spaces. The trigram index then
+ * contains boundary trigrams, allowing `=word` / `=phrase` whole-word matches
+ * by querying an FTS phrase with the same surrounding spaces.
+ */
+function padSearchColumn(value: string): string {
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? ` ${trimmed} ` : '';
 }
 
 /**
@@ -1351,27 +1363,33 @@ export class SqliteIndex {
           (region) => regionDisplayNames.get(region) ?? region,
         );
         // Include tags, source titles, track artists, composers, and series.
-        const searchText = foldAlnum(
-          [
-            acc.album,
-            acc.artist,
-            ...displayArtists,
-            ...sourceAlbums,
-            ...trackArtists,
-            ...composers,
-            ...series,
-            ...genreNames,
-            ...regionNames,
-          ].join(' '),
+        const searchText = padSearchColumn(
+          foldAlnum(
+            [
+              acc.album,
+              acc.artist,
+              ...displayArtists,
+              ...sourceAlbums,
+              ...trackArtists,
+              ...composers,
+              ...series,
+              ...genreNames,
+              ...regionNames,
+            ].join(' '),
+          ),
         );
-        const searchAlbum = foldAlnum(
-          [acc.album, ...sourceAlbums].join(' '),
+        const searchAlbum = padSearchColumn(
+          foldAlnum([acc.album, ...sourceAlbums].join(' ')),
         );
-        const searchArtist = foldAlnum(
-          [acc.artist, ...displayArtists, ...trackArtists].join(' '),
+        const searchArtist = padSearchColumn(
+          foldAlnum([acc.artist, ...displayArtists, ...trackArtists].join(' ')),
         );
-        const searchSource = foldAlnum(sourceAlbums.join(' '));
-        const searchComposer = foldAlnum(composers.join(' '));
+        const searchSource = padSearchColumn(
+          foldAlnum(sourceAlbums.join(' ')),
+        );
+        const searchComposer = padSearchColumn(
+          foldAlnum(composers.join(' ')),
+        );
         const albumRank = albumRanks.get(acc.album) ?? 0;
 
         const result = insertAlbum.run(
@@ -1472,10 +1490,12 @@ export class SqliteIndex {
         }
 
         const visibleArtist = effectiveTrackArtist(row);
-        const searchArtist = foldAlnum(
-          [row.artist?.trim() ?? '', row.album_artist.trim()]
-            .filter(Boolean)
-            .join(' '),
+        const searchArtist = padSearchColumn(
+          foldAlnum(
+            [row.artist?.trim() ?? '', row.album_artist.trim()]
+              .filter(Boolean)
+              .join(' '),
+          ),
         );
 
         // Per-track tags drive the row pills and the genre/region filters.
@@ -1533,10 +1553,10 @@ export class SqliteIndex {
           JSON.stringify([...trackRegionKeys]),
           JSON.stringify(trackSerieNames),
           JSON.stringify(trackSerieKeys),
-          foldAlnum(row.title),
+          padSearchColumn(foldAlnum(row.title)),
           searchArtist,
-          foldAlnum(sourceAlbum),
-          foldAlnum(row.composer?.trim() ?? ''),
+          padSearchColumn(foldAlnum(sourceAlbum)),
+          padSearchColumn(foldAlnum(row.composer?.trim() ?? '')),
           trackArtistRanks.get(visibleArtist) ?? 0,
           albumMeta.rank,
         );
@@ -1941,7 +1961,12 @@ export class SqliteIndex {
      * indexes only phrases of three or more characters; shorter phrases fall
      * back to `instr()` scans.
      */
-    const ftsTerm = (columns: readonly string[], phrase: string): string => {
+    const ftsTerm = (
+      columns: readonly string[],
+      phrase: string,
+      fullWord: boolean,
+    ): string => {
+      const matchText = fullWord ? ` ${phrase} ` : phrase;
       if ([...phrase].length >= 3) {
         const name = `track_term_${ctes.length}`;
         const columnFilter =
@@ -1954,18 +1979,19 @@ export class SqliteIndex {
               WHERE track_search MATCH ?
            )`,
         );
-        cteParams.push(`${columnFilter} : ${ftsPhrase(phrase)}`);
+        cteParams.push(`${columnFilter} : ${ftsPhrase(matchText)}`);
         return `EXISTS (SELECT 1 FROM ${name} WHERE ${name}.rowid = t.id)`;
       }
 
-      params.push(...columns.map(() => phrase));
+      params.push(...columns.map(() => matchText));
       return `(${columns
         .map((column) => `instr(t.${column}, ?) > 0`)
         .join(' OR ')})`;
     };
 
     /** Match the album title and raw source titles via the album index. */
-    const albumTitleTerm = (phrase: string): string => {
+    const albumTitleTerm = (phrase: string, fullWord: boolean): string => {
+      const matchText = fullWord ? ` ${phrase} ` : phrase;
       if ([...phrase].length >= 3) {
         const name = `album_term_${ctes.length}`;
         ctes.push(
@@ -1974,10 +2000,10 @@ export class SqliteIndex {
               WHERE album_search MATCH ?
            )`,
         );
-        cteParams.push(`search_album : ${ftsPhrase(phrase)}`);
+        cteParams.push(`search_album : ${ftsPhrase(matchText)}`);
         return `t.album_id IN (SELECT rowid FROM ${name})`;
       }
-      params.push(phrase);
+      params.push(matchText);
       return `EXISTS (
         SELECT 1 FROM albums al
          WHERE al.id = t.album_id AND instr(al.search_album, ?) > 0
@@ -1990,8 +2016,13 @@ export class SqliteIndex {
      * materialized as one UNION so a broad term such as "jazz" is not
      * evaluated with a correlated subquery for every track.
      */
-    const allTerm = (phrase: string): string => {
+    const allTerm = (phrase: string, fullWord: boolean): string => {
       const branches: string[] = [];
+      const matchText = fullWord ? ` ${phrase} ` : phrase;
+      const matchesName = (search: string): boolean =>
+        fullWord
+          ? ` ${search} `.includes(` ${phrase} `)
+          : search.includes(phrase);
 
       if ([...phrase].length >= 3) {
         branches.push(
@@ -1999,7 +2030,7 @@ export class SqliteIndex {
             WHERE track_search MATCH ?`,
         );
         cteParams.push(
-          `{search_title search_artist search_source search_composer} : ${ftsPhrase(phrase)}`,
+          `{search_title search_artist search_source search_composer} : ${ftsPhrase(matchText)}`,
         );
       } else {
         branches.push(
@@ -2009,7 +2040,7 @@ export class SqliteIndex {
                OR instr(search_source, ?) > 0
                OR instr(search_composer, ?) > 0`,
         );
-        cteParams.push(phrase, phrase, phrase, phrase);
+        cteParams.push(matchText, matchText, matchText, matchText);
       }
 
       if ([...phrase].length >= 3) {
@@ -2020,7 +2051,7 @@ export class SqliteIndex {
                WHERE album_search MATCH ?
             )`,
         );
-        cteParams.push(`search_album : ${ftsPhrase(phrase)}`);
+        cteParams.push(`search_album : ${ftsPhrase(matchText)}`);
       } else {
         branches.push(
           `SELECT t.id FROM tracks t
@@ -2029,7 +2060,7 @@ export class SqliteIndex {
                WHERE instr(a.search_album, ?) > 0
             )`,
         );
-        cteParams.push(phrase);
+        cteParams.push(matchText);
       }
 
       const addTrackTagKeys = (
@@ -2037,7 +2068,7 @@ export class SqliteIndex {
         column: 'genre_keys' | 'region_keys' | 'track_series_keys',
       ): void => {
         const keys = names
-          .filter((item) => item.search.includes(phrase))
+          .filter((item) => matchesName(item.search))
           .map((item) => item.key);
         if (keys.length === 0) return;
         const placeholders = keys.map(() => '?').join(', ');
@@ -2053,7 +2084,7 @@ export class SqliteIndex {
 
       const addSeriesKeys = (names: readonly SearchName[]): void => {
         const keys = names
-          .filter((item) => item.search.includes(phrase))
+          .filter((item) => matchesName(item.search))
           .map((item) => item.key);
         if (keys.length === 0) return;
         const placeholders = keys.map(() => '?').join(', ');
@@ -2128,22 +2159,22 @@ export class SqliteIndex {
 
       switch (term.field) {
         case 'track':
-          return ftsTerm(['search_title'], phrase);
+          return ftsTerm(['search_title'], phrase, term.fullWord === true);
         case 'album':
-          return albumTitleTerm(phrase);
+          return albumTitleTerm(phrase, term.fullWord === true);
         case 'artist':
-          return ftsTerm(['search_artist'], phrase);
+          return ftsTerm(['search_artist'], phrase, term.fullWord === true);
         case 'source':
-          return ftsTerm(['search_source'], phrase);
+          return ftsTerm(['search_source'], phrase, term.fullWord === true);
         case 'composer':
-          return ftsTerm(['search_composer'], phrase);
+          return ftsTerm(['search_composer'], phrase, term.fullWord === true);
         case 'all':
           // Bare terms match the track's own metadata, the album title, the
           // track's own genre/region tags, and album-level series. They
           // deliberately do not match the whole album search text, which would
           // make every track of an album match a guest artist or composer
           // credited on a different track.
-          return allTerm(phrase);
+          return allTerm(phrase, term.fullWord === true);
         default:
           return '0';
       }

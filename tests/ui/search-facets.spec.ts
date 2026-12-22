@@ -392,6 +392,10 @@ test('help dialog shows fields, About smoke, and runs an example', async ({
   await expect(page.locator('.search-help-fields')).toContainText('composer:');
   await expect(page.locator('.search-help-fields')).toContainText('albumartist:');
   await expect(page.locator('.search-help-fields')).toContainText('genre:');
+  await expect(page.locator('#search-help-dialog')).toContainText(
+    'album:="abbey road"',
+  );
+  await expect(page.locator('#search-help-dialog')).toContainText('=road');
   await expect(page.locator('.search-help-fields')).toContainText('region:');
 
   await sections.nth(2).locator('summary').click();

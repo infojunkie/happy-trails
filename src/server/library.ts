@@ -169,8 +169,7 @@ export class Library {
       searchHistoryLimit: config.searchHistoryLimit,
       error: this.lastError,
       playbackEnabled: config.dsmUrl !== null,
-      nativePlaybackEnabled: config.nativePlaybackEnabled,
-      audioStationFallbackEnabled: config.audioStationFallbackEnabled,
+      audioStationLinkEnabled: config.audioStationLinkEnabled,
       screenWakeLockEnabled: config.screenWakeLockEnabled,
     };
   }

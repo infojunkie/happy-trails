@@ -64,7 +64,7 @@ export interface QueueNotice {
 
 interface PlayerConfig {
   nativeEnabled: boolean;
-  fallbackEnabled: boolean;
+  audioStationLinkEnabled: boolean;
   /** Hold a screen wake lock while playing, when the browser allows it. */
   screenWakeLockEnabled: boolean;
   /** The footer (including its transport controls) is only shown signed in. */
@@ -278,7 +278,7 @@ class Player {
   private wakeLockPending = false;
   private config: PlayerConfig = {
     nativeEnabled: false,
-    fallbackEnabled: false,
+    audioStationLinkEnabled: false,
     screenWakeLockEnabled: false,
     signedIn: false,
     queueWindowSize: QUEUE_WINDOW_SIZE,
@@ -1765,7 +1765,7 @@ class Player {
   private syncErrorNotice(): void {
     const item = this.currentItem;
     const fallbackHref =
-      this.error !== null && this.config.fallbackEnabled && item
+      this.error !== null && this.config.audioStationLinkEnabled && item
         ? `/play/track/${encodeURIComponent(String(item.musicId))}`
         : null;
     if (

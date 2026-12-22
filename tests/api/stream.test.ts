@@ -148,24 +148,6 @@ test('GET /api/stream returns 404 when the track has no playable file', async ()
   }
 });
 
-test('GET /api/stream is unavailable when native playback is disabled', async () => {
-  const fixture = await runFixture({
-    nativePlaybackEnabled: false,
-    audioStream: AUDIO,
-  });
-  try {
-    const session = await login(fixture.server.baseUrl);
-    const response = await fetch(`${fixture.server.baseUrl}/api/stream/12`, {
-      headers: { Cookie: session },
-    });
-    assert.equal(response.status, 503);
-    const body = (await response.json()) as { error: string };
-    assert.match(body.error, /not enabled/i);
-  } finally {
-    await closeFixture(fixture);
-  }
-});
-
 test('GET /api/stream returns 502 when DSM rejects the stream', async () => {
   const fixture = await runFixture({
     streamError: new DsmError('session rejected', 105),

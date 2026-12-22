@@ -47,6 +47,25 @@ test('track title, artist, source, album, and bare terms use per-track fields', 
   ]);
 });
 
+test('equals operator matches whole words in album dialog filtering', () => {
+  assert.deepEqual(matches('track:=guitar'), [
+    'While My Guitar Gently Weeps',
+  ]);
+  assert.deepEqual(matches('track:=guita'), []);
+  assert.deepEqual(matches('composer:=harrison'), [
+    'Something',
+    'While My Guitar Gently Weeps',
+  ]);
+  assert.deepEqual(matches('composer:=harr'), []);
+  assert.deepEqual(matches('album:="abbey road"'), tracks.map((t) => t.title));
+  assert.deepEqual(matches('album:="abbey roa"'), []);
+  assert.deepEqual(matches('artist:=beatles NOT(composer:=harrison)'), [
+    'Come Together',
+    "Maxwell's Silver Hammer",
+    'Come Together (Take 1)',
+  ]);
+});
+
 test('albumartist matches the parsed album artist identity exactly', () => {
   const all = tracks.map((track) => track.title);
   assert.deepEqual(matches('albumartist:"The Beatles"'), all);

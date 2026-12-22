@@ -586,18 +586,17 @@ export const config = {
   /** Required for user sign-in and playback. */
   dsmUrl: dsmUrl.length > 0 ? dsmUrl : null,
   /**
-   * Stream audio through this server for the native HTML5 player. Requires a
-   * DSM URL; set NATIVE_PLAYBACK_ENABLED=false to fall back to Audio Station.
+   * Enable Audio Station handoff links (modifier-click, dialog/error links,
+   * and the /play routes). Requires a resolved frontend target; OFF by
+   * default. Set AUDIO_STATION_LINK_ENABLED=true to enable. The legacy
+   * AUDIO_STATION_FALLBACK_ENABLED variable is still accepted when the new
+   * variable is unset.
    */
-  nativePlaybackEnabled:
-    dsmUrl.length > 0 && booleanFromEnv('NATIVE_PLAYBACK_ENABLED', true),
-  /**
-   * Offer the Audio Station handoff as a fallback. Requires a resolved
-   * frontend target; set AUDIO_STATION_FALLBACK_ENABLED=false to hide it.
-   */
-  audioStationFallbackEnabled:
+  audioStationLinkEnabled:
     (frontendTarget.url !== null || frontendTarget.originPort !== null) &&
-    booleanFromEnv('AUDIO_STATION_FALLBACK_ENABLED', true),
+    (process.env.AUDIO_STATION_LINK_ENABLED !== undefined
+      ? booleanFromEnv('AUDIO_STATION_LINK_ENABLED', false)
+      : booleanFromEnv('AUDIO_STATION_FALLBACK_ENABLED', false)),
   /**
    * Keep the screen awake while the native player is playing. Best-effort: the
    * browser may deny or release the lock, and it is only held while the page is

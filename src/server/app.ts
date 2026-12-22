@@ -139,7 +139,6 @@ export interface AppDependencies {
     | 'maxPageSize'
     | 'dsmUrl'
     | 'dsmFrontendAllowedOrigins'
-    | 'nativePlaybackEnabled'
     | 'publicBaseUrl'
     | 'trustProxy'
   >;
@@ -1102,11 +1101,6 @@ export function createApp(
    * same-origin URL; the DSM session cookie and SynoToken stay on the server.
    */
   const streamTrack = async (req: Request, res: Response): Promise<void> => {
-    if (!dependencies.config.nativePlaybackEnabled) {
-      res.status(503).json({ error: 'Native playback is not enabled.' });
-      return;
-    }
-
     const rawId =
       typeof req.params.id === 'string' ? req.params.id : '';
     const musicId = /^\d+$/.test(rawId) ? Number(rawId) : Number.NaN;
@@ -1189,9 +1183,12 @@ export function createApp(
 
   app.get('/play/track/:id', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    const frontendTarget = dependencies.playback.audioStationUrlFor(
-      requestOrigin(req, dependencies.config.dsmFrontendAllowedOrigins),
-    );
+    const audioStationEnabled = dependencies.playback.enabled;
+    const frontendTarget = audioStationEnabled
+      ? dependencies.playback.audioStationUrlFor(
+          requestOrigin(req, dependencies.config.dsmFrontendAllowedOrigins),
+        )
+      : null;
     const rawId = req.params.id;
     const trackId = /^\d+$/.test(rawId) ? Number(rawId) : Number.NaN;
 
@@ -1209,9 +1206,23 @@ export function createApp(
       return;
     }
 
+    if (!audioStationEnabled) {
+      res
+        .status(503)
+        .type('html')
+        .send(
+          playErrorPage(
+            'Playback unavailable',
+            'Audio Station links are disabled.',
+            null,
+          ),
+        );
+      return;
+    }
+
     const session = dependencies.userSessions.touch(req, res);
     if (!session) {
-      if (!dependencies.playback.enabled || !frontendTarget) {
+      if (!frontendTarget) {
         res
           .status(503)
           .type('html')
@@ -1266,9 +1277,12 @@ export function createApp(
 
   app.get('/play/:key', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    const frontendTarget = dependencies.playback.audioStationUrlFor(
-      requestOrigin(req, dependencies.config.dsmFrontendAllowedOrigins),
-    );
+    const audioStationEnabled = dependencies.playback.enabled;
+    const frontendTarget = audioStationEnabled
+      ? dependencies.playback.audioStationUrlFor(
+          requestOrigin(req, dependencies.config.dsmFrontendAllowedOrigins),
+        )
+      : null;
     const playbackQuery = (stringParam(req.query.q) ?? '')
       .slice(0, MAX_SEARCH_LENGTH)
       .trim();
@@ -1288,9 +1302,23 @@ export function createApp(
       return;
     }
 
+    if (!audioStationEnabled) {
+      res
+        .status(503)
+        .type('html')
+        .send(
+          playErrorPage(
+            'Playback unavailable',
+            'Audio Station links are disabled.',
+            null,
+          ),
+        );
+      return;
+    }
+
     const session = dependencies.userSessions.touch(req, res);
     if (!session) {
-      if (!dependencies.playback.enabled || !frontendTarget) {
+      if (!frontendTarget) {
         res
           .status(503)
           .type('html')
