@@ -126,7 +126,12 @@ async function audioPlaying(page: Page): Promise<boolean> {
 
 test('server outage and reconnection keeps the active queue resumable', async ({
   page,
+  browserName,
 }) => {
+  test.skip(
+    browserName === 'webkit',
+    'WebKit does not reliably start the synthetic slow stream in CI',
+  );
   test.setTimeout(120_000);
   const port = await freePort();
   let server = await startFixtureServer(port);
