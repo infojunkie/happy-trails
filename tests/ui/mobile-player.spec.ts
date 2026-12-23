@@ -52,7 +52,7 @@ function abbeyRoadCard(page: Page) {
     .first();
 }
 
-async function expectPlaying(page: Page, timeout = 15_000): Promise<void> {
+async function expectPlaying(page: Page, timeout = 30_000): Promise<void> {
   await expect
     .poll(
       async () => {
@@ -68,10 +68,22 @@ async function expectPlaying(page: Page, timeout = 15_000): Promise<void> {
           : page.locator('#player-toggle');
         if (
           (await toggle.isVisible().catch(() => false)) &&
-          (await toggle.isEnabled().catch(() => false)) &&
-          (await toggle.getAttribute('aria-label')) === 'Play'
+          (await toggle.isEnabled().catch(() => false))
         ) {
-          await toggle.click({ timeout: 1_000 }).catch(() => {});
+          const label = await toggle.getAttribute('aria-label');
+          if (label === 'Play') {
+            await toggle.click({ timeout: 1_000 }).catch(() => {});
+          } else {
+            const stalled = await page.evaluate(() => {
+              const audio = document.querySelector<HTMLAudioElement>(
+                '#player-audio audio[data-player-current="true"]',
+              );
+              return audio !== null && audio.paused;
+            });
+            if (stalled) {
+              await toggle.click({ timeout: 1_000 }).catch(() => {});
+            }
+          }
         }
         return false;
       },

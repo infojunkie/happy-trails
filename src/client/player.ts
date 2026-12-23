@@ -131,9 +131,6 @@ const SAVE_INTERVAL_MS = 5_000;
 const SKIP_DELAY_MS = 700;
 /** Resume slightly before the pause point, matching common media players. */
 const RESUME_REWIND_SECONDS = 2;
-/** Short silent WAV used to unlock audio elements on the first user gesture. */
-const SILENT_WAV_URI =
-  'data:audio/wav;base64,UklGRmQBAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YUABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==';
 
 function formatTime(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
@@ -311,7 +308,6 @@ class Player {
    * session are available again.
    */
   private resumeAfterReconnect = false;
-  private audioUnlocked = false;
   private volume = 1;
   private muted = false;
   private lastVolume = 1;
@@ -351,22 +347,10 @@ class Player {
     this.audios = [first, second];
     this.markCurrentAudio();
 
-    toggleButton.addEventListener('click', () => {
-      this.unlockAudio();
-      this.toggle();
-    });
-    restartButton.addEventListener('click', () => {
-      this.unlockAudio();
-      this.restart();
-    });
-    previousButton.addEventListener('click', () => {
-      this.unlockAudio();
-      this.previous();
-    });
-    nextButton.addEventListener('click', () => {
-      this.unlockAudio();
-      this.next();
-    });
+    toggleButton.addEventListener('click', () => this.toggle());
+    restartButton.addEventListener('click', () => this.restart());
+    previousButton.addEventListener('click', () => this.previous());
+    nextButton.addEventListener('click', () => this.next());
     coverHost.addEventListener('click', () => {
       const item = this.currentItem;
       if (item) openCoverLightbox(item.albumKey, item.album, item.artist);
@@ -406,30 +390,12 @@ class Player {
       this.seek(value);
     });
 
-    mobileFooterToggle.addEventListener('click', () => {
-      this.unlockAudio();
-      this.toggle();
-    });
-    mobileFooterNext.addEventListener('click', () => {
-      this.unlockAudio();
-      this.next();
-    });
-    mobileRestartButton.addEventListener('click', () => {
-      this.unlockAudio();
-      this.restart();
-    });
-    mobilePreviousButton.addEventListener('click', () => {
-      this.unlockAudio();
-      this.previous();
-    });
-    mobileToggleButton.addEventListener('click', () => {
-      this.unlockAudio();
-      this.toggle();
-    });
-    mobileNextButton.addEventListener('click', () => {
-      this.unlockAudio();
-      this.next();
-    });
+    mobileFooterToggle.addEventListener('click', () => this.toggle());
+    mobileFooterNext.addEventListener('click', () => this.next());
+    mobileRestartButton.addEventListener('click', () => this.restart());
+    mobilePreviousButton.addEventListener('click', () => this.previous());
+    mobileToggleButton.addEventListener('click', () => this.toggle());
+    mobileNextButton.addEventListener('click', () => this.next());
     mobileOpenButton.addEventListener('click', () => this.openMobileNowPlaying());
     mobileFooter.addEventListener('click', (event) => {
       if (
@@ -569,27 +535,6 @@ class Player {
       return;
     }
     this.renderState();
-  }
-
-  /**
-   * Unlock media playback during a user gesture so later async playback and
-   * preloaded next-track transitions are allowed by strict browsers
-   * (notably WebKit/Safari). Uses short-lived silent audio elements that are
-   * independent of the player's two audio elements, so unlock events cannot
-   * interfere with playback state. Safe to call repeatedly.
-   */
-  unlockAudio(): void {
-    if (this.audioUnlocked) return;
-    this.audioUnlocked = true;
-    const audio = new Audio(SILENT_WAV_URI);
-    const playback = audio.play();
-    if (playback) {
-      const cleanup = (): void => {
-        audio.pause();
-        audio.removeAttribute('src');
-      };
-      void playback.then(cleanup, cleanup);
-    }
   }
 
   /** True while the current element is playing or about to start playing. */
@@ -2117,7 +2062,6 @@ class Player {
         ) {
           return;
         }
-        this.unlockAudio();
         this.selectItem(item.uid);
       });
       row.addEventListener('dragstart', (event) => {
