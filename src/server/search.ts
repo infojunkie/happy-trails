@@ -20,6 +20,21 @@ export function genreKey(name: string): string {
   return name.trim().replace(/\s+/g, ' ').toLowerCase();
 }
 
+/**
+ * Split a raw genre tag value into individual labels. Commas, slashes, and
+ * plus signs are separators; the rest of the label is preserved. Matches the
+ * `/` and `+` splitting used by the place-catalog audit script.
+ */
+export function splitGenreLabels(value: string | null | undefined): string[] {
+  if (!value) return [];
+  const labels: string[] = [];
+  for (const part of value.split(/[,/+]/)) {
+    const name = part.trim().replace(/\s+/g, ' ');
+    if (name) labels.push(name);
+  }
+  return labels;
+}
+
 export function albumKey(album: string, artist: string): string {
   return Buffer.from(JSON.stringify([album, artist]), 'utf8').toString(
     'base64url',

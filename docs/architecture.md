@@ -218,13 +218,13 @@ start by itself.
 - The multi-CD suffix must be preceded by whitespace. Titles that use `//`
   inline without spaces (there is one such title in the current library) are
   left untouched.
-- Some genre values are inconsistent in the source data (for example
-  `Bossa Nova`, `Bossa Nova. Jazz`, and `Bossa Nova+Jazz` are three genres).
-  The facets mirror the data rather than trying to normalise those labels.
-  Country/region detection also works on whole tags only, so `Jazz/Brazil`
-  remains a genre even though `Brazil` alone is a region. Detection classifies
-  tags individually rather than canonicalising them, so multilingual variants
-  such as `Germany`/`Allemagne` can appear as separate region entries.
+- Raw genre values are split on commas, slashes, and plus signs before
+  indexing, so `Rock/Pop`, `Jazz+Bossa Nova`, and `Jazz/Brazil` become separate
+  labels (`Brazil` is then classified as a region). Labels that differ only by
+  other punctuation, such as `Bossa Nova. Jazz`, remain separate genres because
+  the facets mirror the source labels rather than normalising them. Region
+  detection classifies each resulting label individually, so multilingual
+  variants such as `Germany`/`Allemagne` can appear as separate region entries.
 
 If the database is unavailable at startup, the HTTP server still starts and
 returns an explanatory error; the UI retries automatically and the change

@@ -3,7 +3,7 @@ import { parseArtists } from './artists.js';
 import { config, trackSeriesForPath } from './config.js';
 import type { TrackRow } from './db.js';
 import { isRegionTag } from './regions.js';
-import { foldAlnum, foldSearch, genreKey } from './search.js';
+import { foldAlnum, foldSearch, genreKey, splitGenreLabels } from './search.js';
 import type { SearchField, SearchNode } from './searchQuery.js';
 import { queryPlan } from './searchPlan.js';
 
@@ -19,9 +19,7 @@ export function splitTrackTags(genre: string | null): {
   const genres: string[] = [];
   const regions: string[] = [];
 
-  for (const part of (genre ?? '').split(',')) {
-    const name = part.trim().replace(/\s+/g, ' ');
-    if (!name) continue;
+  for (const name of splitGenreLabels(genre)) {
     if (isRegionTag(name)) regions.push(name);
     else genres.push(name);
   }

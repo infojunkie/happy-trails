@@ -23,8 +23,15 @@ test('genre pins use the same genre/region split as the index', () => {
     genrePinQuery('Chanson, Egypt'),
     'genre:"Chanson" AND region:"Egypt"',
   );
-  // Slashes are not split by the index, so they stay one genre tag.
-  assert.equal(genrePinQuery('Chanson/Arabia'), 'genre:"Chanson/Arabia"');
+  // Slashes and plus signs split into separate genre/region terms.
+  assert.equal(
+    genrePinQuery('Chanson/Brazil'),
+    'genre:"Chanson" AND region:"Brazil"',
+  );
+  assert.equal(
+    genrePinQuery('Rock+USA'),
+    'genre:"Rock" AND region:"USA"',
+  );
   assert.equal(genrePinQuery(''), null);
 });
 

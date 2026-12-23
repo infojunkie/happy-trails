@@ -12,7 +12,7 @@ import { config } from './config.js';
  * logic alters the indexed data without a schema change. A persisted index is
  * reused until this value or the build-affecting configuration changes.
  */
-export const SCHEMA_VERSION = 21;
+export const SCHEMA_VERSION = 22;
 
 /** Metadata stored in the index's `meta` table and read back on startup. */
 export interface IndexMeta {

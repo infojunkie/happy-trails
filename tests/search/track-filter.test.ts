@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createTrackMatcher } from '../../src/server/trackSearch.js';
+import {
+  createTrackMatcher,
+  splitTrackTags,
+} from '../../src/server/trackSearch.js';
 import { fixtureTracks } from '../fixtures/library.js';
 
 const tracks =
@@ -76,6 +79,16 @@ test('albumartist matches the parsed album artist identity exactly', () => {
   assert.deepEqual(
     matches('albumartist:"The Beatles" artist:clapton'),
     ['While My Guitar Gently Weeps'],
+  );
+});
+
+test('raw genre tags split on commas, slashes, and plus signs', () => {
+  assert.deepEqual(
+    splitTrackTags('Rock/Pop, Jazz+Blues, Brazil/Spain, Bossa Nova. Jazz'),
+    {
+      genres: ['Rock', 'Pop', 'Jazz', 'Blues', 'Bossa Nova. Jazz'],
+      regions: ['Brazil', 'Spain'],
+    },
   );
 });
 

@@ -30,6 +30,7 @@ import {
   foldSearch,
   genreKey,
   normalizeAlbumName,
+  splitGenreLabels,
   type SeriesAllowlistEntry,
 } from './search.js';
 import {
@@ -869,11 +870,8 @@ function removeDatabaseFile(databasePath: string): void {
 }
 
 function splitGenres(raw: string | null): Array<{ key: string; name: string }> {
-  if (!raw) return [];
   const byKey = new Map<string, string>();
-  for (const part of raw.split(',')) {
-    const name = part.trim().replace(/\s+/g, ' ');
-    if (!name) continue;
+  for (const name of splitGenreLabels(raw)) {
     const key = genreKey(name);
     if (!byKey.has(key)) byKey.set(key, name);
   }

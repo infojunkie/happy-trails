@@ -15,7 +15,7 @@ Package metadata for Help → **About Happy Trails**, read from the repository's
 {
   "name": "happy-trails",
   "version": "4.4.0",
-  "schemaVersion": 21,
+  "schemaVersion": 22,
   "description": "Bringing back the joy of discovery into a Synology music collection!",
   "author": { "name": "Karim Ratib", "url": "https://karimratib.me/" },
   "contributors": [
@@ -384,8 +384,9 @@ order, each track's `sourceAlbum` identifies the title it came from,
 `composer` is the nullable track-level composer tag, `composers` contains the
 individual names parsed from it, and `matches` says whether the track matches
 the optional `q` search expression. `genre` is the raw track genre tag;
-`genres` and `regions` split and deduplicate it into display names, using the
-same genre/region classification as the album listing. `key` is the value from
+`genres` and `regions` split it on commas, slashes (`/`), and plus signs
+(`+`), then deduplicate the resulting labels into display names using the same
+genre/region classification as the album listing. `key` is the value from
 the album listing.
 
 `q` uses the same syntax as `/api/albums`; filtering is evaluated per track, so

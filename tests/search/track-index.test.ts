@@ -538,3 +538,83 @@ test('track sort fields and orders apply with missing years last', () => {
     assert.ok(collator.compare(previous.artist, current.artist) >= 0);
   }
 });
+test('genre labels split on commas, slashes, and plus signs in albums and tracks', async () => {
+  const splitContext = await createFixtureContext({
+    extraRows: [
+      {
+        album: 'Tag Splitter',
+        artist: 'Split Artist',
+        year: 2024,
+        track_count: 1,
+        duration: 200,
+        latest: '2024-01-01T10:00:00',
+        genres: 'Rock/Pop, Jazz+Blues, Bossa Nova. Jazz, Brazil/Spain',
+        track_artists: ['Split Artist'],
+        composers: [],
+        comments: null,
+        cover_path: '',
+        title_track: false,
+      },
+    ],
+  });
+  try {
+    const queryAlbums = (q: string) =>
+      splitContext.index.queryAlbums({
+        q,
+        sort: 'added',
+        order: 'desc',
+        seed: 0,
+        offset: 0,
+        limit: 10,
+      });
+    const album = queryAlbums('album:"tag splitter"').albums[0];
+    assert.ok(album);
+    assert.deepEqual([...album.genres].sort(), [
+      'Blues',
+      'Bossa Nova. Jazz',
+      'Jazz',
+      'Pop',
+      'Rock',
+    ]);
+    assert.deepEqual([...album.regions].sort(), ['Brazil', 'Spain']);
+    for (const term of [
+      'genre:rock',
+      'genre:pop',
+      'genre:jazz',
+      'genre:blues',
+      'genre:"bossa nova. jazz"',
+      'region:brazil',
+      'region:spain',
+    ]) {
+      assert.equal(queryAlbums(`album:"tag splitter" ${term}`).total, 1, term);
+    }
+    assert.equal(
+      queryAlbums('album:"tag splitter" genre:"rock/pop"').total,
+      0,
+    );
+    assert.equal(
+      queryAlbums('album:"tag splitter" genre:"jazz+blues"').total,
+      0,
+    );
+
+    const track = splitContext.index.queryTracks({
+      q: 'album:"tag splitter"',
+      sort: 'added',
+      order: 'desc',
+      seed: 0,
+      offset: 0,
+      limit: 10,
+    }).tracks[0];
+    assert.ok(track);
+    assert.deepEqual([...track.genres].sort(), [
+      'Blues',
+      'Bossa Nova. Jazz',
+      'Jazz',
+      'Pop',
+      'Rock',
+    ]);
+    assert.deepEqual([...track.regions].sort(), ['Brazil', 'Spain']);
+  } finally {
+    splitContext.close();
+  }
+});

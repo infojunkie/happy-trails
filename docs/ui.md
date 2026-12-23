@@ -202,7 +202,7 @@ Screenshots (desktop and mobile) are shown alongside the main features in the
   opens a collapsible **Help** dialog with **Keyboard shortcuts**, **Search
   syntax**, and **About Happy Trails** sections, including clickable examples,
   the package version with the index schema version (for example
-  `4.19.0 · schema 21`), package author/contributor links, and a
+  `4.19.0 · schema 22`), package author/contributor links, and a
   bug/feedback link.
 - Recent searches: the search dialog remembers the last
   `SEARCH_HISTORY_LIMIT` explicit searches (default 50) in the browser's

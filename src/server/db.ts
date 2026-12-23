@@ -100,7 +100,7 @@ export interface TrackIndexRow {
   /** Raw album title; may include a " // <disc label>" suffix. */
   source_album: string | null;
   composer: string | null;
-  /** Raw per-track genre tag string (comma-separated). */
+  /** Raw per-track genre tag string (comma/slash/plus-separated). */
   genre: string | null;
   year: number | null;
   track: number | null;

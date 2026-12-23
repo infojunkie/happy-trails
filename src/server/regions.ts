@@ -11,9 +11,10 @@ import { config } from './config.js';
  * does not provide; the shared place catalog adds cities and manual place
  * overrides. `REGION_TAGS` appends site-specific names.
  *
- * Matching is exact (after folding case, accents, and apostrophe variants), so
- * compound tags such as "Jazz/Brazil" remain genres until a separate splitting
- * pass is introduced.
+ * Matching is exact (after folding case, accents, and apostrophe variants) on
+ * each label produced by splitGenreLabels(), which splits raw genre values on
+ * commas, slashes, and plus signs. A raw compound value such as
+ * "Jazz/Brazil" therefore yields genre "Jazz" and region "Brazil".
  */
 const LOCALES = ['en', 'fr', 'de', 'es', 'pt', 'it'];
 

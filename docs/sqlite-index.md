@@ -646,9 +646,10 @@ generated or curated name. Names come from:
 - Extra names from `REGION_TAGS`.
 
 Matching folds case, accents, ligatures, and apostrophe variants, so `Grèce`
-and `Grece` land on the same region key. Only whole tags are classified:
-`Jazz/Brazil` remains a genre because it also carries a non-location genre
-component.
+and `Grece` land on the same region key. Raw genre values are split on
+commas, slashes, and plus signs before classification, so `Jazz/Brazil`
+becomes genre `Jazz` plus region `Brazil`; each resulting label is then
+classified as a whole tag.
 
 ### Sorting
 
@@ -902,6 +903,6 @@ the original string remains in `artist`/`albumArtist`.
   `title_rank`.
 - The expression parser supports `AND`, `OR`, `NOT`, implicit AND,
   parentheses, and quoted phrases.
-- Region detection is exact-tag only. A future pass could split compound tags
-  (`Jazz/Brazil`, `Classical+Spain`) and classify the location component, and
-  could canonicalize multilingual country spellings into one facet.
+- Genre values are tokenized on commas, slashes, and plus signs before
+  region detection (`Jazz/Brazil` becomes genre `Jazz` + region `Brazil`).
+  Multilingual country spellings are not canonicalized into one facet.
