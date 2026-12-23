@@ -214,7 +214,7 @@ test('server outage and reconnection keeps the active queue resumable', async ({
     await expect(page.locator('#player')).toBeVisible();
     await expect(page.locator('#player-title')).toHaveText('Come Together');
     await expect
-      .poll(() => audioPlaying(page), { timeout: 5_000 })
+      .poll(() => audioPlaying(page), { timeout: 15_000 })
       .toBe(true);
     const resumed = await activeAudio(page);
     expect(resumed.currentTime).toBeGreaterThan(

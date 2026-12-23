@@ -312,8 +312,6 @@ class Player {
    */
   private resumeAfterReconnect = false;
   private audioUnlocked = false;
-  /** Audio elements currently playing the silent gesture-unlock clip. */
-  private readonly unlocking = new WeakSet<HTMLAudioElement>();
   private volume = 1;
   private muted = false;
   private lastVolume = 1;
@@ -573,46 +571,23 @@ class Player {
     this.renderState();
   }
 
-  private hasSource(audio: HTMLAudioElement): boolean {
-    const src = audio.getAttribute('src');
-    return Boolean(src) && src !== SILENT_WAV_URI;
-  }
-
-  /** Stop using an element for the silent gesture-unlock clip. */
-  private clearUnlockSource(audio: HTMLAudioElement): void {
-    if (!this.unlocking.has(audio)) return;
-    this.unlocking.delete(audio);
-    if (audio.getAttribute('src') === SILENT_WAV_URI) {
-      audio.pause();
-      audio.removeAttribute('src');
-      audio.load();
-    }
-  }
-
   /**
-   * Unlock both audio elements during a user gesture so later async playback
-   * and preloaded next-track transitions are allowed by strict browsers
-   * (notably WebKit/Safari). Safe to call repeatedly.
+   * Unlock media playback during a user gesture so later async playback and
+   * preloaded next-track transitions are allowed by strict browsers
+   * (notably WebKit/Safari). Uses short-lived silent audio elements that are
+   * independent of the player's two audio elements, so unlock events cannot
+   * interfere with playback state. Safe to call repeatedly.
    */
   unlockAudio(): void {
     if (this.audioUnlocked) return;
     this.audioUnlocked = true;
-    for (const audio of this.audios) {
-      if (this.hasSource(audio)) continue;
-      this.unlocking.add(audio);
-      audio.src = SILENT_WAV_URI;
+    for (let index = 0; index < 2; index += 1) {
+      const audio = new Audio(SILENT_WAV_URI);
       const playback = audio.play();
-      if (!playback) {
-        this.unlocking.delete(audio);
-        continue;
-      }
+      if (!playback) continue;
       const cleanup = (): void => {
-        if (audio.getAttribute('src') === SILENT_WAV_URI) {
-          audio.pause();
-          audio.removeAttribute('src');
-          audio.load();
-        }
-        this.unlocking.delete(audio);
+        audio.pause();
+        audio.removeAttribute('src');
       };
       void playback.then(cleanup, cleanup);
     }
@@ -622,7 +597,7 @@ class Player {
   hasActivePlayback(): boolean {
     return (
       this.config.nativeEnabled &&
-      this.hasSource(this.currentAudio) &&
+      Boolean(this.currentAudio.getAttribute('src')) &&
       (this.mode === 'playing' || this.mode === 'loading')
     );
   }
@@ -640,7 +615,7 @@ class Player {
     const audio = this.currentAudio;
     return (
       this.config.nativeEnabled &&
-      this.hasSource(audio) &&
+      Boolean(audio.getAttribute('src')) &&
       this.mode === 'playing' &&
       this.buffering &&
       audio.readyState < 3
@@ -764,7 +739,7 @@ class Player {
     }
 
     const audio = this.currentAudio;
-    if (!this.hasSource(audio)) {
+    if (!audio.getAttribute('src')) {
       this.restorePosition = Math.max(
         0,
         this.restorePosition - RESUME_REWIND_SECONDS,
@@ -1092,13 +1067,10 @@ class Player {
   }
 
   private bindAudio(slot: 0 | 1, audio: HTMLAudioElement): void {
-    const isUnlocking = (): boolean => this.unlocking.has(audio);
     audio.addEventListener('ended', () => {
-      if (isUnlocking()) return;
       if (slot === this.currentSlot) this.handleEnded();
     });
     audio.addEventListener('error', () => {
-      if (isUnlocking()) return;
       // Starting a new track clears the previous MediaError; a queued error
       // event from the aborted load is stale and must not skip the new track.
       if (
@@ -1110,54 +1082,45 @@ class Player {
       }
     });
     audio.addEventListener('timeupdate', () => {
-      if (isUnlocking()) return;
       if (slot !== this.currentSlot) return;
       this.renderProgress();
       this.updatePositionState();
     });
     audio.addEventListener('seeked', () => {
-      if (isUnlocking()) return;
       if (slot !== this.currentSlot) return;
       this.pendingSeek = null;
       this.renderProgress();
       this.updatePositionState(true);
     });
     audio.addEventListener('durationchange', () => {
-      if (isUnlocking()) return;
       if (slot !== this.currentSlot) return;
       this.renderProgress();
       this.updatePositionState(true);
     });
     audio.addEventListener('loadedmetadata', () => {
-      if (isUnlocking()) return;
       if (slot !== this.currentSlot) return;
       this.renderProgress();
       this.updatePositionState(true);
     });
     audio.addEventListener('waiting', () => {
-      if (isUnlocking()) return;
       if (slot !== this.currentSlot) return;
       this.buffering = true;
       this.renderState();
     });
     audio.addEventListener('stalled', () => {
-      if (isUnlocking()) return;
       if (slot !== this.currentSlot) return;
       this.buffering = true;
       this.renderState();
     });
     audio.addEventListener('canplay', () => {
-      if (isUnlocking()) return;
       if (slot !== this.currentSlot) return;
       this.buffering = false;
       this.renderState();
     });
     audio.addEventListener('playing', () => {
-      if (isUnlocking()) return;
       if (slot === this.currentSlot) this.handlePlaying();
     });
     audio.addEventListener('pause', () => {
-      if (isUnlocking()) return;
       if (slot !== this.currentSlot) return;
       if (this.mode !== 'playing' && this.mode !== 'loading') return;
       this.mode = 'paused';
@@ -1234,7 +1197,6 @@ class Player {
 
   private clearStandby(): void {
     const audio = this.standbyAudio;
-    this.unlocking.delete(audio);
     audio.pause();
     audio.removeAttribute('src');
     audio.load();
@@ -1305,7 +1267,6 @@ class Player {
     if (!item) return;
 
     const audio = this.currentAudio;
-    this.clearUnlockSource(audio);
     const generation = ++this.generation;
     this.mode = 'loading';
     this.error = null;
@@ -1476,7 +1437,7 @@ class Player {
     this.restorePosition = 0;
     const useStandby =
       this.preloadedUid === uid &&
-      this.hasSource(this.standbyAudio);
+      Boolean(this.standbyAudio.getAttribute('src'));
 
     if (useStandby) {
       const nextSlot = this.currentSlot === 0 ? 1 : 0;
@@ -1515,12 +1476,11 @@ class Player {
     }
     if (
       this.preloadedUid === next.uid &&
-      this.hasSource(this.standbyAudio)
+      this.standbyAudio.getAttribute('src')
     ) {
       return;
     }
     const audio = this.standbyAudio;
-    this.clearUnlockSource(audio);
     this.preloadedUid = next.uid;
     audio.src = this.streamUrl(next);
     audio.load();

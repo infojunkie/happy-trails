@@ -60,6 +60,15 @@ async function startAbbeyRoad(page: Page): Promise<void> {
   await expect(card).toBeVisible();
   await card.locator('.album-play').click();
   await expect(page.locator('#player-title')).toHaveText('Come Together');
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        [...document.querySelectorAll<HTMLAudioElement>('#player-audio audio')].some(
+          (audio) => !audio.paused && audio.currentTime > 0,
+        ),
+      ),
+    )
+    .toBe(true);
 }
 
 test('mobile footer shows compact controls and opens Now Playing', async ({
