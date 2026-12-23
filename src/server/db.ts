@@ -9,6 +9,7 @@ import {
   resourceSnapshot,
   type BuildLogger,
 } from './buildLog.js';
+import type { IndexWatermark } from './indexMeta.js';
 
 const { Pool } = pg;
 
@@ -246,6 +247,7 @@ const FINGERPRINT_QUERY = `
     COUNT(*)::int AS tracks,
     COALESCE(to_char(MAX(m.date), 'YYYY-MM-DD"T"HH24:MI:SS'), '') AS max_date,
     COALESCE(to_char(MAX(m.mdate), 'YYYY-MM-DD"T"HH24:MI:SS'), '') AS max_mdate,
+    COALESCE(to_char(MAX(m.mdate), 'YYYY-MM-DD"T"HH24:MI:SS.US'), '') AS max_mdate_precise,
     COALESCE(SUM(m.filesize), 0)::text AS total_size,
     COALESCE(MAX(m.id), 0)::int AS max_id
   FROM ${musicTable} m
@@ -257,8 +259,15 @@ interface FingerprintRow {
   tracks: number;
   max_date: string;
   max_mdate: string;
+  max_mdate_precise: string;
   total_size: string;
   max_id: number;
+}
+
+export interface LibraryFingerprintState {
+  fingerprint: string;
+  tracks: number;
+  watermark: IndexWatermark;
 }
 
 function formatFingerprint(row: FingerprintRow | undefined): string {
@@ -270,6 +279,24 @@ function formatFingerprint(row: FingerprintRow | undefined): string {
     row.total_size,
     row.max_id,
   ].join('|');
+}
+
+function fingerprintState(row: FingerprintRow | undefined): LibraryFingerprintState {
+  if (!row) {
+    return {
+      fingerprint: '0|||0|0',
+      tracks: 0,
+      watermark: { lastMdate: '', maxId: 0 },
+    };
+  }
+  return {
+    fingerprint: formatFingerprint(row),
+    tracks: row.tracks,
+    watermark: {
+      lastMdate: row.max_mdate_precise,
+      maxId: row.max_id,
+    },
+  };
 }
 
 /**
@@ -285,6 +312,7 @@ export async function loadLibraryRows(logger?: BuildLogger): Promise<{
   albums: AlbumRow[];
   tracks: TrackIndexRow[];
   fingerprint: string;
+  watermark: IndexWatermark;
 }> {
   const connectEnd = logger?.time('postgres.connect');
   const client = await pool.connect();
@@ -334,6 +362,7 @@ export async function loadLibraryRows(logger?: BuildLogger): Promise<{
       albums: albums.rows,
       tracks: trackRows,
       fingerprint: formatFingerprint(fingerprint.rows[0]),
+      watermark: fingerprintState(fingerprint.rows[0]).watermark,
     };
   } catch (error) {
     try {
@@ -355,11 +384,300 @@ export async function loadLibraryRows(logger?: BuildLogger): Promise<{
  * Cheap aggregate used to decide whether the in-memory snapshot is stale.
  * Counts and ids catch inserts/deletes; dates/size catch most updates.
  */
-export async function loadLibraryFingerprint(): Promise<string> {
+export async function loadLibraryFingerprint(): Promise<LibraryFingerprintState> {
   const result = await pool.query<FingerprintRow>(FINGERPRINT_QUERY, [
     config.ignoreFolders,
   ]);
-  return formatFingerprint(result.rows[0]);
+  return fingerprintState(result.rows[0]);
+}
+
+
+const TRACK_PROJECTION = `
+    m.id,
+    m.title,
+    m.artist,
+    ${ALBUM_ARTIST} AS album_artist,
+    m.album AS source_album,
+    m.composer,
+    m.genre,
+    m.year,
+    m.track,
+    m.disc,
+    m.duration,
+    to_char(m.date, 'YYYY-MM-DD"T"HH24:MI:SS') AS date,
+    lower(substring(m.path from '\\.([^./]+)$')) AS format,
+    m.path AS path
+`;
+
+/** Larger watermark deltas switch to the full rebuild path. */
+export const INCREMENTAL_MAX_CHANGED_ROWS = 5000;
+
+const CHANGED_TRACKS_QUERY = `
+  SELECT
+    ${TRACK_PROJECTION},
+    (m.fs_online IS NOT FALSE AND ${pathNotUnder('m.path', '$1')}) AS included
+  FROM ${musicTable} m
+  WHERE (m.mdate > $2::timestamp OR m.id > $3)
+  ORDER BY m.id
+  LIMIT $4
+`;
+
+const TRACKS_BY_IDS_QUERY = `
+  SELECT
+    ${TRACK_PROJECTION}
+  FROM ${musicTable} m
+  WHERE m.id = ANY($1::int[])
+    AND m.fs_online IS NOT FALSE
+    AND ${pathNotUnder('m.path', '$2')}
+  ORDER BY m.id
+`;
+
+const INCLUDED_IDS_QUERY = `
+  SELECT m.id
+  FROM ${musicTable} m
+  WHERE m.fs_online IS NOT FALSE
+    AND ${pathNotUnder('m.path', '$1')}
+  ORDER BY m.id
+`;
+
+const ALBUM_INCREMENTAL_QUERY = `
+  SELECT
+    m.album AS album,
+    ${ALBUM_ARTIST} AS artist,
+    MIN(m.year) FILTER (WHERE m.year BETWEEN 1 AND 9999)::int AS year,
+    COUNT(*)::int AS track_count,
+    COALESCE(SUM(m.duration), 0)::int AS duration,
+    to_char(MAX(m.date), 'YYYY-MM-DD"T"HH24:MI:SS') AS latest,
+    STRING_AGG(DISTINCT m.genre, ',') AS genres,
+    ARRAY_AGG(DISTINCT m.artist)
+      FILTER (WHERE m.artist IS NOT NULL AND m.artist <> '') AS track_artists,
+    ARRAY_AGG(DISTINCT m.composer)
+      FILTER (WHERE m.composer IS NOT NULL AND m.composer <> '') AS composers,
+    ARRAY_AGG(DISTINCT btrim(m.comment))
+      FILTER (WHERE btrim(m.comment) <> '') AS comments,
+    BOOL_OR(left(lower(m.album), char_length(m.title)) = lower(m.title))
+      AS title_track,
+    BOOL_AND(EXISTS (
+      SELECT 1 FROM unnest($5::text[]) AS f(folder)
+       WHERE starts_with(m.path, f.folder || '/')
+    )) AS track_only,
+    MIN(m.path) AS cover_path
+  FROM ${musicTable} m
+  WHERE m.fs_online IS NOT FALSE
+    AND ${pathNotUnder('m.path', '$1')}
+    AND (
+      EXISTS (
+        SELECT 1 FROM unnest($2::text[], $3::text[]) AS target(artist, title)
+         WHERE target.artist = ${ALBUM_ARTIST}
+           AND target.title = m.album
+      )
+      OR (
+        ${ALBUM_ARTIST} = ANY($4::text[])
+        AND (m.album IS NULL OR btrim(m.album) = '')
+      )
+    )
+  GROUP BY 1, 2
+`;
+
+const TRACKS_INCREMENTAL_QUERY = `
+  SELECT
+    ${TRACK_PROJECTION}
+  FROM ${musicTable} m
+  WHERE m.fs_online IS NOT FALSE
+    AND ${pathNotUnder('m.path', '$1')}
+    AND (
+      EXISTS (
+        SELECT 1 FROM unnest($2::text[], $3::text[]) AS target(artist, title)
+         WHERE target.artist = ${ALBUM_ARTIST}
+           AND target.title = m.album
+      )
+      OR (
+        ${ALBUM_ARTIST} = ANY($4::text[])
+        AND (m.album IS NULL OR btrim(m.album) = '')
+      )
+    )
+  ORDER BY m.id
+`;
+
+function transformTrackRow(row: TrackIndexRow & { path?: string }): TrackIndexRow {
+  const { path: filePath, ...rest } = row;
+  const trackSeries = trackSeriesForPath(filePath, config.tracksFolders);
+  return trackSeries.length > 0
+    ? { ...rest, track_series: trackSeries }
+    : rest;
+}
+
+export interface IncrementalChange {
+  row: TrackIndexRow;
+  included: boolean;
+}
+
+export interface IncrementalChangeResult {
+  changes: IncrementalChange[];
+  state: LibraryFingerprintState;
+  /** True when the watermark returned more rows than the incremental cap. */
+  overflow: boolean;
+}
+
+/** Load rows changed since the watermark and the current snapshot state. */
+export async function loadIncrementalChanges(
+  watermark: IndexWatermark,
+): Promise<IncrementalChangeResult> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+    const changed = await client.query<
+      TrackIndexRow & { path?: string; included: boolean }
+    >(CHANGED_TRACKS_QUERY, [
+      config.ignoreFolders,
+      watermark.lastMdate || null,
+      watermark.maxId,
+      INCREMENTAL_MAX_CHANGED_ROWS + 1,
+    ]);
+    const fingerprint = await client.query<FingerprintRow>(
+      FINGERPRINT_QUERY,
+      [config.ignoreFolders],
+    );
+    await client.query('COMMIT');
+    const overflow = changed.rows.length > INCREMENTAL_MAX_CHANGED_ROWS;
+    return {
+      changes: overflow
+        ? []
+        : changed.rows.map((row) => ({
+            row: transformTrackRow(row),
+            included: row.included === true,
+          })),
+      state: fingerprintState(fingerprint.rows[0]),
+      overflow,
+    };
+  } catch (error) {
+    try {
+      await client.query('ROLLBACK');
+    } catch {
+      // The transaction may not have started.
+    }
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+/** Snapshot all included source ids for delete/re-add reconciliation. */
+export async function loadIncludedTrackIds(
+  expectedFingerprint: string,
+): Promise<number[] | null> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+    const fingerprint = await client.query<FingerprintRow>(
+      FINGERPRINT_QUERY,
+      [config.ignoreFolders],
+    );
+    if (formatFingerprint(fingerprint.rows[0]) !== expectedFingerprint) {
+      await client.query('ROLLBACK');
+      return null;
+    }
+    const ids = await client.query<{ id: number }>(INCLUDED_IDS_QUERY, [
+      config.ignoreFolders,
+    ]);
+    await client.query('COMMIT');
+    return ids.rows.map((row) => row.id);
+  } catch (error) {
+    try {
+      await client.query('ROLLBACK');
+    } catch {
+      // The transaction may not have started.
+    }
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+/** Load full track rows for specific ids at the checked snapshot. */
+export async function loadTrackRowsByIds(
+  ids: number[],
+  expectedFingerprint: string,
+): Promise<TrackIndexRow[] | null> {
+  if (ids.length === 0) return [];
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+    const fingerprint = await client.query<FingerprintRow>(
+      FINGERPRINT_QUERY,
+      [config.ignoreFolders],
+    );
+    if (formatFingerprint(fingerprint.rows[0]) !== expectedFingerprint) {
+      await client.query('ROLLBACK');
+      return null;
+    }
+    const rows = await client.query<TrackIndexRow & { path?: string }>(
+      TRACKS_BY_IDS_QUERY,
+      [ids, config.ignoreFolders],
+    );
+    await client.query('COMMIT');
+    return rows.rows.map((row) => transformTrackRow(row));
+  } catch (error) {
+    try {
+      await client.query('ROLLBACK');
+    } catch {
+      // The transaction may not have started.
+    }
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+/** Load album aggregates and tracks for the affected raw album targets. */
+export async function loadIncrementalAlbumRows(
+  targets: Array<{ artist: string; title: string }>,
+  unknownArtists: string[],
+  expectedFingerprint: string,
+): Promise<{ albums: AlbumRow[]; tracks: TrackIndexRow[] } | null> {
+  const artists = targets.map((target) => target.artist);
+  const titles = targets.map((target) => target.title);
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+    const fingerprint = await client.query<FingerprintRow>(
+      FINGERPRINT_QUERY,
+      [config.ignoreFolders],
+    );
+    if (formatFingerprint(fingerprint.rows[0]) !== expectedFingerprint) {
+      await client.query('ROLLBACK');
+      return null;
+    }
+    const albumParams = [
+      config.ignoreFolders,
+      artists,
+      titles,
+      unknownArtists,
+      config.tracksFolders.map((folder) => folder.prefix),
+    ];
+    const albums = await client.query<AlbumRow>(
+      ALBUM_INCREMENTAL_QUERY,
+      albumParams,
+    );
+    const tracks = await client.query<TrackIndexRow & { path?: string }>(
+      TRACKS_INCREMENTAL_QUERY,
+      albumParams.slice(0, 4),
+    );
+    await client.query('COMMIT');
+    return {
+      albums: albums.rows,
+      tracks: tracks.rows.map((row) => transformTrackRow(row)),
+    };
+  } catch (error) {
+    try {
+      await client.query('ROLLBACK');
+    } catch {
+      // The transaction may not have started.
+    }
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 /**

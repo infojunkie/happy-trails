@@ -130,7 +130,7 @@ details are in [Configuration](docs/configuration.md) and
 | [docs/security-audit.md](docs/security-audit.md) | Security audit findings, fixed mitigations, hardening observations, and proof-of-vulnerability tests |
 | [docs/mediaserver.sql](docs/mediaserver.sql) | Reference schema dump for the PostgreSQL `mediaserver` source tables |
 | [docs/features/artist-aliases.md](docs/features/artist-aliases.md) | Planned artist and composer alias support (phases, index impact, open decisions) |
-| [docs/features/differential-reindexing.md](docs/features/differential-reindexing.md) | Planned differential/incremental index reindexing and prototype findings |
+| [docs/features/differential-reindexing.md](docs/features/differential-reindexing.md) | Incremental `mdate`/`id` differential reindexing, fallbacks, and caveats |
 | [docs/features/fuzzy-search.md](docs/features/fuzzy-search.md) | Planned fuzzy-search fallback, SQLite capability research, parameters, and prototype benchmarks |
 | [docs/features/offline-mode.md](docs/features/offline-mode.md) | Planned offline mode: cached index in the browser, connectivity UI, app shell, and audio caching/playback continuity |
 | [docs/features/playlist-query.md](docs/features/playlist-query.md) | Planned server-side playlist + search-query integration |

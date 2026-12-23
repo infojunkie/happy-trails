@@ -1,6 +1,6 @@
 # Playlist + query integration
 
-Status: **Proposed** (planning only; no implementation yet).
+Status: **Proposed** — planning only; no implementation yet.
 
 ## Current state
 

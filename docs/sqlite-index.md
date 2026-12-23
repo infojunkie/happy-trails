@@ -655,10 +655,15 @@ classified as a whole tag.
 
 The old code used `Intl.Collator('en', { sensitivity: 'base', numeric: true })`.
 SQLite's built-in collations do not reproduce ICU's accent/case/numeric rules,
-so the builder precomputes dense ranks for album titles, artists, and keys.
-Artist and album ranks compare `foldAlnum()` values, so punctuation does not
-affect name order (`-M-` and `M` share a rank). Values that compare equal share
-a rank, allowing the same tie-breaking chain as before:
+so the builder precomputes sparse integer ranks for album titles, album artists,
+album keys, and effective track artists. Rank support lives in
+[`src/server/ranks.ts`](../src/server/ranks.ts) and is seeded into
+`rank_groups(kind, fold_key, rank)`: distinct collation groups start at
+multiples of `1,048,576`, leaving space for incremental inserts and local
+rebalances without rewriting unrelated rows. Fresh full builds reseed the
+spacing. Artist and album ranks compare `foldAlnum()` values, so punctuation
+does not affect name order (`-M-` and `M` share a rank). Values that compare
+equal share a rank, allowing the same tie-breaking chain as before:
 
 | Sort field | `ORDER BY` (ascending; `order=desc` flips the value term) |
 | --- | --- |
@@ -723,9 +728,11 @@ then:
    merged album, computes the track's own genre/region display names, then
    verifies that the inserted track count equals the sum of the album track
    counts.
-5. Calculates ranks (including the track artist ranks) and stores build
-   metadata: schema version, build signature, fingerprint, library version,
-   counts, and `built_at`.
+5. Seeds the sparse rank families (including the track artist ranks) into
+   `rank_groups`, and stores build metadata: schema version, build signature,
+   fingerprint, library version, counts, `built_at`, and the source watermark
+   (`last_mdate` with microseconds and `max_id`) used by incremental
+   reindexing.
 6. Creates the FTS triggers and rebuilds `album_search` and `track_search`.
    FTS5 `optimize` plus `VACUUM` was measured at ~15 MB saved for ~2 s of
    build time, so the build does not run them.
@@ -748,8 +755,15 @@ Instead of rebuilding on a fixed interval, the server runs a cheap aggregate
 every `LIBRARY_CHECK_MS` (default 60s): row count, `MAX(date)`, `MAX(mdate)`,
 `SUM(filesize)`, and `MAX(id)` over `fs_online` rows. The fingerprint is stored
 in the SQLite index at build time and read back when a persisted index is
-reused. If it differs from the live fingerprint, the server rebuilds in the
-background, swaps the snapshot atomically, and increments `libraryVersion`.
+reused. If it differs from the live fingerprint, the server first tries an incremental
+`mdate`/`id` watermark update (see
+[Differential reindexing](features/differential-reindexing.md)) when the
+database fingerprint is the only trigger. It applies affected albums to a
+copied SQLite file, swaps it in atomically, and increments `libraryVersion`.
+If the delta cannot be applied safely (for example a sparse-rank rebalance
+cap/overflow/invariant failure, an unsupported edge case, or an apply error),
+it falls back to the existing full rebuild. Schema/config/allowlist/startup triggers always take the
+full-rebuild path.
 The first check runs immediately at startup, so a database that changed while
 the server was down is picked up without waiting for the first interval. The
 same check hashes `ARTIST_ALLOWLIST_FILE` and `SERIES_ALLOWLIST_FILE`: a
@@ -794,8 +808,10 @@ exists.
 The fingerprint catches inserts/deletes (count/id), uploads (`date`), and most
 metadata/file changes (`mdate`/size). An update that changes none of those
 fields would not be seen; a DB trigger or `pg_stat_user_tables` counters can be
-added if that matters. The check is a cheap scan (sub-second); the rebuild is
-the expensive part (~43–46s on the reference library, in a worker thread).
+added if that matters. The check is a cheap scan (sub-second); a full rebuild
+is the expensive part (~43–46s on the reference library, in a worker thread),
+while the incremental path only re-reads the changed rows and affected albums
+(it still copies the index file before swapping).
 
 Track lists are **not** cached: opening an album issues a parameterized,
 index-backed query against `music` for every raw title merged into it, and

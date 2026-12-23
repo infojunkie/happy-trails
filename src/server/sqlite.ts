@@ -20,6 +20,7 @@ import {
   readIndexMeta,
   SCHEMA_VERSION,
   type IndexMeta,
+  type IndexWatermark,
 } from './indexMeta.js';
 import { resourceSnapshot, type BuildLogger } from './buildLog.js';
 import { isRegionTag } from './regions.js';
@@ -39,6 +40,16 @@ import {
   type SearchTermNode,
 } from './searchQuery.js';
 import { queryPlan } from './searchPlan.js';
+import {
+  RankInvariantError,
+  RankOverflowError,
+  RankRebalanceLimitError,
+  seedSparseRanks,
+  SparseRankFamily,
+  type RankChange,
+  type RankKind,
+  type SparseRankPlan,
+} from './ranks.js';
 
 export interface AlbumsQuery {
   q: string;
@@ -91,6 +102,8 @@ export interface BuildOptions {
   fingerprint?: string;
   /** Signature of the code/configuration that produced the build. */
   buildSignature?: string;
+  /** Source watermark for incremental mdate/id change capture. */
+  watermark?: IndexWatermark;
   /** Optional JSONL build logger. */
   logger?: BuildLogger;
 }
@@ -276,6 +289,15 @@ const SCHEMA_SQL = `
     value TEXT NOT NULL
   ) STRICT;
 
+  CREATE TABLE rank_groups (
+    kind     TEXT NOT NULL,
+    fold_key TEXT NOT NULL,
+    rank     INTEGER NOT NULL,
+    PRIMARY KEY (kind, fold_key)
+  ) STRICT;
+
+  CREATE INDEX rank_groups_by_rank
+    ON rank_groups(kind, rank);
   CREATE INDEX album_artists_by_key
     ON album_artists(artist_key, album_id);
   CREATE INDEX albums_artist_order
@@ -845,6 +867,46 @@ function effectiveTrackArtist(row: TrackIndexRow): string {
   return artist.length > 0 ? artist : row.album_artist;
 }
 
+/** Album key a source track row maps to, matching the full build. */
+export function incrementalTrackAlbumKey(row: TrackIndexRow): string {
+  const sourceAlbum = sourceAlbumTitle(row.source_album);
+  const albumTitle =
+    sourceAlbum === '(Unknown Album)'
+      ? '(Unknown Album)'
+      : normalizeAlbumName(sourceAlbum);
+  return albumKey(albumTitle, row.album_artist);
+}
+
+/** Thrown when an incremental update cannot be applied safely. */
+export class IncrementalFallbackError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'IncrementalFallbackError';
+  }
+}
+
+export interface IncrementalSourceData {
+  affectedKeys: string[];
+  albums: AlbumRow[];
+  tracks: TrackIndexRow[];
+  version: number;
+  fingerprint: string;
+  buildSignature: string;
+  watermark: IndexWatermark;
+}
+
+export interface TrackLocation {
+  albumKey: string;
+  album: string;
+  artist: string;
+}
+
+export interface AlbumKeyInfo {
+  existing: Set<string>;
+  targets: Array<{ artist: string; title: string }>;
+  unknownArtists: Set<string>;
+}
+
 /** Increment a sparse facet count while loading the index. */
 function incrementCount(counts: Map<string, number>, key: string): void {
   counts.set(key, (counts.get(key) ?? 0) + 1);
@@ -857,6 +919,14 @@ function seriesKey(name: string): string {
 
 function yieldToEventLoop(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
+}
+
+function chunks<T>(items: readonly T[], size = 400): T[][] {
+  const result: T[][] = [];
+  for (let index = 0; index < items.length; index += size) {
+    result.push(items.slice(index, index + size));
+  }
+  return result;
 }
 
 /** Remove a file-backed index; `:memory:` databases have nothing to delete. */
@@ -879,7 +949,8 @@ function splitGenres(raw: string | null): Array<{ key: string; name: string }> {
 }
 
 /**
- * Assign dense ranks in the same order as Intl.Collator. Values that compare
+ * Assign dense facet ranks in the same order as Intl.Collator; album/track
+ * sort ranks use the sparse families in ranks.ts. Values that compare
  * equal after `normalize` (by default case/accent-insensitive collation, and
  * for names also punctuation-insensitive) get the same rank, so SQL can use
  * the next column as the tie-breaker just like the old comparator did.
@@ -1055,19 +1126,21 @@ async function accumulateAlbums(
  * INDEX_DB_DIR) or in memory when the path is `:memory:`.
  */
 export class SqliteIndex {
-  readonly albumCount: number;
-  readonly trackCount: number;
-  readonly version: number;
-  readonly databaseBytes: number;
-  readonly fingerprint: string;
-  readonly buildSignature: string;
+  albumCount: number;
+  trackCount: number;
+  version: number;
+  databaseBytes: number;
+  fingerprint: string;
+  buildSignature: string;
   /** When the build that produced this database finished. */
-  readonly refreshedAt: Date;
+  refreshedAt: Date;
+  lastMdate: string;
+  maxId: number;
 
   /** Folded facet display names, used by bare-term matching in track mode. */
-  private readonly genreSearchNames: SearchName[];
-  private readonly regionSearchNames: SearchName[];
-  private readonly seriesSearchNames: SearchName[];
+  private genreSearchNames: SearchName[];
+  private regionSearchNames: SearchName[];
+  private seriesSearchNames: SearchName[];
   private closed = false;
 
   private constructor(
@@ -1079,6 +1152,8 @@ export class SqliteIndex {
     fingerprint: string,
     buildSignature: string,
     builtAt: string,
+    lastMdate: string,
+    maxId: number,
   ) {
     this.albumCount = albumCount;
     this.trackCount = trackCount;
@@ -1087,9 +1162,17 @@ export class SqliteIndex {
     this.fingerprint = fingerprint;
     this.buildSignature = buildSignature;
     this.refreshedAt = new Date(builtAt);
+    this.lastMdate = lastMdate;
+    this.maxId = maxId;
     this.genreSearchNames = loadSearchNames(db, 'genres');
     this.regionSearchNames = loadSearchNames(db, 'regions');
     this.seriesSearchNames = loadSearchNames(db, 'series');
+  }
+
+  private reloadSearchNames(): void {
+    this.genreSearchNames = loadSearchNames(this.db, 'genres');
+    this.regionSearchNames = loadSearchNames(this.db, 'regions');
+    this.seriesSearchNames = loadSearchNames(this.db, 'series');
   }
 
   static async build(
@@ -1101,6 +1184,9 @@ export class SqliteIndex {
   ): Promise<SqliteIndex> {
     const log = options.logger;
     const buildStarted = performance.now();
+    const defaultMaxId =
+      options.watermark?.maxId ??
+      trackRows.reduce((max, row) => Math.max(max, row.id), 0);
     log?.event('sqlite.build', 'start', {
       albumRows: rows.length,
       trackRows: trackRows.length,
@@ -1146,19 +1232,19 @@ export class SqliteIndex {
     const rankAlbumsEnd = log?.time('sqlite.rank_albums', {
       values: albumNames.length,
     });
-    const albumRanks = rankValues(albumNames, foldAlnum);
+    const albumRanks = seedSparseRanks('album', albumNames);
     rankAlbumsEnd?.();
 
     const rankArtistsEnd = log?.time('sqlite.rank_artists', {
       values: artistNames.length,
     });
-    const artistRanks = rankValues(artistNames, foldAlnum);
+    const artistRanks = seedSparseRanks('album_artist', artistNames);
     rankArtistsEnd?.();
 
     const keysEnd = log?.time('sqlite.rank_keys', {
       values: keyValues.length,
     });
-    const keyRanks = rankValues(keyValues);
+    const keyRanks = seedSparseRanks('album_key', keyValues);
     keysEnd?.();
 
     const genreRanksEnd = log?.time('sqlite.rank_genres', {
@@ -1176,7 +1262,10 @@ export class SqliteIndex {
     const trackArtistsEnd = log?.time('sqlite.rank_track_artists', {
       values: trackArtistNames.length,
     });
-    const trackArtistRanks = rankValues(trackArtistNames, foldAlnum);
+    const trackArtistRanks = seedSparseRanks(
+      'track_artist',
+      trackArtistNames,
+    );
     trackArtistsEnd?.();
     albumNames.length = 0;
     artistNames.length = 0;
@@ -1205,6 +1294,23 @@ export class SqliteIndex {
       const insertMeta = db.prepare(
         'INSERT INTO meta(key, value) VALUES (?, ?)',
       );
+      const insertRankGroup = db.prepare(
+        'INSERT INTO rank_groups(kind, fold_key, rank) VALUES (?, ?, ?)',
+      );
+      const rankGroupsEnd = log?.time('sqlite.rank_groups');
+      let rankGroupRows = 0;
+      for (const seed of [
+        albumRanks,
+        artistRanks,
+        keyRanks,
+        trackArtistRanks,
+      ]) {
+        for (const row of seed.rows) {
+          insertRankGroup.run(row.kind, row.foldKey, row.rank);
+          rankGroupRows += 1;
+        }
+      }
+      rankGroupsEnd?.({ rows: rankGroupRows });
       const insertGenre = db.prepare(
         'INSERT INTO genres(key, name, name_rank, album_count, track_count) VALUES (?, ?, ?, ?, ?)',
       );
@@ -1388,7 +1494,7 @@ export class SqliteIndex {
         const searchComposer = padSearchColumn(
           foldAlnum(composers.join(' ')),
         );
-        const albumRank = albumRanks.get(acc.album) ?? 0;
+        const albumRank = albumRanks.rankOf(acc.album);
 
         const result = insertAlbum.run(
           acc.key,
@@ -1406,8 +1512,8 @@ export class SqliteIndex {
           searchSource,
           searchComposer,
           albumRank,
-          artistRanks.get(acc.artist) ?? 0,
-          keyRanks.get(key) ?? 0,
+          artistRanks.rankOf(acc.artist),
+          keyRanks.rankOf(key),
         );
         const albumId = Number(result.lastInsertRowid);
         albumMetaByKey.set(key, { id: albumId, rank: albumRank });
@@ -1555,7 +1661,7 @@ export class SqliteIndex {
           searchArtist,
           padSearchColumn(foldAlnum(sourceAlbum)),
           padSearchColumn(foldAlnum(row.composer?.trim() ?? '')),
-          trackArtistRanks.get(visibleArtist) ?? 0,
+          trackArtistRanks.rankOf(visibleArtist),
           albumMeta.rank,
         );
         indexedTracks += 1;
@@ -1633,6 +1739,8 @@ export class SqliteIndex {
         albumCount,
         trackCount: indexedTracks,
         builtAt: new Date().toISOString(),
+        lastMdate: options.watermark?.lastMdate ?? '',
+        maxId: defaultMaxId,
       };
       for (const [key, value] of indexMetaRows(meta)) {
         insertMeta.run(key, value);
@@ -1692,6 +1800,8 @@ export class SqliteIndex {
         meta.fingerprint,
         meta.buildSignature,
         meta.builtAt,
+        meta.lastMdate,
+        meta.maxId,
       );
     } catch (error) {
       log?.event('sqlite.build', 'error', {
@@ -1709,6 +1819,748 @@ export class SqliteIndex {
       removeDatabaseFile(databasePath);
       throw error;
     }
+  }
+
+  get incrementalWatermark(): IndexWatermark {
+    return { lastMdate: this.lastMdate, maxId: this.maxId };
+  }
+
+  /** Album key and display metadata for existing indexed track ids. */
+  trackLocations(ids: number[]): Map<number, TrackLocation> {
+    const result = new Map<number, TrackLocation>();
+    const baseSql = `SELECT t.id, a.key AS album_key, a.album, a.artist
+         FROM tracks t
+         JOIN albums a ON a.id = t.album_id
+        WHERE t.id IN (`;
+    for (const group of chunks([...new Set(ids)])) {
+      if (group.length === 0) continue;
+      const placeholders = group.map(() => '?').join(',');
+      const rows = this.db
+        .prepare(`${baseSql}${placeholders})`)
+        .all(...group) as Array<{
+        id: number;
+        album_key: string;
+        album: string;
+        artist: string;
+      }>;
+      for (const row of rows) {
+        result.set(Number(row.id), {
+          albumKey: String(row.album_key),
+          album: String(row.album),
+          artist: String(row.artist),
+        });
+      }
+    }
+    return result;
+  }
+
+  /** All indexed track ids (used for delete reconciliation). */
+  allTrackIds(): number[] {
+    const rows = this.db.prepare('SELECT id FROM tracks ORDER BY id').all() as Array<{
+      id: number;
+    }>;
+    return rows.map((row) => Number(row.id));
+  }
+
+  /**
+   * Existing album keys plus the raw (artist, album title) targets stored for
+   * them, used to re-query the affected source rows from PostgreSQL.
+   */
+  albumKeyInfo(keys: string[]): AlbumKeyInfo {
+    const existing = new Set<string>();
+    const targets = new Map<string, { artist: string; title: string }>();
+    const unknownArtists = new Set<string>();
+    const placeholders = chunks([...new Set(keys)]);
+    for (const group of placeholders) {
+      if (group.length === 0) continue;
+      const sql = `SELECT a.id, a.key, a.album, a.artist, s.source_album
+         FROM albums a
+         LEFT JOIN album_sources s ON s.album_id = a.id
+        WHERE a.key IN (${group.map(() => '?').join(',')})`;
+      const rows = this.db.prepare(sql).all(...group) as Array<{
+        id: number;
+        key: string;
+        album: string;
+        artist: string;
+        source_album: string | null;
+      }>;
+      for (const row of rows) {
+        existing.add(String(row.key));
+        const sourceAlbum = row.source_album;
+        if (
+          typeof sourceAlbum === 'string' &&
+          sourceAlbum.trim().length > 0
+        ) {
+          const key = `${row.artist}\u0000${sourceAlbum}`;
+          if (!targets.has(key)) {
+            targets.set(key, { artist: row.artist, title: sourceAlbum });
+          }
+        } else {
+          unknownArtists.add(row.artist);
+        }
+      }
+    }
+    return {
+      existing,
+      targets: [...targets.values()],
+      unknownArtists,
+    };
+  }
+
+  /**
+   * Apply an incremental update in place. Callers must use a transaction-safe
+   * copy (the file-backed path publishes a modified copy atomically). Any
+   * unsupported change throws IncrementalFallbackError after rolling back.
+   */
+  async applyIncremental(data: IncrementalSourceData): Promise<void> {
+    const affectedKeys = [...new Set(data.affectedKeys)];
+    const db = this.db;
+
+    if (affectedKeys.length === 0) {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const builtAt = new Date().toISOString();
+        const upsert = db.prepare(
+          `INSERT INTO meta(key, value) VALUES (?, ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+        );
+        upsert.run('fingerprint', data.fingerprint);
+        upsert.run('version', String(data.version));
+        upsert.run('built_at', builtAt);
+        upsert.run('last_mdate', data.watermark.lastMdate);
+        upsert.run('max_id', String(data.watermark.maxId));
+        db.exec('COMMIT');
+        this.version = data.version;
+        this.fingerprint = data.fingerprint;
+        this.refreshedAt = new Date(builtAt);
+        this.lastMdate = data.watermark.lastMdate;
+        this.maxId = data.watermark.maxId;
+        this.databaseBytes = this.currentDatabaseBytes();
+      } catch (error) {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // Transaction may not have started.
+        }
+        throw error;
+      }
+      return;
+    }
+
+    const aggregate = await accumulateAlbums([...data.albums]);
+    const { accumulators, genreDisplayNames, regionDisplayNames } = aggregate;
+    const affectedKeySet = new Set(affectedKeys);
+    for (const key of accumulators.keys()) {
+      if (!affectedKeySet.has(key)) {
+        throw new IncrementalFallbackError(
+          'affected album source rows include an unexpected album',
+        );
+      }
+    }
+
+    const trackRowsByKey = new Map<string, TrackIndexRow[]>();
+    for (const row of data.tracks) {
+      const key = incrementalTrackAlbumKey(row);
+      if (!accumulators.has(key)) {
+        throw new IncrementalFallbackError(
+          `track ${row.id} maps to an unexpected album`,
+        );
+      }
+      const list = trackRowsByKey.get(key) ?? [];
+      list.push(row);
+      trackRowsByKey.set(key, list);
+    }
+    for (const [key, acc] of accumulators) {
+      const rows = trackRowsByKey.get(key) ?? [];
+      if (rows.length !== acc.trackCount) {
+        throw new IncrementalFallbackError(
+          `album ${key} has ${acc.trackCount} aggregate tracks but ${rows.length} source rows`,
+        );
+      }
+    }
+
+    db.exec('PRAGMA foreign_keys = ON');
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const placeholders = affectedKeys.map(() => '?').join(',');
+      const oldAlbumRows = db
+        .prepare(
+          `SELECT id, key, album, artist
+             FROM albums WHERE key IN (${placeholders})`,
+        )
+        .all(...affectedKeys) as Array<{
+        id: number;
+        key: string;
+        album: string;
+        artist: string;
+      }>;
+      const oldAlbums = new Map(
+        oldAlbumRows.map((row) => [
+          String(row.key),
+          {
+            id: Number(row.id),
+            album: String(row.album),
+            artist: String(row.artist),
+          },
+        ]),
+      );
+      for (const key of affectedKeys) {
+        if (!oldAlbums.has(key) && !accumulators.has(key)) {
+          throw new IncrementalFallbackError(
+            `affected album ${key} is neither present nor supplied`,
+          );
+        }
+      }
+      for (const [key, acc] of accumulators) {
+        const old = oldAlbums.get(key);
+        if (old && (old.album !== acc.album || old.artist !== acc.artist)) {
+          throw new IncrementalFallbackError(
+            `album identity changed for ${key}`,
+          );
+        }
+      }
+
+      const loadRankFamily = (kind: RankKind): SparseRankFamily => {
+        const rows = db
+          .prepare(
+            'SELECT fold_key, rank FROM rank_groups WHERE kind = ? ORDER BY rank, fold_key',
+          )
+          .all(kind) as Array<{ fold_key: string; rank: number }>;
+        return new SparseRankFamily(
+          kind,
+          rows.map((row) => ({
+            foldKey: String(row.fold_key),
+            rank: Number(row.rank),
+          })),
+        );
+      };
+      const albumRankFamily = loadRankFamily('album');
+      const albumArtistRankFamily = loadRankFamily('album_artist');
+      const albumKeyRankFamily = loadRankFamily('album_key');
+      const trackArtistRankFamily = loadRankFamily('track_artist');
+
+      for (const acc of accumulators.values()) {
+        albumRankFamily.ensure(acc.album);
+        albumArtistRankFamily.ensure(acc.artist);
+        albumKeyRankFamily.ensure(acc.key);
+      }
+      for (const rows of trackRowsByKey.values()) {
+        for (const row of rows) {
+          trackArtistRankFamily.ensure(effectiveTrackArtist(row));
+        }
+      }
+
+      const albumRankPlan = albumRankFamily.plan();
+      const albumArtistRankPlan = albumArtistRankFamily.plan();
+      const albumKeyRankPlan = albumKeyRankFamily.plan();
+      const trackArtistRankPlan = trackArtistRankFamily.plan();
+
+      // Delete affected albums and their tracks/mappings; FTS triggers fire.
+      // Deleted albums have no accumulator, while updated/new albums are
+      // reinserted below.
+      const deleteTrack = db.prepare('DELETE FROM tracks WHERE album_id = ?');
+      const deleteAlbum = db.prepare('DELETE FROM albums WHERE id = ?');
+      for (const old of oldAlbums.values()) {
+        deleteTrack.run(old.id);
+        deleteAlbum.run(old.id);
+      }
+
+      const updateExistingRankColumn = (
+        table: 'albums' | 'tracks',
+        column: 'album_rank' | 'artist_rank' | 'key_rank',
+        changes: RankChange[],
+      ): void => {
+        if (changes.length === 0) return;
+        const cases = changes.map(() => 'WHEN ? THEN ?').join(' ');
+        const oldPlaceholders = changes.map(() => '?').join(', ');
+        db.prepare(
+          `UPDATE ${table}
+              SET ${column} = CASE ${column} ${cases} ELSE ${column} END
+            WHERE ${column} IN (${oldPlaceholders})`,
+        ).run(
+          ...changes.flatMap((change) => [change.oldRank, change.newRank]),
+          ...changes.map((change) => change.oldRank),
+        );
+      };
+      updateExistingRankColumn(
+        'albums',
+        'album_rank',
+        albumRankPlan.rankChanges,
+      );
+      updateExistingRankColumn(
+        'tracks',
+        'album_rank',
+        albumRankPlan.rankChanges,
+      );
+      updateExistingRankColumn(
+        'albums',
+        'artist_rank',
+        albumArtistRankPlan.rankChanges,
+      );
+      updateExistingRankColumn(
+        'albums',
+        'key_rank',
+        albumKeyRankPlan.rankChanges,
+      );
+      updateExistingRankColumn(
+        'tracks',
+        'artist_rank',
+        trackArtistRankPlan.rankChanges,
+      );
+
+      const updateRankGroup = db.prepare(
+        'UPDATE rank_groups SET rank = ? WHERE kind = ? AND fold_key = ?',
+      );
+      const insertRankGroup = db.prepare(
+        'INSERT INTO rank_groups(kind, fold_key, rank) VALUES (?, ?, ?)',
+      );
+      const persistRankPlan = (kind: RankKind, plan: SparseRankPlan): void => {
+        for (const update of plan.rowUpdates) {
+          updateRankGroup.run(update.rank, kind, update.foldKey);
+        }
+        for (const row of plan.newRows) {
+          insertRankGroup.run(kind, row.foldKey, row.rank);
+        }
+      };
+      persistRankPlan('album', albumRankPlan);
+      persistRankPlan('album_artist', albumArtistRankPlan);
+      persistRankPlan('album_key', albumKeyRankPlan);
+      persistRankPlan('track_artist', trackArtistRankPlan);
+
+      const loadFacetNames = (table: string): Map<string, string> => {
+        const rows = db.prepare(`SELECT key, name FROM ${table}`).all() as Array<{
+          key: string;
+          name: string;
+        }>;
+        return new Map(rows.map((row) => [String(row.key), String(row.name)]));
+      };
+      const genreNames = loadFacetNames('genres');
+      const regionNames = loadFacetNames('regions');
+      const seriesNames = loadFacetNames('series');
+      const insertGenreIfMissing = db.prepare(
+        `INSERT OR IGNORE INTO genres(key, name, name_rank, album_count, track_count)
+         VALUES (?, ?, 0, 0, 0)`,
+      );
+      const insertRegionIfMissing = db.prepare(
+        `INSERT OR IGNORE INTO regions(key, name, name_rank, album_count, track_count)
+         VALUES (?, ?, 0, 0, 0)`,
+      );
+      const insertSerieIfMissing = db.prepare(
+        `INSERT OR IGNORE INTO series(key, name, name_rank, album_count, track_count)
+         VALUES (?, ?, 0, 0, 0)`,
+      );
+      for (const [key, name] of genreDisplayNames) {
+        if (!genreNames.has(key)) {
+          genreNames.set(key, name);
+          insertGenreIfMissing.run(key, name);
+        }
+      }
+      for (const [key, name] of regionDisplayNames) {
+        if (!regionNames.has(key)) {
+          regionNames.set(key, name);
+          insertRegionIfMissing.run(key, name);
+        }
+      }
+      const seriesByKey = new Map<string, string[]>();
+      for (const [key, acc] of accumulators) {
+        const values = detectSeries(
+          acc.album,
+          currentSeriesAllowlist(),
+          config.seriesDenylist,
+        );
+        seriesByKey.set(key, values);
+        for (const value of values) {
+          const key = seriesKey(value);
+          if (!seriesNames.has(key)) {
+            seriesNames.set(key, value);
+            insertSerieIfMissing.run(key, value);
+          }
+        }
+      }
+      for (const rows of trackRowsByKey.values()) {
+        for (const row of rows) {
+          for (const raw of row.track_series ?? []) {
+            const name = raw.trim().replace(/\s+/g, ' ');
+            const key = seriesKey(name);
+            if (key && !seriesNames.has(key)) {
+              seriesNames.set(key, name);
+              insertSerieIfMissing.run(key, name);
+            }
+          }
+        }
+      }
+
+      const insertAlbum = db.prepare(`
+        INSERT INTO albums(
+          key, album, artist, year, track_count, duration, latest, cover_path,
+          track_only, search_text, search_album, search_artist, search_source,
+          search_composer, album_rank, artist_rank, key_rank
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      const insertTrack = db.prepare(`
+        INSERT INTO tracks(
+          id, album_id, title, artist, composer, source_album,
+          year, disc, track, duration, playable, date,
+          genre_names, region_names, genre_keys, region_keys,
+          track_series_names, track_series_keys,
+          search_title, search_artist, search_source, search_composer,
+          artist_rank, album_rank
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      const insertAlbumArtist = db.prepare(
+        'INSERT INTO album_artists(album_id, position, artist, artist_key) VALUES (?, ?, ?, ?)',
+      );
+      const insertAlbumSource = db.prepare(
+        'INSERT INTO album_sources(album_id, position, source_album, cover_path) VALUES (?, ?, ?, ?)',
+      );
+      const insertAlbumComment = db.prepare(
+        'INSERT INTO album_comments(album_id, position, comment) VALUES (?, ?, ?)',
+      );
+      const insertAlbumSerie = db.prepare(
+        'INSERT INTO album_series(album_id, position, serie_key) VALUES (?, ?, ?)',
+      );
+      const insertAlbumGenre = db.prepare(
+        'INSERT INTO album_genres(album_id, position, genre_key) VALUES (?, ?, ?)',
+      );
+      const insertAlbumRegion = db.prepare(
+        'INSERT INTO album_regions(album_id, position, region_key) VALUES (?, ?, ?)',
+      );
+
+      for (const [key, acc] of accumulators) {
+        const albumRank = albumRankFamily.rankOf(acc.album);
+        const artistRank = albumArtistRankFamily.rankOf(acc.artist);
+        const keyRank = albumKeyRankFamily.rankOf(acc.key);
+        if (
+          albumRank === undefined ||
+          artistRank === undefined ||
+          keyRank === undefined
+        ) {
+          throw new IncrementalFallbackError(
+            `missing sparse rank for album ${key}`,
+          );
+        }
+        const artists = parseArtists(acc.artist);
+        const displayArtists = artists.length > 0 ? artists : [acc.artist];
+        const albumArtistRows: Array<{ name: string; key: string }> = [];
+        const seenArtistKeys = new Set<string>();
+        for (const artist of displayArtists) {
+          const artistKey = foldAlnum(artist).trim();
+          if (!artistKey || seenArtistKeys.has(artistKey)) continue;
+          seenArtistKeys.add(artistKey);
+          albumArtistRows.push({ name: artist, key: artistKey });
+        }
+        const sourceAlbums = [...acc.sourceAlbums].sort((a, b) =>
+          collator.compare(a, b),
+        );
+        const coverPath =
+          acc.sourcePaths.get(acc.album) ??
+          (sourceAlbums[0]
+            ? acc.sourcePaths.get(sourceAlbums[0])
+            : undefined) ??
+          null;
+        const trackArtists = [...acc.trackArtists];
+        const composers = [...acc.composers];
+        const comments = [...acc.comments].sort(compareComments);
+        const series = seriesByKey.get(key) ?? [];
+        const serieKeys = series.map(seriesKey);
+        const genreKeys = [...acc.genreKeys];
+        const regionKeys = [...acc.regionKeys];
+        const albumGenreNames = genreKeys.map(
+          (genre) => genreNames.get(genre) ?? genre,
+        );
+        const albumRegionNames = regionKeys.map(
+          (region) => regionNames.get(region) ?? region,
+        );
+        const searchText = padSearchColumn(
+          foldAlnum(
+            [
+              acc.album,
+              acc.artist,
+              ...displayArtists,
+              ...sourceAlbums,
+              ...trackArtists,
+              ...composers,
+              ...series,
+              ...albumGenreNames,
+              ...albumRegionNames,
+            ].join(' '),
+          ),
+        );
+        const searchAlbum = padSearchColumn(
+          foldAlnum([acc.album, ...sourceAlbums].join(' ')),
+        );
+        const searchArtist = padSearchColumn(
+          foldAlnum(
+            [acc.artist, ...displayArtists, ...trackArtists].join(' '),
+          ),
+        );
+        const searchSource = padSearchColumn(
+          foldAlnum(sourceAlbums.join(' ')),
+        );
+        const searchComposer = padSearchColumn(
+          foldAlnum(composers.join(' ')),
+        );
+        const result = insertAlbum.run(
+          acc.key,
+          acc.album,
+          acc.artist,
+          acc.year,
+          acc.trackCount,
+          acc.duration,
+          acc.latest,
+          coverPath,
+          acc.noAlbum ? 1 : 0,
+          searchText,
+          searchAlbum,
+          searchArtist,
+          searchSource,
+          searchComposer,
+          albumRank,
+          artistRank,
+          keyRank,
+        );
+        const albumId = Number(result.lastInsertRowid);
+        for (let position = 0; position < albumArtistRows.length; position += 1) {
+          const row = albumArtistRows[position];
+          if (row) insertAlbumArtist.run(albumId, position, row.name, row.key);
+        }
+        for (let position = 0; position < sourceAlbums.length; position += 1) {
+          const sourceAlbum = sourceAlbums[position] ?? '';
+          insertAlbumSource.run(
+            albumId,
+            position,
+            sourceAlbum,
+            acc.sourcePaths.get(sourceAlbum) ?? null,
+          );
+        }
+        for (let position = 0; position < comments.length; position += 1) {
+          insertAlbumComment.run(albumId, position, comments[position] ?? '');
+        }
+        for (let position = 0; position < serieKeys.length; position += 1) {
+          insertAlbumSerie.run(albumId, position, serieKeys[position] ?? '');
+        }
+        for (let position = 0; position < genreKeys.length; position += 1) {
+          insertAlbumGenre.run(albumId, position, genreKeys[position] ?? '');
+        }
+        for (let position = 0; position < regionKeys.length; position += 1) {
+          insertAlbumRegion.run(
+            albumId,
+            position,
+            regionKeys[position] ?? '',
+          );
+        }
+
+        for (const row of trackRowsByKey.get(key) ?? []) {
+          const sourceAlbum = sourceAlbumTitle(row.source_album);
+          const visibleArtist = effectiveTrackArtist(row);
+          const searchTrackArtist = padSearchColumn(
+            foldAlnum(
+              [row.artist?.trim() ?? '', row.album_artist.trim()]
+                .filter(Boolean)
+                .join(' '),
+            ),
+          );
+          const trackGenreKeys = new Set<string>();
+          const trackRegionKeys = new Set<string>();
+          for (const tag of splitGenres(row.genre)) {
+            if (isRegionTag(tag.name)) {
+              trackRegionKeys.add(regionKey(tag.name));
+            } else {
+              trackGenreKeys.add(tag.key);
+            }
+          }
+          const trackGenreNames = [...trackGenreKeys].map(
+            (genre) => genreNames.get(genre) ?? genre,
+          );
+          const trackRegionNames = [...trackRegionKeys].map(
+            (region) => regionNames.get(region) ?? region,
+          );
+          const trackSerieNames = (row.track_series ?? [])
+            .map((name) => name.trim().replace(/\s+/g, ' '))
+            .filter(Boolean);
+          const trackSerieKeys = trackSerieNames
+            .map(seriesKey)
+            .filter(Boolean);
+          insertTrack.run(
+            row.id,
+            albumId,
+            row.title,
+            row.artist,
+            row.composer ?? null,
+            sourceAlbum,
+            row.year,
+            row.disc,
+            row.track,
+            row.duration,
+            isPlayableAudioExtension(row.format) ? 1 : 0,
+            row.date,
+            JSON.stringify(trackGenreNames),
+            JSON.stringify(trackRegionNames),
+            JSON.stringify([...trackGenreKeys]),
+            JSON.stringify([...trackRegionKeys]),
+            JSON.stringify(trackSerieNames),
+            JSON.stringify(trackSerieKeys),
+            padSearchColumn(foldAlnum(row.title)),
+            searchTrackArtist,
+            padSearchColumn(foldAlnum(sourceAlbum)),
+            padSearchColumn(foldAlnum(row.composer?.trim() ?? '')),
+            trackArtistRankFamily.rankOf(visibleArtist) ?? 0,
+            albumRank,
+          );
+        }
+      }
+
+      const recomputeFacet = (
+        table: 'genres' | 'regions' | 'series',
+        mapping: 'album_genres' | 'album_regions' | 'album_series',
+        keyColumn: 'genre_key' | 'region_key' | 'serie_key',
+        trackSQL: string,
+      ): void => {
+        const albumRows = db
+          .prepare(
+            `SELECT m.${keyColumn} AS key, COUNT(*) AS count
+               FROM ${mapping} m
+               JOIN albums a ON a.id = m.album_id
+              WHERE a.track_only = 0
+              GROUP BY m.${keyColumn}`,
+          )
+          .all() as Array<{ key: string; count: number }>;
+        const trackRows = db.prepare(trackSQL).all() as Array<{
+          key: string;
+          count: number;
+        }>;
+        const albumCounts = new Map<string, number>();
+        const trackCounts = new Map<string, number>();
+        for (const row of albumRows) {
+          albumCounts.set(String(row.key), Number(row.count));
+        }
+        for (const row of trackRows) {
+          trackCounts.set(String(row.key), Number(row.count));
+        }
+        const existing = db
+          .prepare(`SELECT key, name FROM ${table}`)
+          .all() as Array<{ key: string; name: string }>;
+        const deleteRow = db.prepare(`DELETE FROM ${table} WHERE key = ?`);
+        const updateRow = db.prepare(
+          `UPDATE ${table} SET album_count = ?, track_count = ? WHERE key = ?`,
+        );
+        for (const row of existing) {
+          const key = String(row.key);
+          const albumCount = albumCounts.get(key) ?? 0;
+          const trackCount = trackCounts.get(key) ?? 0;
+          if (albumCount === 0 && trackCount === 0) deleteRow.run(key);
+          else updateRow.run(albumCount, trackCount, key);
+        }
+        const remaining = db
+          .prepare(`SELECT key, name FROM ${table}`)
+          .all() as Array<{ key: string; name: string }>;
+        const ranks = rankValues(remaining.map((row) => String(row.name)));
+        const updateRank = db.prepare(
+          `UPDATE ${table} SET name_rank = ? WHERE key = ?`,
+        );
+        for (const row of remaining) {
+          updateRank.run(ranks.get(String(row.name)) ?? 0, String(row.key));
+        }
+      };
+
+      recomputeFacet(
+        'genres',
+        'album_genres',
+        'genre_key',
+        `SELECT j.value AS key, COUNT(*) AS count
+           FROM tracks t, json_each(t.genre_keys) j
+          GROUP BY j.value`,
+      );
+      recomputeFacet(
+        'regions',
+        'album_regions',
+        'region_key',
+        `SELECT j.value AS key, COUNT(*) AS count
+           FROM tracks t, json_each(t.region_keys) j
+          GROUP BY j.value`,
+      );
+      recomputeFacet(
+        'series',
+        'album_series',
+        'serie_key',
+        `SELECT key, COUNT(*) AS count FROM (
+           SELECT DISTINCT t.id AS track_id, s.serie_key AS key
+             FROM tracks t JOIN album_series s ON s.album_id = t.album_id
+           UNION
+           SELECT DISTINCT t.id AS track_id, j.value AS key
+             FROM tracks t, json_each(t.track_series_keys) j
+         ) GROUP BY key`,
+      );
+
+      const albumCountRow = db
+        .prepare('SELECT COUNT(*) AS count FROM albums WHERE track_only = 0')
+        .get() as { count: number };
+      const trackCountRow = db
+        .prepare('SELECT COUNT(*) AS count FROM tracks')
+        .get() as { count: number };
+      const albumTrackSum = db
+        .prepare('SELECT COALESCE(SUM(track_count), 0) AS count FROM albums')
+        .get() as { count: number };
+      const albumCount = Number(albumCountRow.count);
+      const trackCount = Number(trackCountRow.count);
+      if (Number(albumTrackSum.count) !== trackCount) {
+        throw new IncrementalFallbackError(
+          'album track counts do not match the track table',
+        );
+      }
+      const regionCountRow = db
+        .prepare('SELECT COUNT(*) AS count FROM regions')
+        .get() as { count: number };
+      const builtAt = new Date().toISOString();
+      const upsert = db.prepare(
+        `INSERT INTO meta(key, value) VALUES (?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      );
+      upsert.run('fingerprint', data.fingerprint);
+      upsert.run('version', String(data.version));
+      upsert.run('album_count', String(albumCount));
+      upsert.run('track_count', String(trackCount));
+      upsert.run('region_count', String(Number(regionCountRow.count)));
+      upsert.run('built_at', builtAt);
+      upsert.run('last_mdate', data.watermark.lastMdate);
+      upsert.run('max_id', String(data.watermark.maxId));
+      db.exec('COMMIT');
+
+      this.albumCount = albumCount;
+      this.trackCount = trackCount;
+      this.version = data.version;
+      this.fingerprint = data.fingerprint;
+      this.buildSignature = data.buildSignature;
+      this.refreshedAt = new Date(builtAt);
+      this.lastMdate = data.watermark.lastMdate;
+      this.maxId = data.watermark.maxId;
+      this.databaseBytes = this.currentDatabaseBytes();
+      this.reloadSearchNames();
+    } catch (error) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // Transaction may not have started.
+      }
+      if (
+        error instanceof RankInvariantError ||
+        error instanceof RankRebalanceLimitError ||
+        error instanceof RankOverflowError
+      ) {
+        throw new IncrementalFallbackError(error.message);
+      }
+      throw error;
+    }
+  }
+
+  private currentDatabaseBytes(): number {
+    const pages = Number(
+      this.db.prepare('PRAGMA page_count').get()?.page_count ?? 0,
+    );
+    const size = Number(
+      this.db.prepare('PRAGMA page_size').get()?.page_size ?? 0,
+    );
+    return pages * size;
   }
 
   /**
@@ -1744,6 +2596,8 @@ export class SqliteIndex {
         meta.fingerprint,
         meta.buildSignature,
         meta.builtAt,
+        meta.lastMdate,
+        meta.maxId,
       );
     } catch {
       try {

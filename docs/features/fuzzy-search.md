@@ -1,6 +1,6 @@
 # Fuzzy search
 
-Status: **Proposed** (planning only; no implementation yet).
+Status: **Proposed** — planning only; no implementation yet.
 
 ## Goal
 

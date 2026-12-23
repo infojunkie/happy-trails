@@ -3,8 +3,9 @@
 Happy Trails is a read-only browser for a Synology DSM music library stored in
 the `mediaserver` PostgreSQL database. The server aggregates the `music` table
 into a persistent SQLite search index (albums, tracks, facets, parsed artists
-and series, and FTS5 trigram search text) and rebuilds that index in a worker
-when a periodic fingerprint/configuration check detects changes. The Express
+and series, and FTS5 trigram search text), incrementally updates it for
+database-only changes, and rebuilds it in a worker for configuration,
+allowlist, schema, or unsupported changes detected by the periodic check. The Express
 API serves the index, live PostgreSQL album-track queries, and proxies
 Synology AudioStation/FileStation data through server-side DSM sessions.
 

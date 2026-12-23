@@ -32,7 +32,7 @@ async function main(): Promise<void> {
 
   try {
     const loadEnd = log?.time('postgres.load');
-    const { albums, tracks, fingerprint } = await loadLibraryRows(
+    const { albums, tracks, fingerprint, watermark } = await loadLibraryRows(
       log ?? undefined,
     );
     loadEnd?.({
@@ -46,7 +46,12 @@ async function main(): Promise<void> {
       tracks,
       version,
       databasePath,
-      { fingerprint, buildSignature, ...(log ? { logger: log } : {}) },
+      {
+        fingerprint,
+        buildSignature,
+        watermark,
+        ...(log ? { logger: log } : {}),
+      },
     );
     message = { ok: true };
     // Keep the file for the main thread; close only this connection.

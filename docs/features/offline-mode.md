@@ -1,6 +1,6 @@
 # Offline mode
 
-Status: **Proposed** (planning only; no implementation yet).
+Status: **Partially implemented** — playback outage recovery and reconnect polling are implemented; the cached offline index, offline UI, service worker, and audio cache remain planned.
 
 ## Goal
 
@@ -57,9 +57,10 @@ Out of scope:
   the SQLite index.
 - **Connectivity handling today:** the client polls `/api/status` every 30 s
   ([`STATUS_POLL_MS`](../../src/client/main.ts), `pollStatus()`), skips hidden
-  tabs, and silently ignores failures. Live mode timers quietly refresh
-  Playlists/Pins. There are no `online`/`offline` listeners, no shared
-  connectivity state, no header offline indicator, and no offline data source.
+  tabs, retries failed probes with backoff (2 s up to 30 s), and probes on
+  `online`/`offline`, focus, and visibility events. Live mode timers quietly
+  refresh Playlists/Pins. There is no shared offline state machine, header
+  offline indicator, or cached offline data source yet.
 - **Player resilience today:** active playback continues from the browser's
   buffered audio while the backend is unreachable, and interrupted playback
   preserves the queue/position and resumes after reconnection or sign-in

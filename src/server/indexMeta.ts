@@ -12,7 +12,15 @@ import { config } from './config.js';
  * logic alters the indexed data without a schema change. A persisted index is
  * reused until this value or the build-affecting configuration changes.
  */
-export const SCHEMA_VERSION = 22;
+export const SCHEMA_VERSION = 24;
+
+/** Source watermark used for incremental mdate/id change capture. */
+export interface IndexWatermark {
+  /** Highest included `music.mdate` at the snapshot, with microseconds. */
+  lastMdate: string;
+  /** Highest included `music.id` at the snapshot. */
+  maxId: number;
+}
 
 /** Metadata stored in the index's `meta` table and read back on startup. */
 export interface IndexMeta {
@@ -25,6 +33,8 @@ export interface IndexMeta {
   albumCount: number;
   trackCount: number;
   builtAt: string;
+  lastMdate: string;
+  maxId: number;
 }
 
 const SIGNATURE_PREFIX = 'happy-trails-index-signature-v2';
@@ -76,6 +86,8 @@ export function indexMetaRows(meta: IndexMeta): Array<[string, string]> {
     ['album_count', String(meta.albumCount)],
     ['track_count', String(meta.trackCount)],
     ['built_at', meta.builtAt],
+    ['last_mdate', meta.lastMdate],
+    ['max_id', String(meta.maxId)],
   ];
 }
 
@@ -110,6 +122,8 @@ export function readIndexMeta(db: DatabaseSync): IndexMeta | null {
   const fingerprint = values.get('fingerprint');
   const buildSignature = values.get('build_signature');
   const builtAt = values.get('built_at');
+  const lastMdate = values.get('last_mdate');
+  const maxId = numericMeta(values, 'max_id');
 
   if (
     schemaVersion === null ||
@@ -119,7 +133,9 @@ export function readIndexMeta(db: DatabaseSync): IndexMeta | null {
     fingerprint === undefined ||
     buildSignature === undefined ||
     builtAt === undefined ||
-    Number.isNaN(Date.parse(builtAt))
+    Number.isNaN(Date.parse(builtAt)) ||
+    lastMdate === undefined ||
+    maxId === null
   ) {
     return null;
   }
@@ -132,5 +148,7 @@ export function readIndexMeta(db: DatabaseSync): IndexMeta | null {
     albumCount,
     trackCount,
     builtAt,
+    lastMdate,
+    maxId,
   };
 }

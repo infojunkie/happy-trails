@@ -26,18 +26,29 @@ import {
   type BuildLogger,
 } from './buildLog.js';
 import { config } from './config.js';
-import { loadLibraryFingerprint, loadLibraryRows } from './db.js';
+import {
+  INCREMENTAL_MAX_CHANGED_ROWS,
+  loadIncludedTrackIds,
+  loadIncrementalAlbumRows,
+  loadIncrementalChanges,
+  loadLibraryFingerprint,
+  loadLibraryRows,
+  loadTrackRowsByIds,
+} from './db.js';
 import { indexBuildSignature } from './indexMeta.js';
 import type {
   IndexWorkerData,
   IndexWorkerMessage,
 } from './indexWorkerProtocol.js';
 import {
+  IncrementalFallbackError,
+  incrementalTrackAlbumKey,
   SqliteIndex,
   type AlbumsQuery,
   type AlbumsResult,
   type ArtistsQuery,
   type ArtistsResult,
+  type IncrementalSourceData,
   type TracksQuery,
   type TracksResult,
 } from './sqlite.js';
@@ -378,9 +389,8 @@ export class Library {
   }> {
     if (config.indexDbDir === null) {
       const loadEnd = logger?.time('postgres.load');
-      const { albums, tracks, fingerprint } = await loadLibraryRows(
-        logger,
-      );
+      const { albums, tracks, fingerprint, watermark } =
+        await loadLibraryRows(logger);
       loadEnd?.({
         albums: albums.length,
         tracks: tracks.length,
@@ -394,6 +404,7 @@ export class Library {
         {
           fingerprint,
           buildSignature: this.buildSignature,
+          watermark,
           ...(logger ? { logger } : {}),
         },
       );
@@ -504,6 +515,246 @@ export class Library {
         );
       });
     });
+  }
+
+  /**
+   * Try the option-2 mdate/id watermark update path. Returns true when the
+   * snapshot was applied; false means the caller should fall back to a full
+   * rebuild (unsupported delta, sparse-rank fallback, stale snapshot, or any
+   * apply error).
+   */
+  private async tryIncrementalUpdate(
+    log: BuildLogger,
+  ): Promise<boolean> {
+    const index = this.index;
+    if (!index || this.rebuilding) return false;
+    this.rebuilding = true;
+    const started = performance.now();
+    const fallback = (reason: string): false => {
+      log.event('build', 'incremental_fallback', {
+        reason,
+        durationMs: Math.round(performance.now() - started),
+        ...resourceSnapshot(),
+      });
+      return false;
+    };
+    try {
+      const watermark = index.incrementalWatermark;
+      const incremental = await loadIncrementalChanges(watermark);
+      const snapshot = incremental.state;
+      if (incremental.overflow) {
+        return fallback(
+          `more than ${INCREMENTAL_MAX_CHANGED_ROWS} changed rows`,
+        );
+      }
+      if (snapshot.fingerprint === index.fingerprint) {
+        return fallback('snapshot fingerprint did not move');
+      }
+      const changes = incremental.changes;
+
+      const oldLocations = index.trackLocations(
+        changes.map((change) => change.row.id),
+      );
+      let includedRows = changes
+        .filter((change) => change.included)
+        .map((change) => change.row);
+      let locations = oldLocations;
+      let removedIds = changes
+        .filter(
+          (change) => !change.included && oldLocations.has(change.row.id),
+        )
+        .map((change) => change.row.id);
+      const addedInitial = includedRows.filter(
+        (row) => !oldLocations.has(row.id),
+      ).length;
+      const expectedTracks =
+        index.trackCount + addedInitial - removedIds.length;
+
+      if (expectedTracks !== snapshot.tracks) {
+        // Deletes (or rows entering/leaving the filtered set without an
+        // mdate change) are invisible to the watermark query. Reconcile the
+        // complete included id set against SQLite tracks.
+        const sourceIds = await loadIncludedTrackIds(snapshot.fingerprint);
+        if (!sourceIds) return fallback('source changed during id reconciliation');
+        const indexIds = index.allTrackIds();
+        const sourceSet = new Set(sourceIds);
+        const indexSet = new Set(indexIds);
+        removedIds = indexIds.filter((id) => !sourceSet.has(id));
+        const addedIds = sourceIds.filter((id) => !indexSet.has(id));
+        const haveIds = new Set(includedRows.map((row) => row.id));
+        const missingAddedIds = addedIds.filter((id) => !haveIds.has(id));
+        if (missingAddedIds.length > 0) {
+          const fetched = await loadTrackRowsByIds(
+            missingAddedIds,
+            snapshot.fingerprint,
+          );
+          if (!fetched || fetched.length !== missingAddedIds.length) {
+            return fallback('source changed while loading added rows');
+          }
+          includedRows = [...includedRows, ...fetched];
+        }
+        locations = index.trackLocations([
+          ...new Set([
+            ...includedRows.map((row) => row.id),
+            ...removedIds,
+          ]),
+        ]);
+        const addedCount = includedRows.filter(
+          (row) => !locations.has(row.id),
+        ).length;
+        if (
+          index.trackCount + addedCount - removedIds.length !==
+          snapshot.tracks
+        ) {
+          return fallback('track count did not reconcile');
+        }
+      }
+
+      // A changed fingerprint with no observable indexed rows or removals
+      // cannot be explained by the watermark query (for example an edit that
+      // did not move mdate). Fall back to the full rebuild rather than
+      // silently accepting stale row data.
+      if (includedRows.length === 0 && removedIds.length === 0) {
+        return fallback('fingerprint changed without watermark changes');
+      }
+
+      const affectedKeys = new Set<string>();
+      const targets = new Map<
+        string,
+        { artist: string; title: string }
+      >();
+      const unknownArtists = new Set<string>();
+      for (const row of includedRows) {
+        const newKey = incrementalTrackAlbumKey(row);
+        affectedKeys.add(newKey);
+        const old = locations.get(row.id);
+        if (old) affectedKeys.add(old.albumKey);
+        const sourceAlbum = row.source_album;
+        if (
+          typeof sourceAlbum === 'string' &&
+          sourceAlbum.trim().length > 0
+        ) {
+          targets.set(`${row.album_artist}\u0000${sourceAlbum}`, {
+            artist: row.album_artist,
+            title: sourceAlbum,
+          });
+        } else {
+          unknownArtists.add(row.album_artist);
+        }
+      }
+      for (const id of removedIds) {
+        const old = locations.get(id);
+        if (!old) return fallback(`removed track ${id} has no index location`);
+        affectedKeys.add(old.albumKey);
+      }
+
+      // Existing albums contribute their stored raw-title targets; newly
+      // created album keys get their targets from the changed rows above.
+      const oldInfo = index.albumKeyInfo([...affectedKeys]);
+      for (const target of oldInfo.targets) {
+        targets.set(`${target.artist}\u0000${target.title}`, target);
+      }
+      for (const artist of oldInfo.unknownArtists) {
+        unknownArtists.add(artist);
+      }
+
+      const albums = await loadIncrementalAlbumRows(
+        [...targets.values()],
+        [...unknownArtists],
+        snapshot.fingerprint,
+      );
+      if (!albums) return fallback('source changed while loading affected albums');
+
+      const addedCount = includedRows.filter(
+        (row) => !locations.has(row.id),
+      ).length;
+      const modifiedCount = includedRows.length - addedCount;
+      const data: IncrementalSourceData = {
+        affectedKeys: [...affectedKeys],
+        albums: albums.albums,
+        tracks: albums.tracks,
+        version: this.version + 1,
+        fingerprint: snapshot.fingerprint,
+        buildSignature: this.buildSignature,
+        watermark: snapshot.watermark,
+      };
+
+      let nextIndex: SqliteIndex;
+      if (config.indexDbDir === null) {
+        await index.applyIncremental(data);
+        nextIndex = index;
+      } else {
+        const tempPath = this.buildDatabasePath();
+        let validated: SqliteIndex | null = null;
+        try {
+          await fs.promises.copyFile(this.indexDatabasePath(), tempPath);
+          const copy = SqliteIndex.openExisting(
+            tempPath,
+            this.buildSignature,
+          );
+          if (!copy) throw new Error('could not open index copy');
+          try {
+            await copy.applyIncremental(data);
+          } catch (error) {
+            copy.close();
+            throw error;
+          }
+          validated = SqliteIndex.openExisting(
+            tempPath,
+            this.buildSignature,
+          );
+          copy.close();
+          if (!validated) throw new Error('incremental index validation failed');
+          fs.renameSync(tempPath, this.indexDatabasePath());
+          nextIndex = validated;
+        } catch (error) {
+          validated?.close();
+          try {
+            fs.rmSync(tempPath, { force: true });
+          } catch {
+            // Ignore cleanup failures.
+          }
+          throw error;
+        }
+      }
+
+      const previous = this.index;
+      this.index = nextIndex;
+      this.fingerprint = snapshot.fingerprint;
+      this.version = nextIndex.version;
+      this.lastError = null;
+      if (previous && previous !== nextIndex) previous.close();
+      const durationMs = Math.round(performance.now() - started);
+      const reason = `database changed: ${addedCount} added, ${removedIds.length} removed, ${modifiedCount} modified`;
+      this.lastChangeReasons = [reason];
+      log.event('build', 'incremental', {
+        version: this.version,
+        added: addedCount,
+        removed: removedIds.length,
+        modified: modifiedCount,
+        affectedAlbums: affectedKeys.size,
+        durationMs,
+        ...resourceSnapshot(),
+      });
+      console.log(
+        `[library] version ${this.version}: updated index ` +
+          `(${addedCount} added, ${removedIds.length} removed, ` +
+          `${modifiedCount} modified) in ${durationMs} ms`,
+      );
+      return true;
+    } catch (error) {
+      log.event('build', 'incremental_fallback', {
+        durationMs: Date.now() - started,
+        message: error instanceof Error ? error.message : String(error),
+        ...resourceSnapshot(),
+      });
+      if (!(error instanceof IncrementalFallbackError)) {
+        console.warn('[library] incremental update failed; rebuilding:', error);
+      }
+      return false;
+    } finally {
+      this.rebuilding = false;
+    }
   }
 
   private async rebuild(
@@ -657,7 +908,7 @@ export class Library {
     try {
       const current = await loadLibraryFingerprint();
       const databaseChanged =
-        this.index === null || current !== this.fingerprint;
+        this.index === null || current.fingerprint !== this.fingerprint;
       if (databaseChanged) {
         reasons.push(
           this.index === null
@@ -679,6 +930,22 @@ export class Library {
         fingerprintCheckMs: Math.round(performance.now() - checkStarted),
         ...resourceSnapshot(),
       });
+      // Incremental mdate/id updates are only allowed when the database
+      // fingerprint is the sole rebuild trigger. Schema/config/allowlist
+      // changes and other rebuild triggers keep the full rebuild path.
+      const allowlistChanged =
+        (allowlistCheck?.changed.length ?? 0) > 0;
+      const canIncremental =
+        databaseChanged &&
+        !allowlistChanged &&
+        this.index !== null &&
+        reasons.length === 1;
+      if (
+        canIncremental &&
+        (await this.tryIncrementalUpdate(log))
+      ) {
+        return;
+      }
       logRebuild(reasons);
       const ok = await this.rebuild(
         this.index ? 'change' : 'retry',

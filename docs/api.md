@@ -15,7 +15,7 @@ Package metadata for Help → **About Happy Trails**, read from the repository's
 {
   "name": "happy-trails",
   "version": "4.4.0",
-  "schemaVersion": 22,
+  "schemaVersion": 24,
   "description": "Bringing back the joy of discovery into a Synology music collection!",
   "author": { "name": "Karim Ratib", "url": "https://karimratib.me/" },
   "contributors": [
@@ -36,8 +36,9 @@ every indexed track. `pageSize` is the effective `PAGE_SIZE` (clamped by
 `MAX_PAGE_SIZE`), which the client uses for paging and the Play all queue
 window. `coverflowIntervalMs` is the full-screen Cover Flow album duration.
 `lastCheckedAt` and `refreshing` describe the change-detection loop;
-`lastChangeReasons` lists why the most recent rebuild was triggered, and
-`allowlistWarnings` lists missing allowlist files.
+`lastChangeReasons` lists why the most recent rebuild or incremental update
+was triggered (for example `database changed: 2 added, 1 removed, 5 modified`),
+and `allowlistWarnings` lists missing allowlist files.
 `playbackEnabled` is true when a DSM URL is
 configured, i.e. when users can sign in and use the native Play controls.
 `audioStationLinkEnabled` reports whether the optional Audio Station handoff
@@ -55,7 +56,7 @@ watchdog. Status polling does not renew the session.
   "libraryVersion": 1,
   "lastRefreshed": "2026-11-02T12:00:00.000Z",
   "lastCheckedAt": "2026-11-02T12:00:30.000Z",
-  "lastChangeReasons": ["database fingerprint changed"],
+  "lastChangeReasons": ["database changed: 2 added, 1 removed, 5 modified"],
   "allowlistWarnings": [],
   "refreshing": false,
   "checkIntervalMs": 60000,
