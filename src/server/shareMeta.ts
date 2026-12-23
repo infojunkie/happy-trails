@@ -177,9 +177,9 @@ export function buildShareHead(meta: ShareMeta): string {
 }
 
 /**
- * Replace the shell's default title/description and inject the share tags.
- * The placeholder-free template is intentional: `/index.html` can still be
- * served statically with its defaults.
+ * Replace the shell's default title/description (when present) and inject the
+ * share tags. The shell itself stays placeholder-free; the server injects the
+ * package description on the homepage and route-specific tags elsewhere.
  */
 export function renderShareHtml(baseHtml: string, meta: ShareMeta): string {
   const head = buildShareHead(meta);

@@ -16,7 +16,7 @@ Package metadata for Help → **About Happy Trails**, read from the repository's
   "name": "happy-trails",
   "version": "4.4.0",
   "schemaVersion": 21,
-  "description": "Browse the Synology mediaserver music library.",
+  "description": "Bringing back the joy of discovery into a Synology music collection!",
   "author": { "name": "Karim Ratib", "url": "https://karimratib.me/" },
   "contributors": [
     { "name": "deepseek-v4-flash", "url": "https://platform.deepseek.com/" }

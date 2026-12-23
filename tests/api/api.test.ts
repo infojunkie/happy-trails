@@ -162,6 +162,27 @@ test('GET /api/about exposes package metadata', async () => {
   assert.notStrictEqual(body.homepageUrl, undefined);
 });
 
+test('homepage meta description comes from package.json', async () => {
+  const aboutResponse = await fetch(`${main.server.baseUrl}/api/about`);
+  assert.equal(aboutResponse.status, 200);
+  const aboutBody = (await aboutResponse.json()) as AboutResponse;
+  assert.ok(aboutBody.description);
+  const escaped = aboutBody.description
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+  for (const path of ['/', '/index.html']) {
+    const response = await fetch(`${main.server.baseUrl}${path}`);
+    assert.equal(response.status, 200);
+    const html = await response.text();
+    assert.ok(
+      html.includes(`<meta name="description" content="${escaped}" />`),
+      `${path} should use the package description`,
+    );
+  }
+});
+
 test('GET /api/session starts signed out', async () => {
   const { response, body } = await json<{
     authenticated: boolean;

@@ -60,6 +60,10 @@ import {
 
 const MAX_SEARCH_LENGTH = 200;
 const MAX_OFFSET = 1_000_000;
+/** Homepage/default description comes from package.json via /api/about. */
+const siteDescription =
+  about.description.trim() ||
+  'Browse the music library by album, filtered by genre.';
 /** Track audio is immutable and private to one browser session. */
 const STREAM_CACHE_CONTROL = 'private, max-age=3600';
 const FORWARDED_AUDIO_HEADERS = [
@@ -1479,8 +1483,19 @@ export function createApp(
       title: query ? `Search: ${query} — Happy Trails` : 'Happy Trails',
       description: query
         ? 'Matching albums, tracks, and artists in the Happy Trails music library.'
-        : 'Browse the music library by album, filtered by genre.',
+        : siteDescription,
       canonicalUrl: canonicalSearchUrl(origin, params),
+      type: 'website',
+      image: defaultShareImage(origin),
+    });
+  });
+
+  app.get('/index.html', (req, res) => {
+    const origin = shareOrigin(req);
+    sendSharePage(res, {
+      title: 'Happy Trails',
+      description: siteDescription,
+      canonicalUrl: `${origin}/`,
       type: 'website',
       image: defaultShareImage(origin),
     });
@@ -1500,7 +1515,7 @@ export function createApp(
     if (!dependencies.library.status().ready) {
       sendSharePage(res, {
         title: 'Happy Trails',
-        description: 'Browse the music library by album, filtered by genre.',
+        description: siteDescription,
         canonicalUrl,
         type: 'website',
         image: defaultShareImage(origin),
