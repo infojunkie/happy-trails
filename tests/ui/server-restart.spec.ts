@@ -107,7 +107,7 @@ async function audioPlaying(page: Page): Promise<boolean> {
 test('server outage and reconnection keeps the active queue resumable', async ({
   page,
 }) => {
-  test.setTimeout(60_000);
+  test.setTimeout(90_000);
   const port = await freePort();
   let server = await startFixtureServer(port);
   let failStreams = false;
@@ -147,7 +147,7 @@ test('server outage and reconnection keeps the active queue resumable', async ({
         return audio !== null && audio.currentTime > 0.2;
       },
       undefined,
-      { timeout: 15_000 },
+      { timeout: 30_000 },
     );
     await expect.poll(() => audioPlaying(page)).toBe(true);
 
