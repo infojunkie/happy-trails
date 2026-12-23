@@ -113,8 +113,6 @@ cleanup.
 
 ## Social cards
 
-### Social cards
-
 The server injects per-URL metadata into the SPA shell before sending it, so
 link unfurlers see the right title and image without running JavaScript:
 
@@ -215,9 +213,6 @@ start by itself.
 - Albums with no `album_artist` fall back to the track artist; albums without an
   artist fall back to `Unknown Artist`; a missing/empty album title becomes
   `(Unknown Album)`.
-- The multi-CD suffix must be preceded by whitespace. Titles that use `//`
-  inline without spaces (there is one such title in the current library) are
-  left untouched.
 - Raw genre values are split on commas, slashes, and plus signs before
   indexing, so `Rock/Pop`, `Jazz+Bossa Nova`, and `Jazz/Brazil` become separate
   labels (`Brazil` is then classified as a region). Labels that differ only by
