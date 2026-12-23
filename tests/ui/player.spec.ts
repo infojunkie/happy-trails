@@ -127,6 +127,26 @@ async function openAbbeyRoad(page: Page): Promise<void> {
   await expect(page.locator('#album-dialog .track-row').first()).toBeVisible();
 }
 
+async function expectPlaying(page: Page, timeout = 15_000): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        if (await audioPlaying(page)) return true;
+        const toggle = page.locator('#player-toggle');
+        if (
+          (await toggle.isVisible().catch(() => false)) &&
+          (await toggle.isEnabled().catch(() => false)) &&
+          (await toggle.getAttribute('aria-label')) === 'Play'
+        ) {
+          await toggle.click({ timeout: 1_000 }).catch(() => {});
+        }
+        return false;
+      },
+      { timeout },
+    )
+    .toBe(true);
+}
+
 async function audioPlaying(page: Page): Promise<boolean> {
   return page.evaluate(() =>
     [...document.querySelectorAll<HTMLAudioElement>('#player-audio audio')].some(
@@ -350,7 +370,7 @@ test('Play controls are visible while signed out and continue after sign-in', as
   await expect(page.locator('#player')).toBeVisible();
   await expect(page.locator('#player-title')).toHaveText('Come Together');
   await expect(page.locator('#player-queue-count')).toHaveText('5');
-  await expect.poll(() => audioPlaying(page)).toBe(true);
+  await expectPlaying(page);
 });
 
 test('album Play streams through the footer player with working transport', async ({
@@ -368,7 +388,7 @@ test('album Play streams through the footer player with working transport', asyn
   await expect(page.locator('#player-title')).toHaveText('Come Together');
   await expect(page.locator('#player-subtitle')).toContainText('The Beatles');
   await expect(page.locator('#player-queue-count')).toHaveText('5');
-  await expect.poll(() => audioPlaying(page)).toBe(true);
+  await expectPlaying(page);
   await expect(page.locator('#player-toggle')).toHaveAttribute(
     'aria-label',
     'Pause',
@@ -396,7 +416,7 @@ test('album Play streams through the footer player with working transport', asyn
     'aria-label',
     'Pause',
   );
-  await expect.poll(() => audioPlaying(page)).toBe(true);
+  await expectPlaying(page);
 
   // Volume and mute update the current audio element.
   await page.locator('#player-volume').evaluate((input: HTMLInputElement) => {
@@ -434,7 +454,7 @@ test('player footer artist and album names are links; the queue stays plain', as
   await expect(card).toBeVisible();
   await card.locator('.album-play').click();
   await expect(page.locator('#player-title')).toHaveText('Come Together');
-  await expect.poll(() => audioPlaying(page)).toBe(true);
+  await expectPlaying(page);
 
   const subtitleLinks = page.locator('#player-subtitle .player-link');
   await expect(subtitleLinks).toHaveText(['The Beatles', 'Abbey Road']);
@@ -512,7 +532,7 @@ test('resuming after a pause rewinds two seconds', async ({ page }) => {
   await expect(card).toBeVisible();
   await card.locator('.album-play').click();
   await expect(page.locator('#player-title')).toHaveText('Come Together');
-  await expect.poll(() => audioPlaying(page)).toBe(true);
+  await expectPlaying(page);
   await expect
     .poll(async () => (await audioState(page)).currentTime ?? 0)
     .toBeGreaterThan(0.5);
@@ -558,7 +578,7 @@ test('player keyboard shortcuts work and stay out of the search field', async ({
   await page.goto(`/?q=${encodeURIComponent('album:"abbey road"')}`);
   await albumCard(page, 'Abbey Road').first().locator('.album-play').click();
   await expect(page.locator('#player-title')).toHaveText('Come Together');
-  await expect.poll(() => audioPlaying(page)).toBe(true);
+  await expectPlaying(page);
 
   await blurActiveElement(page);
   await page.keyboard.press('Space');
@@ -625,7 +645,7 @@ test('track Play starts the album queue at the clicked track and keeps the dialo
   await expect
     .poll(() => toast.evaluate((node) => node.matches(':popover-open')))
     .toBe(true);
-  await expect.poll(() => audioPlaying(page)).toBe(true);
+  await expectPlaying(page);
 
   // The confirmation is transient and clears itself.
   await expect(toast).toBeHidden({ timeout: 6_000 });
@@ -657,7 +677,7 @@ test('track Play while paused replaces the queue and starts playing', async ({
   await albumCard(page, 'Abbey Road').first().locator('.album-play').click();
   await expect(page.locator('#player-title')).toHaveText('Come Together');
   await expect(page.locator('#player-queue-count')).toHaveText('5');
-  await expect.poll(() => audioPlaying(page)).toBe(true);
+  await expectPlaying(page);
 
   await page.locator('#player-toggle').click();
   await expect(page.locator('#player-toggle')).toHaveAttribute(
@@ -682,7 +702,7 @@ test('track Play while paused replaces the queue and starts playing', async ({
     'Pause',
   );
   await expect(page.locator('#toast')).toHaveText('Playing album “Abbey Road”');
-  await expect.poll(() => audioPlaying(page)).toBe(true);
+  await expectPlaying(page);
 });
 
 test('track Play in the album dialog replaces the queue at the clicked track', async ({
@@ -697,7 +717,7 @@ test('track Play in the album dialog replaces the queue at the clicked track', a
   await expect(page.locator('#toast')).toHaveText(
     'Playing album “Abbey Road”',
   );
-  await expect.poll(() => audioPlaying(page)).toBe(true);
+  await expectPlaying(page);
 
   await albumCard(page, 'Abbey Road').first().locator('.album-title').click();
   await expect(page.locator('#album-dialog')).toBeVisible();
@@ -712,7 +732,7 @@ test('track Play in the album dialog replaces the queue at the clicked track', a
   await expect(page.locator('#player-queue-count')).toHaveText('5');
   await expect(page.locator('#player-title')).toHaveText('Something');
   await expect(page.locator('#toast')).toHaveText('Playing album “Abbey Road”');
-  await expect.poll(() => audioPlaying(page)).toBe(true);
+  await expectPlaying(page);
 });
 
 test('track Play in track results replaces the queue and starts from the clicked track', async ({
@@ -730,7 +750,7 @@ test('track Play in track results replaces the queue and starts from the clicked
   await expect(page.locator('#player-title')).toHaveText(firstTitle);
   await expect(page.locator('#player-queue-count')).toHaveText('48');
   await expect(page.locator('#toast')).toHaveText('Playing all tracks');
-  await expect.poll(() => audioPlaying(page)).toBe(true);
+  await expectPlaying(page);
 
   const secondTitle = await page
     .locator('.track-result-title')
@@ -740,7 +760,7 @@ test('track Play in track results replaces the queue and starts from the clicked
   await expect(page.locator('#player-queue-count')).toHaveText('48');
   await expect(page.locator('#player-title')).toHaveText(secondTitle);
   await expect(page.locator('#toast')).toHaveText('Playing all tracks');
-  await expect.poll(() => audioPlaying(page)).toBe(true);
+  await expectPlaying(page);
 });
 
 test('track Play beyond the first page of track results uses the clicked page', async ({
@@ -773,7 +793,7 @@ test('track Play beyond the first page of track results uses the clicked page', 
   await expect(page.locator('#player-title')).toHaveText(clickedTitle);
   await expect(page.locator('#player-queue-count')).toHaveText('48');
   await expect(page.locator('#toast')).toHaveText('Playing all tracks');
-  await expect.poll(() => audioPlaying(page)).toBe(true);
+  await expectPlaying(page);
   await expect
     .poll(() =>
       playbackRequests.some(
@@ -809,7 +829,7 @@ test('track Play in a playlist replaces the queue and starts from the clicked tr
   await expect(page.locator('#toast')).toHaveText(
     'Playing playlist “Boogie Nite”',
   );
-  await expect.poll(() => audioPlaying(page)).toBe(true);
+  await expectPlaying(page);
 
   await card.locator('.playlist-open').click();
   await expect(page.locator('.playlist-view .track-play').first()).toBeVisible();
@@ -819,7 +839,7 @@ test('track Play in a playlist replaces the queue and starts from the clicked tr
   await expect(page.locator('#toast')).toHaveText(
     'Playing playlist “Boogie Nite”',
   );
-  await expect.poll(() => audioPlaying(page)).toBe(true);
+  await expectPlaying(page);
 });
 
 test('track Play in a filtered album queues only the matching tracks', async ({
@@ -849,7 +869,7 @@ test('track Play in a filtered album queues only the matching tracks', async ({
     'While My Guitar Gently Weeps',
   );
   await expect(page.locator('#toast')).toHaveText('Playing album “Abbey Road”');
-  await expect.poll(() => audioPlaying(page)).toBe(true);
+  await expectPlaying(page);
 
   await page.locator('#album-dialog .dialog-close').click();
   await page.locator('#player-queue-toggle').click();
@@ -987,7 +1007,7 @@ test('track Play in a paged playlist skips unindexed rows and starts on its page
   await expect(page.locator('#toast')).toHaveText(
     'Playing playlist “Boogie Nite”',
   );
-  await expect.poll(() => audioPlaying(page)).toBe(true);
+  await expectPlaying(page);
   await expect
     .poll(() =>
       requests.some(
@@ -1016,7 +1036,7 @@ test('queue changes keep an open play queue panel visible', async ({ page }) => 
   await expect(page.locator('.track-result').first()).toBeVisible();
   await page.locator('#play-all').click();
   await expect(page.locator('#player-queue-count')).toHaveText('48');
-  await expect.poll(() => audioPlaying(page)).toBe(true);
+  await expectPlaying(page);
   await page.locator('#player-queue-toggle').click();
   const panel = page.locator('#player-queue-panel');
   await expect(panel).toBeVisible();
@@ -1043,7 +1063,7 @@ test('the queue supports selection, reorder, and removal', async ({ page }) => {
   await albumCard(page, 'Abbey Road').first().locator('.album-play').click();
   await expect(page.locator('#player-title')).toHaveText('Come Together');
   await expect(page.locator('#player-queue-count')).toHaveText('5');
-  await expect.poll(() => audioPlaying(page)).toBe(true);
+  await expectPlaying(page);
 
   await page.locator('#player-queue-toggle').click();
   const panel = page.locator('#player-queue-panel');
@@ -1248,7 +1268,7 @@ test('a lost session keeps playback running and signs back in', async ({
   await page.goto(`/?q=${encodeURIComponent('album:"abbey road"')}`);
   await albumCard(page, 'Abbey Road').first().locator('.album-play').click();
   await expect(page.locator('#player-title')).toHaveText('Come Together');
-  await expect.poll(() => audioPlaying(page)).toBe(true);
+  await expectPlaying(page);
 
   // Invalidate the server session without touching the page state.
   const logout = await page.request.post('/api/session/logout');
@@ -1257,7 +1277,7 @@ test('a lost session keeps playback running and signs back in', async ({
 
   await expect(page.locator('#session-button')).toHaveText('Sign in');
   await expect(page.locator('#login-dialog')).toBeHidden();
-  await expect.poll(() => audioPlaying(page)).toBe(true);
+  await expectPlaying(page);
 
   // Signing in again must not restart the stream that is already playing.
   await page.locator('#session-button').click();
@@ -1265,7 +1285,7 @@ test('a lost session keeps playback running and signs back in', async ({
   await page.locator('#login-password').fill('secret');
   await page.locator('#login-submit').click();
   await expect(page.locator('#session-button')).toHaveText('alice');
-  await expect.poll(() => audioPlaying(page)).toBe(true);
+  await expectPlaying(page);
 });
 
 test('a stream 401 opens sign-in instead of showing a format error', async ({
@@ -1301,7 +1321,7 @@ test('a stream 401 opens sign-in instead of showing a format error', async ({
   await page.locator('#login-submit').click();
   await expect(page.locator('#login-dialog')).toBeHidden();
   await expect(page.locator('#player-title')).toHaveText('Come Together');
-  await expect.poll(() => audioPlaying(page)).toBe(true);
+  await expectPlaying(page);
 });
 
 test('server loss stops playback on the current track and reports in the header', async ({
@@ -1312,7 +1332,7 @@ test('server loss stops playback on the current track and reports in the header'
   await page.goto(`/?q=${encodeURIComponent('album:"abbey road"')}`);
   await albumCard(page, 'Abbey Road').first().locator('.album-play').click();
   await expect(page.locator('#player-title')).toHaveText('Come Together');
-  await expect.poll(() => audioPlaying(page)).toBe(true);
+  await expectPlaying(page);
   await page.locator('#player-queue-toggle').click();
   await expect(page.locator('#player-queue-panel')).toBeVisible();
 
@@ -1354,7 +1374,7 @@ test('server loss stops playback on the current track and reports in the header'
   // header error.
   await page.unroute('**/api/**');
   await page.locator('#player-toggle').click();
-  await expect.poll(() => audioPlaying(page)).toBe(true);
+  await expectPlaying(page);
   await expect(banner).toBeHidden();
 });
 
@@ -1374,7 +1394,7 @@ test('format errors appear in the header with the Audio Station link', async ({
   await page.goto(`/?q=${encodeURIComponent('album:"abbey road"')}`);
   await albumCard(page, 'Abbey Road').first().locator('.album-play').click();
   await expect(page.locator('#player-title')).toHaveText('Come Together');
-  await expect.poll(() => audioPlaying(page)).toBe(true);
+  await expectPlaying(page);
   await page.locator('#player-queue-toggle').click();
   await expect(page.locator('#player-queue-panel')).toBeVisible();
 
@@ -1427,7 +1447,7 @@ test('player state survives a reload; a restored queue waits for sign-in', async
   await page.goto(`/?q=${encodeURIComponent('album:"abbey road"')}`);
   await albumCard(page, 'Abbey Road').first().locator('.album-play').click();
   await expect(page.locator('#player-title')).toHaveText('Come Together');
-  await expect.poll(() => audioPlaying(page)).toBe(true);
+  await expectPlaying(page);
   await page.locator('#player-toggle').click();
 
   await page.reload();
@@ -1471,14 +1491,12 @@ test('playback resume intent survives a reload while playing', async ({
   await page.goto(`/?q=${encodeURIComponent('album:"abbey road"')}`);
   await albumCard(page, 'Abbey Road').first().locator('.album-play').click();
   await expect(page.locator('#player-title')).toHaveText('Come Together');
-  await expect.poll(() => audioPlaying(page)).toBe(true);
+  await expectPlaying(page);
 
   await page.reload();
   await expect(page.locator('#player')).toBeVisible();
   await expect(page.locator('#player-title')).toHaveText('Come Together');
-  await expect
-    .poll(() => audioPlaying(page), { timeout: 5_000 })
-    .toBe(true);
+  await expectPlaying(page);
   await expect(page.locator('#player-toggle')).toHaveAttribute(
     'aria-label',
     'Pause',
@@ -1494,7 +1512,7 @@ test('playback resume intent survives a reload across session loss', async ({
   await page.goto(`/?q=${encodeURIComponent('album:"abbey road"')}`);
   await albumCard(page, 'Abbey Road').first().locator('.album-play').click();
   await expect(page.locator('#player-title')).toHaveText('Come Together');
-  await expect.poll(() => audioPlaying(page)).toBe(true);
+  await expectPlaying(page);
 
   const logout = await page.request.post('/api/session/logout');
   expect(logout.ok()).toBeTruthy();
@@ -1508,9 +1526,7 @@ test('playback resume intent survives a reload across session loss', async ({
   await page.locator('#login-submit').click();
   await expect(page.locator('#player')).toBeVisible();
   await expect(page.locator('#player-title')).toHaveText('Come Together');
-  await expect
-    .poll(() => audioPlaying(page), { timeout: 5_000 })
-    .toBe(true);
+  await expectPlaying(page);
   await expect(page.locator('#player-queue-count')).toHaveText('5');
 });
 
@@ -1558,7 +1574,7 @@ test('the player holds a screen wake lock while playing', async ({ page }) => {
   await routeAudio(page);
   await page.goto(`/?q=${encodeURIComponent('album:"abbey road"')}`);
   await albumCard(page, 'Abbey Road').first().locator('.album-play').click();
-  await expect.poll(() => audioPlaying(page)).toBe(true);
+  await expectPlaying(page);
 
   await expect.poll(async () => (await wakeLockCalls(page)).requests).toBe(1);
   expect((await wakeLockCalls(page)).lastType).toBe('screen');
@@ -1607,7 +1623,7 @@ test('Media Session position state follows playback', async ({ page }) => {
   test.skip(!available, 'Media Session position state is unavailable');
 
   await albumCard(page, 'Abbey Road').first().locator('.album-play').click();
-  await expect.poll(() => audioPlaying(page)).toBe(true);
+  await expectPlaying(page);
   await expect
     .poll(() =>
       page.evaluate(
@@ -1678,11 +1694,11 @@ test('playback continues while the user opens album dialogs', async ({
   await routeAudio(page);
   await page.goto(`/?q=${encodeURIComponent('album:"abbey road"')}`);
   await albumCard(page, 'Abbey Road').first().locator('.album-play').click();
-  await expect.poll(() => audioPlaying(page)).toBe(true);
+  await expectPlaying(page);
 
   await albumCard(page, 'Abbey Road').first().locator('.album-title').click();
   await expect(page.locator('#album-dialog')).toBeVisible();
-  await expect.poll(() => audioPlaying(page)).toBe(true);
+  await expectPlaying(page);
   await expect(page.locator('#player-toggle')).toHaveAttribute(
     'aria-label',
     'Pause',

@@ -581,10 +581,9 @@ class Player {
   unlockAudio(): void {
     if (this.audioUnlocked) return;
     this.audioUnlocked = true;
-    for (let index = 0; index < 2; index += 1) {
-      const audio = new Audio(SILENT_WAV_URI);
-      const playback = audio.play();
-      if (!playback) continue;
+    const audio = new Audio(SILENT_WAV_URI);
+    const playback = audio.play();
+    if (playback) {
       const cleanup = (): void => {
         audio.pause();
         audio.removeAttribute('src');
