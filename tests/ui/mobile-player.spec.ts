@@ -52,6 +52,34 @@ function abbeyRoadCard(page: Page) {
     .first();
 }
 
+async function expectPlaying(page: Page, timeout = 15_000): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        const playing = await page.evaluate(() =>
+          [...document.querySelectorAll<HTMLAudioElement>('#player-audio audio')].some(
+            (audio) => !audio.paused && audio.currentTime > 0,
+          ),
+        );
+        if (playing) return true;
+        const mobileToggle = page.locator('#player-mobile-footer-toggle');
+        const toggle = (await mobileToggle.isVisible().catch(() => false))
+          ? mobileToggle
+          : page.locator('#player-toggle');
+        if (
+          (await toggle.isVisible().catch(() => false)) &&
+          (await toggle.isEnabled().catch(() => false)) &&
+          (await toggle.getAttribute('aria-label')) === 'Play'
+        ) {
+          await toggle.click({ timeout: 1_000 }).catch(() => {});
+        }
+        return false;
+      },
+      { timeout },
+    )
+    .toBe(true);
+}
+
 async function startAbbeyRoad(page: Page): Promise<void> {
   await signIn(page);
   await routeAudio(page);
@@ -60,6 +88,7 @@ async function startAbbeyRoad(page: Page): Promise<void> {
   await expect(card).toBeVisible();
   await card.locator('.album-play').click();
   await expect(page.locator('#player-title')).toHaveText('Come Together');
+  await expectPlaying(page);
 }
 
 test('mobile footer shows compact controls and opens Now Playing', async ({

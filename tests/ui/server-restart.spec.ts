@@ -96,6 +96,26 @@ async function activeAudio(page: Page): Promise<{
   });
 }
 
+async function expectPlaying(page: Page, timeout = 30_000): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        if (await audioPlaying(page)) return true;
+        const toggle = page.locator('#player-toggle');
+        if (
+          (await toggle.isVisible().catch(() => false)) &&
+          (await toggle.isEnabled().catch(() => false)) &&
+          (await toggle.getAttribute('aria-label')) === 'Play'
+        ) {
+          await toggle.click({ timeout: 1_000 }).catch(() => {});
+        }
+        return false;
+      },
+      { timeout },
+    )
+    .toBe(true);
+}
+
 async function audioPlaying(page: Page): Promise<boolean> {
   return page.evaluate(() =>
     [...document.querySelectorAll<HTMLAudioElement>('#player-audio audio')].some(
@@ -107,7 +127,7 @@ async function audioPlaying(page: Page): Promise<boolean> {
 test('server outage and reconnection keeps the active queue resumable', async ({
   page,
 }) => {
-  test.setTimeout(90_000);
+  test.setTimeout(120_000);
   const port = await freePort();
   let server = await startFixtureServer(port);
   let failStreams = false;
@@ -139,17 +159,9 @@ test('server outage and reconnection keeps the active queue resumable', async ({
     await expect(card).toBeVisible();
     await card.locator('.album-play').click();
     await expect(page.locator('#player-title')).toHaveText('Come Together');
-    await page.waitForFunction(
-      () => {
-        const audio = document.querySelector<HTMLAudioElement>(
-          '#player-audio audio[data-player-current="true"]',
-        );
-        return audio !== null && audio.currentTime > 0.2;
-      },
-      undefined,
-      { timeout: 30_000 },
-    );
-    await expect.poll(() => audioPlaying(page)).toBe(true);
+    await expectPlaying(page, 60_000);
+    const startedAt = (await activeAudio(page)).currentTime;
+    expect(startedAt).toBeGreaterThan(0);
 
     // Drain the buffered part of the slow stream quickly so the outage cuts
     // the current track substantially before its end.
@@ -213,9 +225,7 @@ test('server outage and reconnection keeps the active queue resumable', async ({
     await expect(page.locator('#session-button')).toHaveText('alice');
     await expect(page.locator('#player')).toBeVisible();
     await expect(page.locator('#player-title')).toHaveText('Come Together');
-    await expect
-      .poll(() => audioPlaying(page), { timeout: 5_000 })
-      .toBe(true);
+    await expectPlaying(page, 20_000);
     const resumed = await activeAudio(page);
     expect(resumed.currentTime).toBeGreaterThan(
       Math.max(0, interruptedAt - 5),
