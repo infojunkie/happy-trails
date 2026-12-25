@@ -342,12 +342,12 @@ Recommended layout:
 Desktop mockup (facets sidebar, decade ribbon, highlighted 1970s/1980s bands,
 year units, decade-only and multi-year examples):
 
-![Desktop timeline mockup](timeline-mockup-desktop.png)
+![Desktop timeline mockup](timeline-view/timeline-mockup-desktop.png)
 
 Mobile mockup (horizontally scrollable decade ribbon and year units, compact
 cards, fixed player):
 
-![Mobile timeline mockup](timeline-mockup-mobile.png)
+![Mobile timeline mockup](timeline-view/timeline-mockup-mobile.png)
 
 Mockup notes:
 
