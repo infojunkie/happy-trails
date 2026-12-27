@@ -39,7 +39,9 @@ test('desktop field opens the dialog with the applied query', async ({
   }
 });
 
-test('clicking a field name edits the query draft', async ({ page }) => {
+test('clicking a field name edits the query draft at the caret or selection', async ({
+  page,
+}) => {
   await page.goto('/');
   await expect(page.locator('.album-card').first()).toBeVisible();
   const input = await openSearch(page);
@@ -47,37 +49,76 @@ test('clicking a field name edits the query draft', async ({ page }) => {
     page
       .locator('.search-operator-fields button', { hasText: `${name}:` })
       .first();
+  const select = async (start: number, end: number) => {
+    await input.evaluate(
+      (element, [rangeStart, rangeEnd]: [number, number]) => {
+        const field = element as HTMLInputElement;
+        field.focus();
+        field.setSelectionRange(rangeStart, rangeEnd);
+      },
+      [start, end] as [number, number],
+    );
+  };
 
-  // The first plain term is prefixed, skipping fielded terms.
-  await input.fill('album:"kind of blue" miles');
+  // A plain selection is prefixed in place.
+  await input.fill('beatles abbey');
+  await select(0, 7);
   await fieldButton('artist').click();
-  await expect(input).toHaveValue('album:"kind of blue" artist:miles');
+  await expect(input).toHaveValue('artist:beatles abbey');
 
-  // A quoted phrase is one term; the prefix goes outside the quotes.
+  // A selection containing whitespace is enclosed in quotes.
+  await input.fill('beatles abbey stones');
+  await select(8, 20);
+  await fieldButton('album').click();
+  await expect(input).toHaveValue('beatles album:"abbey stones"');
+
+  // An already quoted selection is prefixed outside the quotes.
   await input.fill('"abbey road"');
+  await select(0, 12);
   await fieldButton('album').click();
   await expect(input).toHaveValue('album:"abbey road"');
 
-  // Operators are skipped and parentheses are transparent.
-  await input.fill('NOT(album:x beatles)');
+  // A caret or selection inside an existing field name replaces it.
+  await input.fill('album:beatles');
+  await select(2, 2);
   await fieldButton('artist').click();
-  await expect(input).toHaveValue('NOT(album:x artist:beatles)');
+  await expect(input).toHaveValue('artist:beatles');
 
-  // Aliases count as fielded too.
-  await input.fill('label:blue note');
-  await fieldButton('track').click();
-  await expect(input).toHaveValue('label:blue track:note');
+  await input.fill('album:beatles');
+  await select(0, 13);
+  await fieldButton('artist').click();
+  await expect(input).toHaveValue('artist:beatles');
 
-  // With every term fielded, append the field and put the caret after it.
-  await input.fill('album:x artist:y');
-  await fieldButton('genre').click();
-  await expect(input).toHaveValue('album:x artist:y genre:');
+  // A caret inside a token prefixes that token.
+  await input.fill('beatles abbey');
+  await select(3, 3);
+  await fieldButton('artist').click();
+  await expect(input).toHaveValue('artist:beatles abbey');
+
+  // A caret right at the last character of a token prefixes that token.
+  await input.fill('beatles abbey');
+  await select(7, 7);
+  await fieldButton('artist').click();
+  await expect(input).toHaveValue('artist:beatles abbey');
+
+  // Same for the last token in the draft.
+  await input.fill('beatles abbey');
+  await select(13, 13);
+  await fieldButton('artist').click();
+  await expect(input).toHaveValue('beatles artist:abbey');
+
+  // A caret beyond the last token appends the field and moves the caret to
+  // the end.
+  await input.fill('beatles abbey ');
+  await select(14, 14);
+  await fieldButton('artist').click();
+  await expect(input).toHaveValue('beatles abbey artist:');
   await expect(input).toBeFocused();
   expect(
     await input.evaluate(
       (element) => (element as HTMLInputElement).selectionStart,
     ),
-  ).toBe('album:x artist:y genre:'.length);
+  ).toBe('beatles abbey artist:'.length);
 
   // The clicks edit the draft without submitting or closing the dialog.
   await expect(page.locator('#search-dialog')).toBeVisible();

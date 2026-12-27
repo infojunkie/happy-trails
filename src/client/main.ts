@@ -40,7 +40,6 @@ import {
   type TracksResponse,
 } from '../shared/types.js';
 import {
-  SEARCH_FIELD_ALIASES,
   SEARCH_FIELDS,
   type SearchField,
 } from '../shared/searchFields.js';
@@ -58,6 +57,7 @@ import {
   rememberSearch,
   SEARCH_HISTORY_KEY,
 } from './searchHistory.js';
+import { insertSearchField as insertFieldIntoQuery } from './searchFieldInsert.js';
 import { shareLink, type ShareOutcome } from './share.js';
 import { loadPages } from './pageLoader.js';
 import {
@@ -981,110 +981,26 @@ function renderSearchOperatorSummary(): void {
   );
 }
 
-/** Field prefixes accepted by the parser, so aliases count as fielded. */
-const SEARCH_FIELD_PREFIXES = new Set(Object.keys(SEARCH_FIELD_ALIASES));
-
-function nextNonSpaceIsOpenParen(query: string, from: number): boolean {
-  for (let cursor = from; cursor < query.length; cursor += 1) {
-    const character = query[cursor];
-    if (character === undefined) return false;
-    if (!/\s/.test(character)) return character === '(';
-  }
-  return false;
-}
-
-/** Index just past a quoted value, honoring backslash escapes. */
-function skipQuotedValue(query: string, index: number): number {
-  let cursor = index + 1;
-  while (cursor < query.length) {
-    const character = query[cursor];
-    if (character === '\\' && cursor + 1 < query.length) {
-      cursor += 2;
-      continue;
-    }
-    if (character === '"') return cursor + 1;
-    cursor += 1;
-  }
-  return cursor;
-}
-
 /**
- * Start of the first term without a `field:` prefix, or null when every term
- * is fielded. Parentheses and operators are skipped; a quoted phrase is one
- * term, and its prefix is inserted outside the opening quote.
- */
-function firstPlainTermStart(query: string): number | null {
-  let index = 0;
-  while (index < query.length) {
-    const character = query[index] ?? '';
-    if (/\s/.test(character) || character === '(' || character === ')') {
-      index += 1;
-      continue;
-    }
-
-    const termStart = index;
-    let cursor = index;
-    while (cursor < query.length && /[A-Za-z0-9_-]/.test(query[cursor] ?? '')) {
-      cursor += 1;
-    }
-    const fielded =
-      cursor > index &&
-      query[cursor] === ':' &&
-      SEARCH_FIELD_PREFIXES.has(query.slice(index, cursor).toLowerCase());
-    if (fielded) index = cursor + 1;
-
-    const valueStart = index;
-    if (query[index] === '"') {
-      index = skipQuotedValue(query, index);
-    } else {
-      while (
-        index < query.length &&
-        !/\s/.test(query[index] ?? '') &&
-        query[index] !== '(' &&
-        query[index] !== ')'
-      ) {
-        index += 1;
-      }
-    }
-
-    if (fielded) continue;
-
-    if (query[valueStart] !== '"') {
-      const value = query.slice(valueStart, index).toUpperCase();
-      if (value === 'AND' || value === 'OR') continue;
-      if (value === 'NOT' && nextNonSpaceIsOpenParen(query, index)) continue;
-    }
-    return termStart;
-  }
-  return null;
-}
-
-/**
- * Prefix the first plain term in the draft with `field:`, or append the
- * prefix when every term is already fielded. Appending leaves the caret after
- * the new prefix; prefixing preserves the current selection.
+ * Apply a field prefix to the search draft at the current selection/caret.
+ * The pure insertion rules live in searchFieldInsert.ts.
  */
 function insertSearchField(field: SearchField): void {
   const draft = searchInput.value;
   const selectionStart = searchInput.selectionStart ?? draft.length;
   const selectionEnd = searchInput.selectionEnd ?? selectionStart;
-  const target = firstPlainTermStart(draft);
-  const prefix = `${field}:`;
-
-  if (target === null) {
-    const separator = draft.length === 0 || /\s$/.test(draft) ? '' : ' ';
-    searchInput.value = `${draft}${separator}${prefix}`;
-    const caret = searchInput.value.length;
-    searchInput.focus();
-    searchInput.setSelectionRange(caret, caret);
-    return;
-  }
-
-  searchInput.value = draft.slice(0, target) + prefix + draft.slice(target);
-  const shift = (position: number): number =>
-    position >= target ? position + prefix.length : position;
+  const insertion = insertFieldIntoQuery(
+    draft,
+    selectionStart,
+    selectionEnd,
+    field,
+  );
+  searchInput.value = insertion.value;
   searchInput.focus();
-  searchInput.setSelectionRange(shift(selectionStart), shift(selectionEnd));
+  searchInput.setSelectionRange(
+    insertion.selectionStart,
+    insertion.selectionEnd,
+  );
 }
 
 function setSearchMode(mode: SearchMode): void {

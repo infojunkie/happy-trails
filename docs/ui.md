@@ -184,10 +184,17 @@ Screenshots (desktop and mobile) are shown alongside the main features in the
   the backdrop, or the close button discard an unsubmitted draft. The dialog is
   full-width on phones and spans from the brand to the search box over the
   header row on desktop, with a footer summarizing the recognized fields and
-  operators. The field names there are clickable: clicking one inserts
-  `field:` before the first plain term (outside any quotes, ignoring
-  parentheses and operators), or appends it to the end with the caret ready
-  when every term is already fielded.
+  operators. The field names there are clickable: clicking one applies
+  `field:` at the current selection or caret. If the selection includes a
+  field name, or the caret targets a term that already has a field (including
+  within or at either edge of the field name), that field name is replaced —
+  including aliases — instead of adding another prefix. Otherwise, a
+  selection gets the prefix in front of it, wrapped in quotes when it
+  contains whitespace and is not already inside a quoted phrase. With no
+  selection, the term containing the caret, right in front of it, or right at
+  its last character is prefixed; a caret in the gap before a later term
+  targets that next term (operators and parentheses are skipped), and a caret
+  beyond the last term appends the field at the end with the caret ready.
 - Fielded search syntax: `album:"abbey road" artist:beatles`,
   `track:"come together"`, `genre:"Jazz" region:"Brazil"`, `composer:jobim`,
   `serie:"Rock Candy"`, `source:"Bonus Tracks"`, combined with `AND`, `OR`,
@@ -342,8 +349,9 @@ matches the entire query, tracks matching at least one positive query term are
 marked as matching so the contributing tracks are shown instead of an empty
 list; terms under `NOT(...)` are not counted as contributors.
 
-Prefix a term value with `=` to require complete folded words rather than a
-substring: `=road`, `="abbey road"`, `artist:=beatles`,
+Prefix a term value with `=` to require complete words (ignoring case,
+accents, ligatures, and punctuation) rather than a substring: `=road`,
+`="abbey road"`, `artist:=beatles`,
 `album:="abbey road"`, `track:=guitar`. A quoted phrase must match complete
 adjacent words, and the operator works with fields, parentheses, and
 `AND`/`OR`/`NOT(...)`. The operator has no effect on fields that are already
@@ -353,7 +361,7 @@ exact (`albumartist:`, `genre:`, `region:`, `serie:`).
 | --- | --- |
 | `album` | Merged album title and all raw source titles. |
 | `artist` | Effective album artist, parsed artists, and track-level artists in Albums mode; the track artist or album artist in Tracks mode. |
-| `albumartist` | Parsed album artist only, matched exactly as a folded full name (`albumartists`, `album_artist`, and `album-artist` are aliases). Unlike `artist:`, track-level guest credits do not match. |
+| `albumartist` | Parsed album artist only, matched exactly as the full name (ignoring case, accents, ligatures, and punctuation; `albumartists`, `album_artist`, and `album-artist` are aliases). For example, `albumartist:Beatles` does not match *The Beatles*; use `albumartist:"The Beatles"`. Unlike `artist:`, track-level guest credits do not match. |
 | `track` | Track titles. In Albums mode, returns albums that contain a matching track. |
 | `genre` | Genre tags, excluding country/region tags, matched exactly (`genres` is an alias). |
 | `region` | Country/region tags from the genre column, matched exactly (`regions` is an alias). |

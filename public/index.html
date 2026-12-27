@@ -730,8 +730,12 @@
               <dd>Album artist, parsed artists, and track artists.</dd>
               <dt><code>albumartist:</code></dt>
               <dd>
-                Parsed album artist only, matched exactly (excludes
-                track-level guest credits). Aliases:
+                Parsed album artist only, matched exactly as the full name
+                (ignoring case, accents, ligatures, and punctuation; excludes
+                track-level guest credits). For example,
+                <code>albumartist:Beatles</code> does not match
+                <em>The Beatles</em>; use
+                <code>albumartist:"The Beatles"</code>. Aliases:
                 <code>albumartists:</code>, <code>album_artist:</code>,
                 <code>album-artist:</code>.
               </dd>
@@ -789,14 +793,23 @@
                 Fielded forms are <code>artist:=beatles</code> and
                 <code>album:="abbey road"</code>; combine them with
                 <code>AND</code>, <code>OR</code>, and <code>NOT(...)</code>.
+                It has no effect on exact fields (<code>albumartist:</code>,
+                <code>genre:</code>, <code>region:</code>,
+                <code>serie:</code>), which already require the full value.
+              </li>
+              <li>
+                Most fields match substrings; <code>albumartist:</code>,
+                <code>genre:</code>, <code>region:</code>, and
+                <code>serie:</code> require an exact match of the full value
+                (ignoring case, accents, ligatures, and punctuation).
               </li>
               <li>
                 <code>AND</code> binds more tightly than <code>OR</code>;
                 parentheses group expressions.
               </li>
               <li>
-                Matching is case-, accent-, and ligature-insensitive, including
-                quoted phrases.
+                Matching ignores case, accents, ligatures, and punctuation,
+                including in quoted phrases.
               </li>
             </ul>
 
@@ -833,6 +846,14 @@
               >
                 <code>artist:beatles OR artist:stones</code>
                 <span>either artist</span>
+              </button>
+              <button
+                type="button"
+                class="syntax-example"
+                data-search-example='albumartist:"The Beatles"'
+              >
+                <code>albumartist:"The Beatles"</code>
+                <span>exact album artist</span>
               </button>
               <button
                 type="button"
