@@ -2741,7 +2741,7 @@ async function loadLibrary(): Promise<void> {
       setSummary('Waiting for the library…');
       showError(
         status.error
-          ? `Library unavailable: ${status.error}`
+          ? status.error
           : 'The library is still being indexed. Retrying…',
       );
       retryTimer = window.setTimeout(() => void loadLibrary(), 3000);

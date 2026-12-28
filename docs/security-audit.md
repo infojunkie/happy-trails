@@ -17,23 +17,28 @@ reproduction suite is `tests/security/security.test.ts` and runs with
 
 ## Executive summary
 
-> **Remediation status:** F1 and F2 have been fixed in the working tree. F1
+> **Remediation status:** F1, F3–F6, and F8 are fixed in the working tree. F1
 > uses an exact allow list of app origins (`DSM_FRONTEND_ALLOWED_ORIGINS`) plus
 > a port-only `DSM_FRONTEND_URL`; `Origin` and `Referer` are no longer read.
-> F2 adds per-IP and per-account login rate limiting with `429`/`Retry-After`.
-> Their tests now assert the secure behaviour and guard against regression.
-> The findings below record the original issues and the fixes.
+> Playback GETs reject cross-site navigations, client-facing errors are
+> sanitized, framing/CSP headers are sent, cover types are allow-listed, and
+> malformed JSON returns 400. F7 is mitigated via `TRUST_PROXY` plus
+> conditional HSTS (still opt-in because trusting proxy headers by default is
+> unsafe on a directly exposed port). F2's app-side login rate limiter and the
+> DsmClient login backoff were removed on 2026-12-27; login decisions,
+> including throttling, are deferred to Synology DSM. The findings below
+> record the original issues and their current status.
 
 | ID | Finding | Severity |
 |----|---------|----------|
 | F1 | Open redirect via attacker-controlled `Origin`/`Referer`/`Host` on `/play/*` (origin-based `DSM_FRONTEND_URL` deployments) — **fixed** | **Medium** |
-| F2 | Login has no rate limiting or lockout; each attempt creates a fresh DSM client, so the built-in backoff never applies across attempts — **fixed** | **Medium** |
-| F3 | State-changing `GET /play/:key` and `GET /play/track/:id` have no CSRF token or Origin/Referer check; `SameSite=Lax` still sends the cookie on cross-site top-level navigation | **Low** |
-| F4 | `/api/status` and 503 responses disclose raw internal error text (DB host/user/schema details) to unauthenticated clients | **Low** |
-| F5 | No `X-Frame-Options` / `Content-Security-Policy`; the app (including its DSM sign-in dialog) can be framed | **Low** |
-| F6 | Cover proxy relays any upstream `image/*` content type, including `image/svg+xml`; direct navigation executes SVG script in the app origin | **Low** |
-| F7 | Session cookie is not `Secure` behind a TLS-terminating reverse proxy because `trust proxy` is not configured; no HSTS | **Low** |
-| F8 | Malformed JSON bodies produce `500 Internal Server Error` instead of `400` and log a full stack trace | Informational |
+| F2 | Login has no app-side rate limiting or lockout; each attempt creates a fresh DSM client, so the built-in backoff never applies across attempts — **fix reverted; throttling deferred to Synology DSM** | **Medium** |
+| F3 | State-changing `GET /play/:key` and `GET /play/track/:id` have no CSRF token or Origin/Referer check; `SameSite=Lax` still sends the cookie on cross-site top-level navigation — **fixed** | **Low** |
+| F4 | `/api/status` and 503 responses disclose raw internal error text (DB host/user/schema details) to unauthenticated clients — **fixed** | **Low** |
+| F5 | No `X-Frame-Options` / `Content-Security-Policy`; the app (including its DSM sign-in dialog) can be framed — **fixed** | **Low** |
+| F6 | Cover proxy relays any upstream `image/*` content type, including `image/svg+xml`; direct navigation executes SVG script in the app origin — **fixed** | **Low** |
+| F7 | Session cookie is not `Secure` behind a TLS-terminating reverse proxy because `trust proxy` is not configured; no HSTS — **mitigated** (TRUST_PROXY + conditional HSTS; default off) | **Low** |
+| F8 | Malformed JSON bodies produce `500 Internal Server Error` instead of `400` and log a full stack trace — **fixed** | Informational |
 
 No high or critical issues were found. The core controls are sound:
 all SQL is parameterized, table identifiers are validated, the client builds
@@ -135,7 +140,7 @@ the same list, and an unlisted `Host` yields 503 without queueing playback.
 
 ---
 
-### F2 — No login throttling; per-attempt DSM client defeats backoff (Medium) — **fixed**
+### F2 — No app-side login throttling; deferred to Synology DSM (Medium)
 
 **Where:** `src/server/app.ts:257-295`,
 `src/server/userSessions.ts:53-76`, `src/server/dsm.ts:249-274`.
@@ -158,28 +163,18 @@ LAN-only deployment is lower risk.
 attempts` sent 30 failed logins and asserted every one reached the login
 handler and returned 401 with no 429.
 
-**Fix (implemented):** `src/server/loginRateLimit.ts` adds an in-memory
-fixed-window limiter. Failures are counted per client IP and per account
-(case-insensitively); an attempt is rejected with `429` and `Retry-After` as
-soon as either bucket reaches its limit, before any DSM request is made. A
-successful sign-in clears that account's failures; DSM transport errors are
-not counted, so a NAS outage cannot lock users out. Limits default to 20
-failures per IP and 5 per account in a 15-minute window and are configurable
-with `LOGIN_RATE_LIMIT_MAX`, `LOGIN_ACCOUNT_LIMIT_MAX`, and
-`LOGIN_RATE_LIMIT_WINDOW_MS`. The new `TRUST_PROXY` setting configures Express
-`trust proxy` so `req.ip` sees the real client behind a reverse proxy (and
-fixes `req.secure` for F7 as a side effect). The limiter state is in memory and
-bounded to 10,000 keys.
-
-**Regression tests:** `POST /api/session/login rate limits per account and per
-IP` and `TRUST_PROXY uses X-Forwarded-For for per-IP limits` in
-`tests/api/login-rate-limit.test.ts` (plus unit tests for expiry, per-account
-reset, and case folding), and `F2 fix: /api/session/login rate limits repeated
-failures` in the security suite.
+**Update (2026-12-27):** The app-side fixed-window limiter
+(`src/server/loginRateLimit.ts`, `LOGIN_RATE_LIMIT_MAX`,
+`LOGIN_ACCOUNT_LIMIT_MAX`, `LOGIN_RATE_LIMIT_WINDOW_MS`) and the
+`DsmClient` login-failure backoff were removed. Login attempts and throttling
+are now deferred to Synology DSM's own login policy (auto-block/lockout). The
+rate-limit regression tests were removed with the limiter. Keep DSM's
+auto-block/lockout enabled and expose the app only behind HTTPS or a trusted
+network.
 
 ---
 
-### F3 — CSRF on state-changing playback GETs (Low)
+### F3 — CSRF on state-changing playback GETs (Low) — **fixed**
 
 **Where:** `src/server/app.ts:530-691`; cookie policy
 `src/server/userSessions.ts:96-113`.
@@ -201,14 +196,17 @@ performs the request with only a cookie and `Referer:
 https://attacker.example/page`, and asserts that `playAlbum` and
 `playTrack` were invoked.
 
-**Fix:** make playback `POST` with a CSRF token, or at minimum reject requests
-whose `Sec-Fetch-Site` is `cross-site` and whose `Origin`/`Referer` does not
-match the request host. `SameSite=Strict` on the session cookie would also
-mitigate, at the cost of breaking the deep-link login flow.
+**Fix (implemented):** `isCrossSitePlaybackRequest()` in
+`src/server/app.ts` rejects `/play/*` requests whose `Sec-Fetch-Site` is not
+`same-origin`/`none`, or whose `Origin`/`Referer` does not match the request
+host (including `X-Forwarded-Host` behind a trusted proxy). Direct navigations
+without those headers (bookmarks) remain allowed. The regression test
+`F3 fix: cross-site playback GETs are rejected without queuing` covers
+Referer, Origin, Sec-Fetch-Site, and the same-origin success path.
 
 ---
 
-### F4 — Internal error disclosure on unauthenticated endpoints (Low)
+### F4 — Internal error disclosure on unauthenticated endpoints (Low) — **fixed**
 
 **Where:** `src/server/library.ts:46-60` and `109-111`/`131-135` (raw
 `describeError(error)` stored in `lastError`);
@@ -228,12 +226,16 @@ details to any network client; useful reconnaissance.
 simulates a PostgreSQL connection error through the fixture and asserts it is
 returned by both `/api/status` and the 503 body of `/api/albums`.
 
-**Fix:** log the detailed error server-side and expose only a stable,
-generic message plus a "not ready" flag to clients.
+**Fix (implemented):** raw failure details stay in server logs/status only;
+`library.status()` and the `/api/status` and 503 responses expose the stable
+message `The library index is unavailable.` instead. Playback error pages no
+longer echo internal error messages. The regression test
+`F4 fix: /api/status and 503 responses hide raw library errors` asserts the
+generic message replaces a simulated PostgreSQL error.
 
 ---
 
-### F5 — No clickjacking or content-security protection (Low)
+### F5 — No clickjacking or content-security protection (Low) — **fixed**
 
 **Where:** `src/server/app.ts:231-235` sets only
 `X-Content-Type-Options` and `Referrer-Policy`. No `X-Frame-Options` or
@@ -252,13 +254,17 @@ CSP increases the impact of any future XSS.
 asserts that `/` and `/index.html` lack `x-frame-options`,
 `content-security-policy`, and `strict-transport-security`.
 
-**Fix:** set `Content-Security-Policy: frame-ancestors 'none'` (and/or
-`X-Frame-Options: DENY`), and add a restrictive CSP
-(`default-src 'self'` plus whatever the inline error pages need).
+**Fix (implemented):** every response sends `X-Frame-Options: DENY` and a
+`Content-Security-Policy` with `frame-ancestors 'none'`, `default-src 'self'`,
+`script-src 'self'`, `object-src 'none'`, `base-uri 'none'`, and
+`form-action 'self'` (inline styles remain allowed for Leaflet and the inline
+error pages). When `req.secure` is true the app also sends
+`Strict-Transport-Security: max-age=31536000`. The regression test
+`F5 fix: HTML pages send anti-framing and CSP headers` asserts the headers.
 
 ---
 
-### F6 — Upstream `image/*` content-type passthrough, including SVG (Low)
+### F6 — Upstream `image/*` content-type passthrough, including SVG (Low) — **fixed**
 
 **Where:** `src/server/dsm.ts:342-356` accepts any `image/*` response from
 AudioStation and keeps its content type; `src/server/app.ts:390-392` passes it
@@ -278,12 +284,16 @@ SVG content type.
 asserts that an SVG with an `onload` handler is returned byte-for-byte with
 `Content-Type: image/svg+xml`.
 
-**Fix:** allow-list `image/jpeg`, `image/png`, `image/gif`, and `image/webp`,
-falling back to `application/octet-stream`; add the CSP from F5.
+**Fix (implemented):** `normalizeCoverContentType()` in
+`src/server/dsm.ts` allow-lists `image/jpeg`, `image/png`, `image/gif`,
+`image/webp`, and `image/avif`; both cover proxy routes return `404` for
+anything else (including SVG) so the UI falls back to its generated cover.
+The regression test `F6 fix: cover endpoints refuse upstream image/svg+xml
+bodies` covers the proxy and original-cover endpoints.
 
 ---
 
-### F7 — Session cookie not `Secure` behind TLS termination; no HSTS (Low)
+### F7 — Session cookie not `Secure` behind TLS termination; no HSTS (Low) — **mitigated**
 
 **Where:** `src/server/userSessions.ts:96-104` (`secure: req.secure`).
 `TRUST_PROXY` now exists and is passed to `app.set('trust proxy', ...)`
@@ -300,8 +310,8 @@ header is set.
 **Impact:** session-cookie exposure on any plaintext path to the app.
 
 **Mitigation:** set `TRUST_PROXY` to the proxy's address/CIDR (or `loopback`),
-which also gives login rate limiting the real client IP. The test below still
-documents the default (unconfigured) behaviour.
+which also makes `req.secure` true for the session cookie's `Secure` flag. The
+test below still documents the default (unconfigured) behaviour.
 
 **Proof:** `cookie: no Secure flag behind a TLS-terminating proxy` sends
 `X-Forwarded-Proto: https` and asserts the `Set-Cookie` header lacks `Secure`;
@@ -309,13 +319,15 @@ it also verifies the store does consult `req.secure`. The companion test
 `cookie: session cookie is HttpOnly and SameSite=Lax` records the flags that
 are correct.
 
-**Fix:** set `TRUST_PROXY` to the exact proxy address/CIDR (do not set it to
-`true` on an internet-reachable port), then keep `secure: req.secure`. Add
-HSTS at the proxy or app. Consider the `__Host-` cookie prefix.
+**Fix (implemented):** `TRUST_PROXY` remains opt-in (do not set it to `true`
+on an internet-reachable port) and now enables both the `Secure` cookie flag
+and `Strict-Transport-Security` when `req.secure` is true. A regression test
+verifies both behind a trusted proxy; the default-off behavior remains
+covered as well. Consider the `__Host-` cookie prefix as future hardening.
 
 ---
 
-### F8 — Malformed JSON becomes HTTP 500 (Informational)
+### F8 — Malformed JSON becomes HTTP 500 (Informational) — **fixed**
 
 **Where:** `src/server/app.ts:705-709`.
 
@@ -328,8 +340,11 @@ clients and turn ordinary bad input into error-level log noise (alert fatigue).
 
 **Proof:** `error handling: malformed JSON returns 500 instead of 400`.
 
-**Fix:** in the error handler, use `error.status`/`error.statusCode` when it is
-a 4xx and avoid logging the stack for client errors.
+**Fix (implemented):** the Express error handler returns 4xx statuses from
+`error.status`/`error.statusCode` (400 for malformed JSON, 413 for oversized
+bodies) without logging a stack trace, and reserves 500/logging for server
+errors. The regression test `F8 fix: malformed JSON returns 400` asserts the
+correct status and generic body.
 
 ---
 
@@ -350,16 +365,15 @@ a 4xx and avoid logging the stack for client errors.
 - **Cover cache memory bound.** `COVER_CACHE_ENTRIES` (500) × the 20 MB
   response cap (`src/server/dsm.ts:5`) is a theoretical worst case of 10 GB
   for crafted/large covers. Consider a smaller per-cover byte cap.
-- **Playback error pages echo `error.message`** to the authenticated user
-  (`src/server/app.ts:592-603`, `678-689`). It is correctly HTML-escaped, but
-  it can include PostgreSQL error text; return a generic message.
+- **Playback error pages** now return a generic message after the F4 fix;
+  internal error details remain only in server logs.
 - **Persisted session store**: sessions are persisted token-only (session ID,
-  account, expiry, DSM URL, DSM token/cookie/SID; never passwords) in a
-  mode-0600 atomically replaced file so restarts can resume playback without a
-  new sign-in while the DSM token remains valid. The file contains bearer
-  tokens, so protect the data directory and its backups; sessions are not
-  shared across replicas and expired tokens still require a fresh sign-in.
-  Signing out removes the persisted entry.
+  account, DSM URL, DSM token/cookie/SID; never passwords) in a mode-0600
+  atomically replaced file so restarts can resume playback without a new
+  sign-in while the DSM token remains valid. The file contains bearer tokens,
+  so protect the data directory and its backups; sessions are not shared
+  across replicas. Synology decides token validity and a rejected token drops
+  the session. Signing out removes the persisted entry.
 - **No CORS headers** are emitted, which is correct for this same-origin app;
   keep it that way rather than adding a permissive `Access-Control-Allow-Origin`.
 - **No `Cache-Control` on static assets** beyond `maxAge: 0`; no sensitive

@@ -164,17 +164,16 @@ link. Audio Station links are disabled by default; the `/play` routes return
 Users sign in with their own DSM account from the app's header. The browser
 posts the username and password to `POST /api/session/login`; the server
 verifies them with `SYNO.API.Auth` and keeps a `DsmClient` for that user in a
-session (8-hour idle TTL), referenced by an HttpOnly `mw_session` cookie.
-Authenticated activity — playback stream requests, library queries, personal
-playlist/pin calls, and playback handoffs — renews both the server expiry and
-the cookie. Background `/api/status` polling deliberately does not renew it,
-so an unattended tab still expires. Passwords are never written to disk or
-returned to the browser; the in-memory client retains them only so it can
-renew an expired DSM token. Session metadata is persisted on disk for server
-restarts in a mode-0600 file containing the session ID, account, expiry, DSM
+session, referenced by an HttpOnly `mw_session` cookie with a long-lived
+(400-day) browser lifetime. Sessions have no local idle timeout: Synology
+decides token validity, and login failures or throttling are handled by DSM
+rather than by app-side limits or backoff. Passwords are never written to
+disk or returned to the browser; the in-memory client retains them only so it
+can renew an expired DSM token. Session metadata is persisted on disk for
+server restarts in a mode-0600 file containing the session ID, account, DSM
 URL, and DSM token/cookie/SID — never the password. A restored session reuses
-that DSM token; if DSM rejects it, the user must sign in again because the
-password is unavailable for automatic re-login. Signing out removes the
+that DSM token; if DSM rejects the token and renewal is impossible, the server
+drops the session and the user must sign in again. Signing out removes the
 persisted session. If the session disappears while the app is open, the
 client clears the signed-in UI; an already-playing stream is allowed to
 finish, and the next session-requiring action or stream rejection reopens

@@ -25,8 +25,9 @@
   hidden, the native player reports the failure in the header error banner, and
   the Audio Station fallback shows an HTML error page; the rest of the app is
   unaffected.
-- Authentication, token-only session persistence, and the 8-hour session TTL
-  are described in [Architecture](architecture.md#sign-in-sessions-and-playback-handoff).
+- Authentication, token-only session persistence, and Synology-driven session
+  lifetime are described in
+  [Architecture](architecture.md#sign-in-sessions-and-playback-handoff).
   Two-factor-authenticated DSM accounts are not supported. The sign-in form
   sends credentials to this Node server; it binds to `127.0.0.1` by default,
   so put it behind HTTPS if exposing it on a LAN and never send DSM passwords

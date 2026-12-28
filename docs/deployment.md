@@ -222,9 +222,8 @@ prefix, so the history survives restarts.
 ### Behind DSM's reverse proxy
 
 When DSM (nginx) terminates TLS and forwards to the app, Express sees the
-proxy as the socket peer. Set `TRUST_PROXY` so login rate limiting sees the
-real client IP and `mw_session` gets the `Secure` flag. Per-account rate
-limiting works either way.
+proxy as the socket peer. Set `TRUST_PROXY` so `mw_session` gets the `Secure`
+flag.
 
 1. **Keep the app port off the LAN.** Bind the published container port to
    loopback so clients must go through the proxy and cannot forge forwarding
@@ -258,7 +257,7 @@ limiting works either way.
 4. **`TRUST_PROXY=loopback`** is only right when the proxy connects from
    `127.0.0.1` (Docker host networking or the app running directly on DSM).
    With ordinary bridge networking the app sees the bridge gateway, so
-   `loopback` silently disables per-IP limiting and cookie `Secure`.
+   `loopback` silently disables the cookie `Secure` flag.
 
 Never use `TRUST_PROXY=true`: with an appending proxy, Express would trust a
 client-supplied `X-Forwarded-For` entry. Leave `TRUST_PROXY` unset when the app

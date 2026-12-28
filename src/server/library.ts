@@ -68,6 +68,9 @@ const INDEX_WORKER_URL = new URL(
 /** A hung worker must not leave the library refreshing forever. */
 const INDEX_BUILD_TIMEOUT_MS = 10 * 60_000;
 
+/** Stable client-facing message; raw failure details stay in the server log. */
+export const LIBRARY_UNAVAILABLE_ERROR = 'The library index is unavailable.';
+
 function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -178,7 +181,7 @@ export class Library {
       // value; the client uses it for paging and the Play all queue window.
       pageSize: Math.min(config.defaultPageSize, config.maxPageSize),
       searchHistoryLimit: config.searchHistoryLimit,
-      error: this.lastError,
+      error: this.lastError ? LIBRARY_UNAVAILABLE_ERROR : null,
       playbackEnabled: config.dsmUrl !== null,
       audioStationLinkEnabled: config.audioStationLinkEnabled,
       screenWakeLockEnabled: config.screenWakeLockEnabled,

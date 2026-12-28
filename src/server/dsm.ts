@@ -3,11 +3,11 @@ import type { IncomingHttpHeaders, IncomingMessage } from 'node:http';
 import type { Readable } from 'node:stream';
 
 const MAX_RESPONSE_BYTES = 20 * 1024 * 1024;
-const LOGIN_BACKOFF_MS = 30_000;
 const WEB_PLAYER_API = 'SYNO.AudioStation.WebPlayer';
 const WEB_PLAYER_ID = '__SYNO_WEB_PLAYER__';
 const WEB_PLAYER_MAX_SONGS = 8192;
 const AUTH_ERROR_CODES = new Set([105, 106, 107, 119]);
+const LOGIN_REJECTED_CODES = new Set([400, 401, 402, 403, 404]);
 
 export function audioStationUrl(dsmUrl: string): string {
   return `${dsmUrl.replace(/\/+$/, '')}/?launchApp=SYNO.SDS.AudioStation.Application`;
@@ -118,6 +118,14 @@ const AUDIO_CONTENT_TYPE_ALIASES: Record<string, string> = {
   'audio/vnd.wave': 'audio/wav',
 };
 
+const ALLOWED_COVER_CONTENT_TYPES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/gif',
+  'image/webp',
+  'image/avif',
+]);
+
 export function normalizeAudioContentType(
   value: string | string[] | undefined,
 ): string {
@@ -127,14 +135,36 @@ export function normalizeAudioContentType(
   return AUDIO_CONTENT_TYPE_ALIASES[type] ?? type;
 }
 
+/** Allow-list safe bitmap cover formats; reject SVG and other active types. */
+export function normalizeCoverContentType(
+  value: string | string[] | undefined,
+): string | null {
+  const raw = Array.isArray(value) ? value[0] : value;
+  const type = (raw ?? '').toLowerCase().split(';', 1)[0]?.trim();
+  return type && ALLOWED_COVER_CONTENT_TYPES.has(type) ? type : null;
+}
+
 export class DsmError extends Error {
   constructor(
     message: string,
     readonly code?: number,
+    readonly sessionRejected = false,
   ) {
     super(message);
     this.name = 'DsmError';
   }
+}
+
+/**
+ * Whether a DSM error means Synology rejected the session or credentials and
+ * it could not be renewed. Transient transport errors return false.
+ */
+export function isDsmSessionRejected(error: unknown): boolean {
+  return (
+    error instanceof DsmError &&
+    (error.sessionRejected ||
+      (error.code !== undefined && AUTH_ERROR_CODES.has(error.code)))
+  );
 }
 
 function isAuthError(error: unknown): boolean {
@@ -381,14 +411,12 @@ function playlistSongFromPayload(value: unknown): DsmPlaylistSong | null {
 /**
  * Minimal Synology DSM client for AudioStation covers.
  *
- * Login is lazy and shared between concurrent requests. A failed login sets a
- * short backoff so a NAS outage does not turn every visible cover into another
- * login attempt.
+ * Login is lazy and shared between concurrent requests. Synology decides
+ * whether credentials and tokens are accepted; there is no local backoff.
  */
 export class DsmClient {
   private session: Session | null = null;
   private loginPromise: Promise<Session> | null = null;
-  private loginBackoffUntil = 0;
   private readonly agent: https.Agent;
 
   constructor(
@@ -722,22 +750,11 @@ export class DsmClient {
   private ensureSession(): Promise<Session> {
     if (this.session) return Promise.resolve(this.session);
 
-    if (Date.now() < this.loginBackoffUntil) {
-      return Promise.reject(
-        new DsmError('DSM login is backing off after a recent failure'),
-      );
-    }
-
     if (!this.loginPromise) {
       this.loginPromise = this.login()
         .then((session) => {
           this.session = session;
-          this.loginBackoffUntil = 0;
           return session;
-        })
-        .catch((error: unknown) => {
-          this.loginBackoffUntil = Date.now() + LOGIN_BACKOFF_MS;
-          throw error;
         })
         .finally(() => {
           this.loginPromise = null;
@@ -750,6 +767,8 @@ export class DsmClient {
     if (!this.settings.user || !this.settings.pass) {
       throw new DsmError(
         'DSM credentials are unavailable for this restored session',
+        undefined,
+        true,
       );
     }
     const url = this.endpoint('/webapi/entry.cgi');
@@ -772,6 +791,7 @@ export class DsmClient {
       throw new DsmError(
         `DSM login failed${code === undefined ? '' : ` (code ${code})`}`,
         code,
+        code !== undefined && LOGIN_REJECTED_CODES.has(code),
       );
     }
 
@@ -823,20 +843,21 @@ export class DsmClient {
       ...(session.cookie ? { Cookie: session.cookie } : {}),
     });
 
-    const contentType = String(
+    const rawContentType = String(
       response.headers['content-type'] ?? '',
     ).toLowerCase();
+    const contentType = normalizeCoverContentType(response.headers['content-type']);
 
     if (
       response.status >= 200 &&
       response.status < 300 &&
-      contentType.startsWith('image/')
+      contentType !== null
     ) {
       return {
         kind: 'image',
         image: {
           body: response.body,
-          contentType: contentType.split(';', 1)[0] || 'image/jpeg',
+          contentType,
         },
       };
     }
@@ -855,7 +876,7 @@ export class DsmClient {
 
     return {
       kind: 'error',
-      message: `unexpected cover response (HTTP ${response.status}, ${contentType || 'unknown type'})`,
+      message: `unexpected cover response (HTTP ${response.status}, ${rawContentType || 'unknown type'})`,
     };
   }
 

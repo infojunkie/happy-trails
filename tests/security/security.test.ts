@@ -5,10 +5,10 @@
  * the real Express app (or the real playback/session services), with database
  * and Synology access replaced by the existing fixtures.
  *
- * F1 and F2 are now fixed: their tests assert the secure behaviour so the
- * fixes cannot regress. The remaining tests intentionally assert the *current,
- * insecure* behaviour; when a finding is fixed, invert its assertion here and
- * move the test into the regular suite.
+ * F1 and F3–F8 are fixed and their tests assert the secure behaviour so the
+ * fixes cannot regress. The F2 login rate limiter was later removed so login
+ * throttling is deferred to Synology DSM; its regression test was removed with
+ * it.
  *
  * Run with: npm run test:security
  */
@@ -45,10 +45,6 @@ const { createApp } = await import('../../src/server/app.js');
 const { createFixtureContext } = await import('../fixtures/library.js');
 const { playback } = await import('../../src/server/playback.js');
 const { UserSessionStore } = await import('../../src/server/userSessions.js');
-const { DsmError } = await import('../../src/server/dsm.js');
-const { LoginRateLimiter } = await import(
-  '../../src/server/loginRateLimit.js'
-);
 
 interface RunningServer {
   baseUrl: string;
@@ -171,8 +167,8 @@ test('F1 fix: /play/:key redirects only to allow-listed app origins', async () =
     const cookie = await login(running.baseUrl);
     const playPath = `/play/${encodeURIComponent(key)}`;
 
-    // The browser's Host selects which configured origin is used, even when a
-    // cross-site page supplied Origin and Referer.
+    // The browser's Host selects which configured origin is used for a
+    // same-origin navigation (cross-site requests are rejected separately).
     const allowed: Array<{ host: string; expected: string }> = [
       {
         host: 'rokanan:8443',
@@ -189,8 +185,8 @@ test('F1 fix: /play/:key redirects only to allow-listed app origins', async () =
       const response = await rawRequest(running.baseUrl, playPath, {
         Cookie: cookie,
         Host: host,
-        Origin: 'https://evil.example',
-        Referer: 'https://evil.example/phish',
+        Origin: `https://${host}`,
+        Referer: `https://${host}/`,
       });
       assert.equal(response.status, 303, host);
       assert.equal(response.headers.location, expected, host);
@@ -209,9 +205,8 @@ test('F1 fix: /play/:key redirects only to allow-listed app origins', async () =
       'https://rokanan/?launchApp=SYNO.SDS.AudioStation.Application',
     );
 
-    // A Host that is not allow-listed fails closed, even with an evil Origin
-    // and Referer. The previous implementation would have redirected to
-    // https://evil.example here.
+    // A Host that is not allow-listed fails closed. The previous
+    // implementation would have redirected to https://evil.example here.
     const callsBefore = calls.length;
     const blocked = await rawRequest(running.baseUrl, playPath, {
       Cookie: cookie,
@@ -231,93 +226,63 @@ test('F1 fix: /play/:key redirects only to allow-listed app origins', async () =
 /* 2. CSRF on state-changing playback GETs                            */
 /* ------------------------------------------------------------------ */
 
-test('CSRF: a cross-site top-level GET queues an album without a token', async () => {
-  const running = await startSecurityServer();
+test('F3 fix: cross-site playback GETs are rejected without queuing', async () => {
+  const running = await startSecurityServer(
+    {},
+    { audioStationLinkEnabled: true },
+  );
 
   try {
     const key = await findAlbumKey(running.baseUrl, 'Abbey Road');
     const cookie = await login(running.baseUrl);
     const before = running.context.playbackCalls.length;
+    const playPath = `/play/${encodeURIComponent(key)}`;
 
-    // SameSite=Lax sends the session cookie on cross-site top-level navigation,
-    // and the server performs no Origin/Referer validation of its own.
-    const response = await rawRequest(
-      running.baseUrl,
-      `/play/${encodeURIComponent(key)}`,
-      { Cookie: cookie, Referer: 'https://attacker.example/page' },
-    );
+    // A cross-site Referer, cross-site Origin, or Sec-Fetch-Site is blocked
+    // even though SameSite=Lax sends the session cookie on top-level GET.
+    const byReferer = await rawRequest(running.baseUrl, playPath, {
+      Cookie: cookie,
+      Referer: 'https://attacker.example/page',
+    });
+    assert.equal(byReferer.status, 403);
+    assert.match(byReferer.body, /Playback request blocked/);
 
-    assert.equal(response.status, 303);
+    const byOrigin = await rawRequest(running.baseUrl, playPath, {
+      Cookie: cookie,
+      Origin: 'https://attacker.example',
+    });
+    assert.equal(byOrigin.status, 403);
+
+    const byFetchSite = await rawRequest(running.baseUrl, playPath, {
+      Cookie: cookie,
+      'Sec-Fetch-Site': 'cross-site',
+    });
+    assert.equal(byFetchSite.status, 403);
+
+    const track = await rawRequest(running.baseUrl, '/play/track/1', {
+      Cookie: cookie,
+      Referer: 'https://attacker.example/page',
+    });
+    assert.equal(track.status, 403);
+
+    assert.equal(running.context.playbackCalls.length, before);
+    assert.equal(running.context.trackPlaybackCalls.length, 0);
+
+    // A same-origin navigation from the app still queues playback.
+    const sameOrigin = await rawRequest(running.baseUrl, playPath, {
+      Cookie: cookie,
+      Origin: running.baseUrl,
+      Referer: `${running.baseUrl}/`,
+      'Sec-Fetch-Site': 'same-origin',
+    });
+    assert.equal(sameOrigin.status, 303);
     assert.equal(running.context.playbackCalls.length, before + 1);
     assert.deepEqual(running.context.playbackCalls.at(-1), {
       album: 'Abbey Road',
       artist: 'The Beatles',
     });
-
-    // The same applies to the single-track endpoint.
-    const trackBefore = running.context.trackPlaybackCalls.length;
-    const track = await rawRequest(running.baseUrl, '/play/track/1', {
-      Cookie: cookie,
-      Referer: 'https://attacker.example/page',
-    });
-    assert.equal(track.status, 303);
-    assert.equal(running.context.trackPlaybackCalls.length, trackBefore + 1);
   } finally {
     await running.close();
-  }
-});
-
-/* ------------------------------------------------------------------ */
-/* 3. Login rate limiting — regression test for the fix               */
-/* ------------------------------------------------------------------ */
-
-test('F2 fix: /api/session/login rate limits repeated failures', async () => {
-  const fixture = await createFixtureContext({
-    loginError: new DsmError('bad credentials', 400),
-  });
-  let attempts = 0;
-  const countingSessions: AppDependencies['userSessions'] = {
-    ...fixture.dependencies.userSessions,
-    async login(username: string, password: string) {
-      attempts += 1;
-      return fixture.dependencies.userSessions.login(username, password);
-    },
-  };
-  const app = createApp({
-    ...fixture.dependencies,
-    userSessions: countingSessions,
-    loginRateLimiter: new LoginRateLimiter({
-      ipMax: 5,
-      accountMax: 3,
-      windowMs: 60_000,
-    }),
-  });
-  const server = await startServer(app);
-
-  try {
-    const statuses: number[] = [];
-    for (let index = 0; index < 10; index += 1) {
-      const response = await fetch(`${server.baseUrl}/api/session/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: 'alice', password: `guess-${index}` }),
-      });
-      statuses.push(response.status);
-      if (response.status === 429) {
-        assert.ok(
-          Number(response.headers.get('retry-after')) > 0,
-          '429 must include Retry-After',
-        );
-      }
-    }
-
-    assert.deepEqual(statuses, [
-      401, 401, 401, 429, 429, 429, 429, 429, 429, 429,
-    ]);
-    assert.equal(attempts, 3, 'limited requests never reach DSM login');
-  } finally {
-    await server.close();
-    fixture.close();
   }
 });
 
@@ -325,12 +290,11 @@ test('F2 fix: /api/session/login rate limits repeated failures', async () => {
 /* 4. Raw internal error disclosure                                   */
 /* ------------------------------------------------------------------ */
 
-test('info leak: /api/status exposes raw library errors unauthenticated', async () => {
+test('F4 fix: /api/status and 503 responses hide raw library errors', async () => {
   const running = await startSecurityServer({}, { ready: false });
   const internalError = 'connect ECONNREFUSED 10.1.2.3:5432';
-  // Library.status() returns lastError, which Library.rebuild() fills with
-  // describeError(error) (src/server/library.ts:110,142). Simulate the same
-  // contract with a representative PostgreSQL connection error.
+  // Simulate Library.status() carrying a raw PostgreSQL error string; the API
+  // must replace it with the stable public message.
   const originalStatus = running.context.dependencies.library.status;
   running.context.dependencies.library.status = () => ({
     ...originalStatus(),
@@ -340,17 +304,15 @@ test('info leak: /api/status exposes raw library errors unauthenticated', async 
   try {
     const status = await fetch(`${running.baseUrl}/api/status`);
     assert.equal(status.status, 200);
-    assert.equal(
-      ((await status.json()) as { error: string }).error,
-      internalError,
-    );
+    const statusBody = (await status.json()) as { error: string };
+    assert.equal(statusBody.error, 'The library index is unavailable.');
+    assert.doesNotMatch(statusBody.error, /ECONNREFUSED|10\.1\.2\.3|5432/);
 
     const albums = await fetch(`${running.baseUrl}/api/albums`);
     assert.equal(albums.status, 503);
-    assert.equal(
-      ((await albums.json()) as { error: string }).error,
-      internalError,
-    );
+    const albumBody = (await albums.json()) as { error: string };
+    assert.equal(albumBody.error, 'The library index is unavailable.');
+    assert.doesNotMatch(albumBody.error, /ECONNREFUSED|10\.1\.2\.3|5432/);
   } finally {
     await running.close();
   }
@@ -360,14 +322,16 @@ test('info leak: /api/status exposes raw library errors unauthenticated', async 
 /* 5. Clickjacking / header hardening                                 */
 /* ------------------------------------------------------------------ */
 
-test('headers: HTML pages have no clickjacking or CSP protection', async () => {
+test('F5 fix: HTML pages send anti-framing and CSP headers', async () => {
   const running = await startSecurityServer();
   try {
     for (const path of ['/', '/index.html']) {
       const response = await fetch(`${running.baseUrl}${path}`);
       assert.equal(response.status, 200);
-      assert.equal(response.headers.get('x-frame-options'), null);
-      assert.equal(response.headers.get('content-security-policy'), null);
+      assert.equal(response.headers.get('x-frame-options'), 'DENY');
+      const csp = response.headers.get('content-security-policy') ?? '';
+      assert.match(csp, /frame-ancestors 'none'/);
+      assert.match(csp, /default-src 'self'/);
       assert.equal(response.headers.get('strict-transport-security'), null);
     }
 
@@ -379,6 +343,7 @@ test('headers: HTML pages have no clickjacking or CSP protection', async () => {
       'strict-origin-when-cross-origin',
     );
     assert.equal(response.headers.get('x-powered-by'), null);
+    assert.equal(response.headers.get('x-frame-options'), 'DENY');
   } finally {
     await running.close();
   }
@@ -388,7 +353,7 @@ test('headers: HTML pages have no clickjacking or CSP protection', async () => {
 /* 6. Upstream image content-type passthrough (SVG)                   */
 /* ------------------------------------------------------------------ */
 
-test('stored XSS: cover endpoint relays an upstream image/svg+xml body', async () => {
+test('F6 fix: cover endpoints refuse upstream image/svg+xml bodies', async () => {
   const svg =
     '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(document.domain)"></svg>';
   const running = await startSecurityServer(
@@ -400,20 +365,36 @@ test('stored XSS: cover endpoint relays an upstream image/svg+xml body', async (
           { body: Buffer.from(svg), contentType: 'image/svg+xml' },
         ],
       ]),
+      originalCoverImages: new Map([
+        [
+          'covers/abbey.jpg',
+          { body: Buffer.from(svg), contentType: 'image/svg+xml' },
+        ],
+      ]),
     },
   );
 
   try {
     const key = await findAlbumKey(running.baseUrl, 'Abbey Road');
-    const response = await fetch(
+    const cover = await fetch(
       `${running.baseUrl}/api/albums/${encodeURIComponent(key)}/cover`,
     );
-    assert.equal(response.status, 200);
-    // dsm.ts:342-356 takes the type from the DSM response and app.ts:391
-    // passes it straight to res.type().
-    assert.equal(response.headers.get('content-type'), 'image/svg+xml');
-    assert.equal(await response.text(), svg);
-    assert.equal(response.headers.get('content-security-policy'), null);
+    assert.equal(cover.status, 404);
+    assert.doesNotMatch(
+      cover.headers.get('content-type') ?? '',
+      /svg/i,
+    );
+    assert.equal(await cover.text(), '');
+
+    const original = await fetch(
+      `${running.baseUrl}/api/albums/${encodeURIComponent(key)}/cover/original`,
+    );
+    assert.equal(original.status, 404);
+    assert.doesNotMatch(
+      original.headers.get('content-type') ?? '',
+      /svg/i,
+    );
+    assert.doesNotMatch(await original.text(), /<svg|alert\(/);
   } finally {
     await running.close();
   }
@@ -423,7 +404,7 @@ test('stored XSS: cover endpoint relays an upstream image/svg+xml body', async (
 /* 7. Malformed JSON is reported as a server error                    */
 /* ------------------------------------------------------------------ */
 
-test('error handling: malformed JSON returns 500 instead of 400', async () => {
+test('F8 fix: malformed JSON returns 400', async () => {
   const running = await startSecurityServer();
   try {
     const response = await fetch(`${running.baseUrl}/api/session/login`, {
@@ -431,10 +412,8 @@ test('error handling: malformed JSON returns 500 instead of 400', async () => {
       headers: { 'Content-Type': 'application/json' },
       body: '{"username":',
     });
-    // body-parser sets error.status = 400, but the app's error handler
-    // (src/server/app.ts:705-709) ignores it and logs the stack.
-    assert.equal(response.status, 500);
-    assert.deepEqual(await response.json(), { error: 'Internal server error' });
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: 'Bad request' });
   } finally {
     await running.close();
   }
@@ -535,10 +514,13 @@ test('path traversal: the static handler does not serve files outside public/', 
 /* 10. Server-rendered error pages escape HTML (defensive proof)      */
 /* ------------------------------------------------------------------ */
 
-test('XSS: playback error pages HTML-escape the DSM error message', async () => {
+test('XSS fix: playback error pages do not echo DSM error messages', async () => {
   const running = await startSecurityServer(
     {},
-    { playbackError: new Error('<script>alert(1)</script>') },
+    {
+      audioStationLinkEnabled: true,
+      playbackError: new Error('<script>alert(1)</script>'),
+    },
   );
   try {
     const key = await findAlbumKey(running.baseUrl, 'Abbey Road');
@@ -549,8 +531,10 @@ test('XSS: playback error pages HTML-escape the DSM error message', async () => 
     );
     assert.equal(response.status, 502);
     const html = await response.text();
-    assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
-    assert.doesNotMatch(html, /<script>alert\(1\)<\/script>/);
+    assert.match(html, /Could not start playback/);
+    assert.match(html, /Playback could not be started\. Please try again\./);
+    assert.doesNotMatch(html, /<script/i);
+    assert.doesNotMatch(html, /alert\(1\)/);
   } finally {
     await running.close();
   }
@@ -588,7 +572,49 @@ test('cookie: session cookie is HttpOnly and SameSite=Lax', async () => {
   }
 });
 
-test('cookie: no Secure flag behind a TLS-terminating proxy', async () => {
+test('F7 fix: TRUST_PROXY enables Secure cookies and HSTS behind a TLS proxy', async () => {
+  const store = new UserSessionStore();
+  Object.defineProperty(store, 'login', {
+    value: async (username: string) => ({
+      sessionId: 'security-test-session',
+      account: username,
+    }),
+  });
+
+  const fixture = await createFixtureContext({ trustProxy: 1 });
+  const app = createApp({ ...fixture.dependencies, userSessions: store });
+  const server = await startServer(app);
+
+  try {
+    const page = await fetch(`${server.baseUrl}/`, {
+      headers: { 'X-Forwarded-Proto': 'https' },
+    });
+    assert.equal(
+      page.headers.get('strict-transport-security'),
+      'max-age=31536000',
+    );
+
+    const response = await fetch(`${server.baseUrl}/api/session/login`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Forwarded-Proto': 'https',
+      },
+      body: JSON.stringify({ username: 'alice', password: 'secret' }),
+    });
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('set-cookie') ?? '', /;\s*Secure/i);
+    assert.equal(
+      response.headers.get('strict-transport-security'),
+      'max-age=31536000',
+    );
+  } finally {
+    await server.close();
+    fixture.close();
+  }
+});
+
+test('cookie: no Secure flag behind a TLS-terminating proxy without TRUST_PROXY', async () => {
   // The real UserSessionStore derives Secure from req.secure. Express does not
   // enable "trust proxy", so X-Forwarded-Proto is ignored and a request that
   // reached the app over HTTPS (via the reverse proxy) still looks like HTTP.

@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { Request, Response } from 'express';
+import type { Request } from 'express';
 import { config } from './config.js';
 import {
   DsmClient,
@@ -10,17 +10,15 @@ import {
 } from './dsm.js';
 
 const SESSION_COOKIE = 'mw_session';
-const SESSION_TTL_MS = 8 * 60 * 60_000;
-const CLEANUP_INTERVAL_MS = 10 * 60_000;
+/** Browser-maximum persistent cookie lifetime; the server sets no TTL. */
+export const SESSION_COOKIE_MAX_AGE_MS = 400 * 24 * 60 * 60_000;
 const SESSION_STORE_VERSION = 1;
 const SESSION_FILE_MAX_BYTES = 5 * 1024 * 1024;
-const SAVE_DEBOUNCE_MS = 5_000;
 const SESSION_ID_RE = /^[A-Za-z0-9_-]{16,512}$/;
 
 export interface UserSession {
   client: DsmClient;
   account: string;
-  expiresAt: number;
 }
 
 export interface UserSessionStoreOptions {
@@ -28,8 +26,6 @@ export interface UserSessionStoreOptions {
   storeFile?: string | null;
   /** Override the configured DSM URL (used by tests). */
   dsmUrl?: string | null;
-  now?: () => number;
-  saveDebounceMs?: number;
   createClient?: (settings: DsmSettings) => DsmClient;
   restoreClient?: (
     settings: DsmSettings,
@@ -40,7 +36,6 @@ export interface UserSessionStoreOptions {
 interface PersistedSessionRecord {
   id: string;
   account: string;
-  expiresAt: number;
   dsmUrl: string;
   dsm: DsmSessionSnapshot;
 }
@@ -96,28 +91,27 @@ function cookieValue(req: Request, name: string): string | null {
 /**
  * Per-browser DSM sessions established with the user's own credentials.
  * Passwords are never written to disk or returned to the browser; the
- * DsmClient holds them in memory only so it can renew an expired token.
+ * DsmClient holds them in memory only so it can renew an expired DSM token.
  *
- * On disk only the session id, account, expiry, DSM URL and token-only DSM
- * session metadata (token/cookie/SID) are persisted, in a mode-0600 file with
- * atomic replacement. A restored session uses its saved token until it
- * expires; if the DSM token is rejected, the user must sign in again because
- * the password is not persisted.
+ * Sessions have no local expiry or idle timeout: their lifetime is decided by
+ * Synology (when the DSM token is rejected and cannot be renewed) or by
+ * explicit sign-out. On disk only the session id, account, DSM URL and
+ * token-only DSM session metadata (token/cookie/SID) are persisted, in a
+ * mode-0600 file with atomic replacement. Records written by older versions
+ * that include an expiresAt field are still accepted; that field is ignored.
+ * A restored session uses its saved token; if DSM rejects it, the user must
+ * sign in again because the password is not persisted.
  */
 export class UserSessionStore {
   readonly cookieName = SESSION_COOKIE;
   private readonly sessions = new Map<string, UserSession>();
-  private readonly timer: NodeJS.Timeout;
   private readonly storeFile: string | null;
   private readonly dsmUrl: string | null;
-  private readonly now: () => number;
-  private readonly saveDebounceMs: number;
   private readonly createClient: (settings: DsmSettings) => DsmClient;
   private readonly restoreClient: (
     settings: DsmSettings,
     snapshot: DsmSessionSnapshot,
   ) => DsmClient;
-  private saveTimer: NodeJS.Timeout | null = null;
 
   constructor(options: UserSessionStoreOptions = {}) {
     this.storeFile =
@@ -126,8 +120,6 @@ export class UserSessionStore {
         : config.sessionStoreFile;
     this.dsmUrl =
       options.dsmUrl !== undefined ? options.dsmUrl : config.dsmUrl;
-    this.now = options.now ?? Date.now;
-    this.saveDebounceMs = options.saveDebounceMs ?? SAVE_DEBOUNCE_MS;
     this.createClient =
       options.createClient ??
       ((settings) => new DsmClient(settings));
@@ -135,8 +127,6 @@ export class UserSessionStore {
       options.restoreClient ??
       ((settings, snapshot) => new DsmClient(settings, snapshot));
     this.loadPersistedSessions();
-    this.timer = setInterval(() => this.cleanup(), CLEANUP_INTERVAL_MS);
-    this.timer.unref();
   }
 
   get enabled(): boolean {
@@ -160,11 +150,7 @@ export class UserSessionStore {
     const account = await client.connect();
 
     const sessionId = crypto.randomBytes(32).toString('base64url');
-    this.sessions.set(sessionId, {
-      client,
-      account,
-      expiresAt: this.now() + SESSION_TTL_MS,
-    });
+    this.sessions.set(sessionId, { client, account });
     this.persistNow();
     return { sessionId, account };
   }
@@ -172,34 +158,7 @@ export class UserSessionStore {
   get(req: Request): UserSession | null {
     const sessionId = cookieValue(req, SESSION_COOKIE);
     if (!sessionId) return null;
-
-    const session = this.sessions.get(sessionId);
-    if (!session) return null;
-    if (session.expiresAt <= this.now()) {
-      this.sessions.delete(sessionId);
-      this.scheduleSave();
-      return null;
-    }
-    return session;
-  }
-
-  /**
-   * Sliding renewal for real user activity. The session expiry moves forward
-   * and the browser cookie is reissued, so an active page does not log out
-   * after the idle timeout. Status/session polls deliberately use get() and
-   * do not call this.
-   */
-  touch(req: Request, res: Response): UserSession | null {
-    const session = this.get(req);
-    if (!session) return null;
-
-    const sessionId = cookieValue(req, SESSION_COOKIE);
-    session.expiresAt = this.now() + SESSION_TTL_MS;
-    if (sessionId) {
-      res.cookie(SESSION_COOKIE, sessionId, this.cookieOptions(req));
-    }
-    this.scheduleSave();
-    return session;
+    return this.sessions.get(sessionId) ?? null;
   }
 
   destroy(req: Request): void {
@@ -209,18 +168,13 @@ export class UserSessionStore {
     }
   }
 
-  /** Flush any debounced expiry update, for example during shutdown. */
-  flush(): void {
-    this.persistNow();
-  }
-
   cookieOptions(req: Request) {
     return {
       httpOnly: true,
       sameSite: 'lax' as const,
       secure: req.secure,
       path: '/',
-      maxAge: SESSION_TTL_MS,
+      maxAge: SESSION_COOKIE_MAX_AGE_MS,
     };
   }
 
@@ -271,18 +225,14 @@ export class UserSessionStore {
     if (!isRecord(parsed) || parsed.version !== SESSION_STORE_VERSION) return;
     if (!Array.isArray(parsed.sessions)) return;
 
-    const now = this.now();
     for (const candidate of parsed.sessions) {
       if (!isRecord(candidate)) continue;
-      const { id, account, expiresAt, dsmUrl, dsm } = candidate;
+      const { id, account, dsmUrl, dsm } = candidate;
       if (
         typeof id !== 'string' ||
         !SESSION_ID_RE.test(id) ||
         typeof account !== 'string' ||
         account.length === 0 ||
-        typeof expiresAt !== 'number' ||
-        !Number.isFinite(expiresAt) ||
-        expiresAt <= now ||
         typeof dsmUrl !== 'string' ||
         dsmUrl !== this.dsmUrl
       ) {
@@ -294,43 +244,21 @@ export class UserSessionStore {
         this.restoredSettings(account),
         snapshot,
       );
-      this.sessions.set(id, { client, account, expiresAt });
+      this.sessions.set(id, { client, account });
     }
-  }
-
-  private scheduleSave(): void {
-    if (!this.storeFile) return;
-    if (this.saveTimer) return;
-    this.saveTimer = setTimeout(() => {
-      this.saveTimer = null;
-      this.persistNow();
-    }, this.saveDebounceMs);
-    this.saveTimer.unref();
   }
 
   private persistNow(): void {
-    if (this.saveTimer) {
-      clearTimeout(this.saveTimer);
-      this.saveTimer = null;
-    }
     const file = this.storeFile;
     if (!file) return;
 
-    const now = this.now();
     const records: PersistedSessionRecord[] = [];
     const dsmUrl = this.dsmUrl;
     if (dsmUrl) {
       for (const [id, session] of this.sessions) {
-        if (session.expiresAt <= now) continue;
         const dsm = session.client.exportSession();
         if (!dsm) continue;
-        records.push({
-          id,
-          account: session.account,
-          expiresAt: session.expiresAt,
-          dsmUrl,
-          dsm,
-        });
+        records.push({ id, account: session.account, dsmUrl, dsm });
       }
     }
 
@@ -361,18 +289,6 @@ export class UserSessionStore {
         // Best-effort cleanup of the temporary file.
       }
     }
-  }
-
-  private cleanup(): void {
-    const now = this.now();
-    let changed = false;
-    for (const [id, session] of this.sessions) {
-      if (session.expiresAt <= now) {
-        this.sessions.delete(id);
-        changed = true;
-      }
-    }
-    if (changed) this.scheduleSave();
   }
 }
 

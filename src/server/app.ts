@@ -37,12 +37,13 @@ import { positiveSearchTerms, queryPlan } from './searchPlan.js';
 import { config } from './config.js';
 import { covers } from './covers.js';
 import { loadTracks } from './db.js';
-import { DsmError, normalizeAudioContentType } from './dsm.js';
-import { library } from './library.js';
 import {
-  loginRateLimiter,
-  type LoginRateLimiter,
-} from './loginRateLimit.js';
+  DsmError,
+  isDsmSessionRejected,
+  normalizeAudioContentType,
+  normalizeCoverContentType,
+} from './dsm.js';
+import { LIBRARY_UNAVAILABLE_ERROR, library } from './library.js';
 import { decodeAlbumKey } from './search.js';
 import { playback } from './playback.js';
 import {
@@ -73,6 +74,20 @@ const FORWARDED_AUDIO_HEADERS = [
   'last-modified',
   'etag',
 ] as const;
+/** Restrictive CSP with inline styles allowed for Leaflet and error pages. */
+const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "img-src 'self' data: blob:",
+  "media-src 'self' blob:",
+  "style-src 'self' 'unsafe-inline'",
+  "script-src 'self'",
+  "connect-src 'self'",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join('; ');
+const HSTS_MAX_AGE = 'max-age=31536000';
 
 /**
  * Inline Content-Disposition for a user-supplied PDF filename. The quoted
@@ -122,7 +137,6 @@ export interface AppDependencies {
     | 'cookieName'
     | 'get'
     | 'login'
-    | 'touch'
     | 'destroy'
     | 'cookieOptions'
     | 'clearCookieOptions'
@@ -146,7 +160,6 @@ export interface AppDependencies {
     | 'publicBaseUrl'
     | 'trustProxy'
   >;
-  loginRateLimiter: Pick<LoginRateLimiter, 'check' | 'record'>;
 }
 
 const defaultDependencies: AppDependencies = {
@@ -159,7 +172,6 @@ const defaultDependencies: AppDependencies = {
   pins,
   playback,
   config,
-  loginRateLimiter,
 };
 
 /** Host header values are plain host[:port]; reject anything else early. */
@@ -201,6 +213,44 @@ function requestOrigin(
   return null;
 }
 
+function requestHosts(req: Request): string[] {
+  const hosts = new Set<string>();
+  const host = normalizeHost(req.get('host'));
+  if (host) hosts.add(host);
+  const forwarded = normalizeHost(req.get('x-forwarded-host')?.split(',')[0]);
+  if (forwarded) hosts.add(forwarded);
+  return [...hosts];
+}
+
+function isSameOriginValue(value: string, hosts: readonly string[]): boolean {
+  if (value === 'null') return false;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+    return hosts.includes(url.host.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * State-changing playback GETs are only allowed from the app itself. Modern
+ * browsers send Sec-Fetch-Site; Origin/Referer are checked when present.
+ * Direct navigations (bookmarks) without those headers stay allowed.
+ */
+function isCrossSitePlaybackRequest(req: Request): boolean {
+  const fetchSite = req.get('sec-fetch-site')?.trim().toLowerCase();
+  if (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none') {
+    return true;
+  }
+  const hosts = requestHosts(req);
+  const origin = req.get('origin');
+  if (origin !== undefined && !isSameOriginValue(origin, hosts)) return true;
+  const referer = req.get('referer');
+  if (referer !== undefined && !isSameOriginValue(referer, hosts)) return true;
+  return false;
+}
+
 function stringParam(value: unknown): string | undefined {
   if (typeof value === 'string') return value;
   if (Array.isArray(value)) {
@@ -229,7 +279,9 @@ function refreshRequested(value: unknown): boolean {
 function unavailable(res: Response, dependencies: AppDependencies): void {
   const status = dependencies.library.status();
   res.status(503).json({
-    error: status.error ?? 'The library index is still being built',
+    error: status.error
+      ? LIBRARY_UNAVAILABLE_ERROR
+      : 'The library index is still being built',
   });
 }
 
@@ -277,14 +329,16 @@ function loginErrorMessage(error: unknown): {
   return { status: 502, message: 'Could not reach Synology DSM.' };
 }
 
-/** DSM error codes that mean the credentials/account did not authenticate. */
-const CREDENTIAL_FAILURE_CODES = new Set([400, 401, 402, 403, 404]);
-
-function isCredentialFailure(error: unknown): boolean {
-  return (
-    error instanceof DsmError &&
-    error.code !== undefined &&
-    CREDENTIAL_FAILURE_CODES.has(error.code)
+/** Drop a server session after Synology rejects its token and renewal fails. */
+function rejectDsmSession(
+  req: Request,
+  res: Response,
+  dependencies: AppDependencies,
+): void {
+  dependencies.userSessions.destroy(req);
+  res.clearCookie(
+    dependencies.userSessions.cookieName,
+    dependencies.userSessions.clearCookieOptions(req),
   );
 }
 
@@ -320,6 +374,19 @@ function playErrorPage(
 ${openLink}
 <p><a href="/">Back to the library</a></p>
 </main></body></html>`;
+}
+
+function rejectCrossSitePlayback(res: Response): void {
+  res
+    .status(403)
+    .type('html')
+    .send(
+      playErrorPage(
+        'Playback request blocked',
+        'Playback links can only be opened from Happy Trails.',
+        null,
+      ),
+    );
 }
 
 /** Trail-ends page for malformed or missing entity URLs. */
@@ -407,15 +474,20 @@ export function createApp(
   const app = express();
   app.disable('x-powered-by');
   if (dependencies.config.trustProxy !== false) {
-    // Needed for req.ip (login rate limiting) and req.secure (cookie flags)
-    // behind a trusted reverse proxy. Never enable this on a directly exposed
-    // port without restricting it to the proxy address/CIDR.
+    // Needed so req.secure is correct for cookie flags behind a trusted
+    // reverse proxy. Never enable this on a directly exposed port without
+    // restricting it to the proxy address/CIDR.
     app.set('trust proxy', dependencies.config.trustProxy);
   }
 
-  app.use((_req, res, next) => {
+  app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Content-Security-Policy', CONTENT_SECURITY_POLICY);
+    if (req.secure) {
+      res.setHeader('Strict-Transport-Security', HSTS_MAX_AGE);
+    }
     next();
   });
 
@@ -426,26 +498,12 @@ export function createApp(
     next();
   });
 
-  // Renew the session on real API activity. Status and session probes are
-  // excluded so an unattended page cannot keep an idle session alive forever.
-  app.use('/api', (req, res, next) => {
-    const pathname = req.originalUrl.split('?')[0] ?? '';
-    if (
-      pathname === '/api/status' ||
-      pathname === '/api/session' ||
-      pathname.startsWith('/api/session/')
-    ) {
-      next();
-      return;
-    }
-    dependencies.userSessions.touch(req, res);
-    next();
-  });
-
   app.get('/api/status', (req, res) => {
     const session = dependencies.userSessions.get(req);
+    const status = dependencies.library.status();
     const body: StatusResponse = {
-      ...dependencies.library.status(),
+      ...status,
+      error: status.error ? LIBRARY_UNAVAILABLE_ERROR : null,
       authenticated: session !== null,
       account: session?.account ?? null,
     };
@@ -489,22 +547,8 @@ export function createApp(
       return;
     }
 
-    const clientIp = req.ip ?? null;
-    const retryAfterSeconds = dependencies.loginRateLimiter.check(
-      clientIp,
-      username,
-    );
-    if (retryAfterSeconds > 0) {
-      res.setHeader('Retry-After', String(retryAfterSeconds));
-      res
-        .status(429)
-        .json({ error: 'Too many sign-in attempts. Try again later.' });
-      return;
-    }
-
     try {
       const { sessionId, account } = await dependencies.userSessions.login(username, password);
-      dependencies.loginRateLimiter.record(clientIp, username, true);
       res.cookie(
         dependencies.userSessions.cookieName,
         sessionId,
@@ -513,10 +557,6 @@ export function createApp(
       const result: SessionResponse = { authenticated: true, account };
       res.json(result);
     } catch (error) {
-      // A DSM outage must not lock accounts out; only failed credentials do.
-      if (isCredentialFailure(error)) {
-        dependencies.loginRateLimiter.record(clientIp, username, false);
-      }
       const { status, message } = loginErrorMessage(error);
       console.error('[session] sign-in failed:', message);
       res.status(status).json({ error: message });
@@ -562,6 +602,13 @@ export function createApp(
             ...body.shared,
           ]);
         } catch (pinError) {
+          if (session && isDsmSessionRejected(pinError)) {
+            rejectDsmSession(req, res, dependencies);
+            res
+              .status(401)
+              .json({ error: 'Your Synology session expired. Sign in again.' });
+            return;
+          }
           // Playlists remain usable when the pin lookup fails.
           const message =
             pinError instanceof Error ? pinError.message : String(pinError);
@@ -572,6 +619,13 @@ export function createApp(
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       console.error('[playlists] could not list playlists:', message);
+      if (session && isDsmSessionRejected(error)) {
+        rejectDsmSession(req, res, dependencies);
+        res
+          .status(401)
+          .json({ error: 'Your Synology session expired. Sign in again.' });
+        return;
+      }
       res.status(502).json({ error: 'Could not load playlists.' });
     }
   });
@@ -613,6 +667,13 @@ export function createApp(
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       console.error('[playlists] could not load playlist:', message);
+      if (session && isDsmSessionRejected(error)) {
+        rejectDsmSession(req, res, dependencies);
+        res
+          .status(401)
+          .json({ error: 'Your Synology session expired. Sign in again.' });
+        return;
+      }
       if (error instanceof DsmError && error.code === 412) {
         res.status(404).json({ error: 'Playlist not found' });
         return;
@@ -649,6 +710,13 @@ export function createApp(
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       console.error('[pins] could not list pins:', message);
+      if (session && isDsmSessionRejected(error)) {
+        rejectDsmSession(req, res, dependencies);
+        res
+          .status(401)
+          .json({ error: 'Your Synology session expired. Sign in again.' });
+        return;
+      }
       res.status(502).json({ error: 'Could not load pins.' });
     }
   });
@@ -851,8 +919,15 @@ export function createApp(
       return;
     }
 
+    const contentType = normalizeCoverContentType(image.contentType);
+    if (!contentType) {
+      res.setHeader('Cache-Control', 'private, max-age=300');
+      res.status(404).end();
+      return;
+    }
+
     res.setHeader('Cache-Control', 'private, max-age=86400');
-    res.type(image.contentType);
+    res.type(contentType);
     res.send(image.body);
   });
 
@@ -889,12 +964,16 @@ export function createApp(
       return;
     }
 
+    const contentType = normalizeCoverContentType(file.headers['content-type']);
+    if (!contentType) {
+      file.stream.destroy();
+      res.setHeader('Cache-Control', 'private, max-age=300');
+      res.status(404).end();
+      return;
+    }
+
     res.status(file.status);
-    const contentType = file.headers['content-type'];
-    res.setHeader(
-      'Content-Type',
-      typeof contentType === 'string' ? contentType : 'image/jpeg',
-    );
+    res.setHeader('Content-Type', contentType);
     res.setHeader('Cache-Control', 'private, max-age=86400');
     const passthroughHeaders = [
       'content-length',
@@ -1135,6 +1214,11 @@ export function createApp(
       });
     } catch (error) {
       console.error('[stream] could not open audio:', error);
+      if (session && isDsmSessionRejected(error)) {
+        rejectDsmSession(req, res, dependencies);
+        res.status(401).json({ error: 'Sign in to stream music.' });
+        return;
+      }
       res.status(502).json({ error: 'Could not stream this track.' });
       return;
     }
@@ -1187,6 +1271,10 @@ export function createApp(
 
   app.get('/play/track/:id', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
+    if (isCrossSitePlaybackRequest(req)) {
+      rejectCrossSitePlayback(res);
+      return;
+    }
     const audioStationEnabled = dependencies.playback.enabled;
     const frontendTarget = audioStationEnabled
       ? dependencies.playback.audioStationUrlFor(
@@ -1224,7 +1312,7 @@ export function createApp(
       return;
     }
 
-    const session = dependencies.userSessions.touch(req, res);
+    const session = dependencies.userSessions.get(req);
     if (!session) {
       if (!frontendTarget) {
         res
@@ -1265,14 +1353,21 @@ export function createApp(
       res.redirect(303, frontendTarget);
     } catch (error) {
       console.error('[play] could not start track playback:', error);
-      const message = error instanceof Error ? error.message : String(error);
+      if (session && isDsmSessionRejected(error)) {
+        rejectDsmSession(req, res, dependencies);
+        res.redirect(
+          303,
+          `/?login=1&playTrack=${encodeURIComponent(String(trackId))}`,
+        );
+        return;
+      }
       res
         .status(502)
         .type('html')
         .send(
           playErrorPage(
             'Could not start playback',
-            message,
+            'Playback could not be started. Please try again.',
             frontendTarget,
           ),
         );
@@ -1281,6 +1376,10 @@ export function createApp(
 
   app.get('/play/:key', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
+    if (isCrossSitePlaybackRequest(req)) {
+      rejectCrossSitePlayback(res);
+      return;
+    }
     const audioStationEnabled = dependencies.playback.enabled;
     const frontendTarget = audioStationEnabled
       ? dependencies.playback.audioStationUrlFor(
@@ -1320,7 +1419,7 @@ export function createApp(
       return;
     }
 
-    const session = dependencies.userSessions.touch(req, res);
+    const session = dependencies.userSessions.get(req);
     if (!session) {
       if (!frontendTarget) {
         res
@@ -1368,14 +1467,23 @@ export function createApp(
       res.redirect(303, frontendTarget);
     } catch (error) {
       console.error('[play] could not start playback:', error);
-      const message = error instanceof Error ? error.message : String(error);
+      if (session && isDsmSessionRejected(error)) {
+        rejectDsmSession(req, res, dependencies);
+        const loginParams = new URLSearchParams({
+          login: '1',
+          play: req.params.key,
+        });
+        if (playbackQuery) loginParams.set('playQuery', playbackQuery);
+        res.redirect(303, `/?${loginParams.toString()}`);
+        return;
+      }
       res
         .status(502)
         .type('html')
         .send(
           playErrorPage(
             'Could not start playback',
-            message,
+            'Playback could not be started. Please try again.',
             frontendTarget,
           ),
         );
@@ -1618,8 +1726,19 @@ export function createApp(
   });
 
   const errorHandler: ErrorRequestHandler = (error, _req, res, _next) => {
-    console.error('[http] request failed:', error);
     if (res.headersSent) return;
+    const status =
+      typeof error === 'object' && error !== null
+        ? ((error as { status?: unknown; statusCode?: unknown }).status ??
+          (error as { statusCode?: unknown }).statusCode)
+        : undefined;
+    if (typeof status === 'number' && status >= 400 && status < 500) {
+      res.status(status).json({
+        error: status === 413 ? 'Request body is too large' : 'Bad request',
+      });
+      return;
+    }
+    console.error('[http] request failed:', error);
     res.status(500).json({ error: 'Internal server error' });
   };
   app.use(errorHandler);

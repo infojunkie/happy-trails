@@ -4,7 +4,6 @@ import { pool } from './db.js';
 import { library } from './library.js';
 import { listenOnFirstFreePort } from './listen.js';
 import { installFakeRefreshSignal } from './signals.js';
-import { userSessions } from './userSessions.js';
 
 async function main(): Promise<void> {
   console.log(`[server] pid ${process.pid}`);
@@ -33,7 +32,6 @@ async function main(): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
     console.log(`[server] ${signal} received, shutting down`);
-    userSessions.flush();
     library.stop();
     server.close(() => {
       void pool.end().finally(() => process.exit(0));

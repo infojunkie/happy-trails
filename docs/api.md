@@ -45,8 +45,9 @@ configured, i.e. when users can sign in and use the native Play controls.
 links/routes are enabled (`AUDIO_STATION_LINK_ENABLED`, off by default).
 `screenWakeLockEnabled` controls whether the native player may hold a screen
 wake lock while it is playing. `authenticated` and `account` report whether
-this request carries a valid session; the frontend uses them as its session
-watchdog. Status polling does not renew the session.
+this request carries a server session; the frontend uses them as its session
+watchdog. Sessions have no local expiry and are dropped on logout or when
+Synology rejects the DSM token and renewal fails.
 
 ```json
 {
@@ -471,13 +472,17 @@ large booklets are not buffered in memory.
 for the browser's current DSM session.
 
 `POST /api/session/login` accepts JSON `{ "username": "...", "password": "..." }`,
-verifies the credentials with Synology, and sets an HttpOnly `mw_session`
-cookie. Returns `{ "authenticated": true, "account": "..." }`. Incorrect
-credentials return `401` with an `error` message; 2FA accounts are rejected.
-Passwords are not written to disk or echoed back.
+verifies the credentials with Synology, and sets an HttpOnly, persistent
+`mw_session` cookie. Returns `{ "authenticated": true, "account": "..." }`.
+Incorrect credentials return `401` with an `error` message; 2FA accounts are
+rejected. Login failures and throttling are decided by Synology; the app has
+no local login backoff or rate limit. Passwords are not written to disk or
+echoed back.
 
 `POST /api/session/logout` destroys the server-side session and clears the
-cookie.
+cookie. Protected endpoints also clear the cookie and return `401` (or
+redirect playback handoffs to sign-in) when Synology rejects the session
+token and it cannot be renewed.
 
 ## `GET|HEAD /api/stream/:musicId`
 

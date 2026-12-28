@@ -240,7 +240,7 @@ test('session login validates input and creates a cookie session', async () => {
   assert.equal(afterLogout.body.authenticated, false);
 });
 
-test('session activity renews the cookie but status polling does not', async () => {
+test('status polling and API activity do not reissue the persistent cookie', async () => {
   const login = await json<{ authenticated: boolean; account: string }>(
     main.server.baseUrl,
     '/api/session/login',
@@ -252,6 +252,10 @@ test('session activity renews the cookie but status polling does not', async () 
   );
   const cookie = cookieFrom(login.response);
   assert.ok(cookie);
+  assert.match(
+    login.response.headers.get('set-cookie') ?? '',
+    /Max-Age=34560000/,
+  );
 
   const status = await json<StatusResponse>(
     main.server.baseUrl,
@@ -260,22 +264,95 @@ test('session activity renews the cookie but status polling does not', async () 
   );
   assert.equal(status.body.authenticated, true);
   assert.equal(status.body.account, 'alice');
-  // Status polling is not user activity and must not extend the session.
   assert.equal(status.response.headers.get('set-cookie'), null);
 
   const activity = await fetch(`${main.server.baseUrl}/api/genres`, {
     headers: { Cookie: cookie },
   });
   assert.equal(activity.status, 200);
-  const renewed = activity.headers.get('set-cookie');
-  assert.ok(renewed);
-  assert.match(renewed, /^mw_session=/);
-  assert.match(renewed, /Max-Age=60/);
+  assert.equal(activity.headers.get('set-cookie'), null);
 
   await fetch(`${main.server.baseUrl}/api/session/logout`, {
     method: 'POST',
     headers: { Cookie: cookie },
   });
+});
+
+test('a rejected DSM session is dropped on playlist access', async () => {
+  const fixture = await runFixture();
+  try {
+    const login = await json<{ account: string }>(
+      fixture.server.baseUrl,
+      '/api/session/login',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'alice', password: 'secret' }),
+      },
+    );
+    const cookie = cookieFrom(login.response);
+    assert.ok(cookie);
+
+    fixture.context.dependencies.playlists.list = async () => {
+      throw new DsmError('DSM session rejected', 105);
+    };
+    const response = await fetch(`${fixture.server.baseUrl}/api/playlists`, {
+      headers: { Cookie: cookie },
+    });
+    assert.equal(response.status, 401);
+    const body = (await response.json()) as { error: string };
+    assert.match(body.error, /session expired/i);
+    assert.match(response.headers.get('set-cookie') ?? '', /mw_session=;/);
+
+    const probe = await json<{ authenticated: boolean }>(
+      fixture.server.baseUrl,
+      '/api/session',
+      { headers: { Cookie: cookie } },
+    );
+    assert.equal(probe.body.authenticated, false);
+  } finally {
+    await closeFixture(fixture);
+  }
+});
+
+test('a rejected DSM session redirects play handoff to sign-in', async () => {
+  const fixture = await runFixture({
+    audioStationLinkEnabled: true,
+    playbackError: new DsmError('DSM credentials are unavailable', undefined, true),
+  });
+  try {
+    const login = await json<{ account: string }>(
+      fixture.server.baseUrl,
+      '/api/session/login',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'alice', password: 'secret' }),
+      },
+    );
+    const cookie = cookieFrom(login.response);
+    assert.ok(cookie);
+
+    const response = await fetch(`${fixture.server.baseUrl}/play/track/1`, {
+      redirect: 'manual',
+      headers: { Cookie: cookie },
+    });
+    assert.equal(response.status, 303);
+    assert.equal(
+      response.headers.get('location'),
+      '/?login=1&playTrack=1',
+    );
+    assert.match(response.headers.get('set-cookie') ?? '', /mw_session=;/);
+
+    const probe = await json<{ authenticated: boolean }>(
+      fixture.server.baseUrl,
+      '/api/session',
+      { headers: { Cookie: cookie } },
+    );
+    assert.equal(probe.body.authenticated, false);
+  } finally {
+    await closeFixture(fixture);
+  }
 });
 
 test('session login reports DSM credential errors', async () => {
@@ -1741,10 +1818,7 @@ test('GET /play/:key handles invalid keys, sign-in, and playback handoff', async
   const abbey = await findAlbum(main.server.baseUrl, 'Abbey Road');
   const signedOut = await fetch(
     `${main.server.baseUrl}/play/${encodeURIComponent(abbey.key)}`,
-    {
-      redirect: 'manual',
-      headers: { Origin: 'https://app.example:8443' },
-    },
+    { redirect: 'manual' },
   );
   assert.equal(signedOut.status, 303);
   assert.equal(

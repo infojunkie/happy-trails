@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { Readable } from 'node:stream';
-import type { Request, Response } from 'express';
+import type { Request } from 'express';
 import type { AppDependencies } from '../../src/server/app.js';
 import {
   comparePdfNames,
@@ -23,7 +23,6 @@ import type {
 } from '../../src/shared/types.js';
 import { DsmError } from '../../src/server/dsm.js';
 import { pinItem } from '../../src/server/pins.js';
-import { LoginRateLimiter } from '../../src/server/loginRateLimit.js';
 import {
   SqliteIndex,
   type BuildOptions,
@@ -540,8 +539,6 @@ export interface FixtureOptions {
   extraRows?: AlbumRow[];
   /** Origins allowed to select an origin-based playback redirect target. */
   allowedFrontendOrigins?: string[];
-  /** Override the login rate limiter (defaults to very generous limits). */
-  loginRateLimiter?: AppDependencies['loginRateLimiter'];
   /** Express "trust proxy" value; false by default in fixtures. */
   trustProxy?: boolean | number | string;
   /** Canonical origin used for social-card URLs; null uses the request. */
@@ -630,7 +627,7 @@ export async function createFixtureContext(
 
   const sessions = new Map<
     string,
-    { client: DsmClient; account: string; expiresAt: number }
+    { client: DsmClient; account: string }
   >();
   const authEnabled = options.authEnabled ?? true;
   const sessionCookie = 'mw_session';
@@ -643,27 +640,12 @@ export async function createFixtureContext(
       sessions.set(sessionId, {
         client: {} as DsmClient,
         account: username,
-        expiresAt: Date.now() + 60_000,
       });
       return { sessionId, account: username };
     },
     get(req: Request) {
       const id = parseCookie(req, sessionCookie);
       return id ? (sessions.get(id) ?? null) : null;
-    },
-    touch(req: Request, res: Response) {
-      const id = parseCookie(req, sessionCookie);
-      const session = id ? (sessions.get(id) ?? null) : null;
-      if (!session || !id) return null;
-      session.expiresAt = Date.now() + 60_000;
-      res.cookie(sessionCookie, id, {
-        httpOnly: true,
-        sameSite: 'lax',
-        secure: false,
-        path: '/',
-        maxAge: 60_000,
-      });
-      return session;
     },
     destroy(req: Request) {
       const id = parseCookie(req, sessionCookie);
@@ -675,7 +657,7 @@ export async function createFixtureContext(
         sameSite: 'lax' as const,
         secure: false,
         path: '/',
-        maxAge: 60_000,
+        maxAge: 400 * 24 * 60 * 60_000,
       };
     },
     clearCookieOptions(_req: Request) {
@@ -1017,13 +999,6 @@ export async function createFixtureContext(
       publicBaseUrl: options.publicBaseUrl ?? null,
       trustProxy: options.trustProxy ?? false,
     },
-    loginRateLimiter:
-      options.loginRateLimiter ??
-      new LoginRateLimiter({
-        ipMax: 1_000,
-        accountMax: 1_000,
-        windowMs: 60_000,
-      }),
   };
 
   return {

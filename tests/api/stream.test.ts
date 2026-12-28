@@ -148,9 +148,35 @@ test('GET /api/stream returns 404 when the track has no playable file', async ()
   }
 });
 
-test('GET /api/stream returns 502 when DSM rejects the stream', async () => {
+test('GET /api/stream returns 401 and drops the session when DSM rejects it', async () => {
   const fixture = await runFixture({
     streamError: new DsmError('session rejected', 105),
+  });
+  try {
+    const session = await login(fixture.server.baseUrl);
+    const response = await fetch(`${fixture.server.baseUrl}/api/stream/12`, {
+      headers: { Cookie: session },
+    });
+    assert.equal(response.status, 401);
+    const body = (await response.json()) as { error: string };
+    assert.match(body.error, /sign in/i);
+    assert.match(response.headers.get('set-cookie') ?? '', /mw_session=;/);
+
+    const probe = await fetch(`${fixture.server.baseUrl}/api/session`, {
+      headers: { Cookie: session },
+    });
+    assert.equal(
+      ((await probe.json()) as { authenticated: boolean }).authenticated,
+      false,
+    );
+  } finally {
+    await closeFixture(fixture);
+  }
+});
+
+test('GET /api/stream returns 502 for a transient DSM failure and keeps the session', async () => {
+  const fixture = await runFixture({
+    streamError: new DsmError('upstream failure'),
   });
   try {
     const session = await login(fixture.server.baseUrl);
@@ -160,6 +186,14 @@ test('GET /api/stream returns 502 when DSM rejects the stream', async () => {
     assert.equal(response.status, 502);
     const body = (await response.json()) as { error: string };
     assert.match(body.error, /could not stream/i);
+
+    const probe = await fetch(`${fixture.server.baseUrl}/api/session`, {
+      headers: { Cookie: session },
+    });
+    assert.equal(
+      ((await probe.json()) as { authenticated: boolean }).authenticated,
+      true,
+    );
   } finally {
     await closeFixture(fixture);
   }

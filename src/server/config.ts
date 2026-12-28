@@ -41,7 +41,7 @@ function booleanFromEnv(name: string, fallback: boolean): boolean {
  * A boolean enables/disables it, a number is a hop count, and anything else
  * is passed to Express as a preset ("loopback") or comma-separated subnet
  * list. Enable this only when the app sits behind a trusted reverse proxy, so
- * X-Forwarded-For cannot be spoofed by direct clients.
+ * X-Forwarded-Proto cannot be spoofed by direct clients.
  */
 export function parseTrustProxy(
   rawValue: string | undefined,
@@ -545,15 +545,6 @@ export const config = {
   searchHistoryLimit: Math.min(
     integerFromEnv('SEARCH_HISTORY_LIMIT', 50, 0),
     MAX_SEARCH_HISTORY_LIMIT,
-  ),
-  /** Failed sign-ins allowed per client IP per window. */
-  loginRateLimitMax: integerFromEnv('LOGIN_RATE_LIMIT_MAX', 20, 1),
-  /** Failed sign-ins allowed per account per window. */
-  loginAccountLimitMax: integerFromEnv('LOGIN_ACCOUNT_LIMIT_MAX', 5, 1),
-  loginRateLimitWindowMs: integerFromEnv(
-    'LOGIN_RATE_LIMIT_WINDOW_MS',
-    15 * 60_000,
-    1_000,
   ),
   /** Express "trust proxy" value; off unless the app is behind a proxy. */
   trustProxy: parseTrustProxy(process.env.TRUST_PROXY),

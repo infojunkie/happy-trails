@@ -3,15 +3,19 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import type { Request, Response } from 'express';
+import type { Request } from 'express';
 import {
   DsmClient,
+  DsmError,
+  isDsmSessionRejected,
   type DsmSessionSnapshot,
 } from '../../src/server/dsm.js';
-import { UserSessionStore } from '../../src/server/userSessions.js';
+import {
+  SESSION_COOKIE_MAX_AGE_MS,
+  UserSessionStore,
+} from '../../src/server/userSessions.js';
 
 const DSM_URL = 'https://dsm.example';
-const NOW = Date.parse('2026-01-01T00:00:00.000Z');
 
 class FakeDsmClient {
   constructor(private readonly snapshot: DsmSessionSnapshot) {}
@@ -44,7 +48,6 @@ test('sessions persist token-only metadata and restore across restarts', async (
     const created = new UserSessionStore({
       storeFile: file,
       dsmUrl: DSM_URL,
-      now: () => NOW,
       createClient: (settings) => {
         assert.equal(settings.user, 'alice');
         assert.equal(settings.pass, 'secret-password');
@@ -56,18 +59,30 @@ test('sessions persist token-only metadata and restore across restarts', async (
       'secret-password',
     );
     assert.equal(account, 'alice');
+    assert.equal(
+      (
+        created.cookieOptions(
+          { secure: false } as unknown as Request,
+        ) as { maxAge: number }
+      ).maxAge,
+      SESSION_COOKIE_MAX_AGE_MS,
+    );
 
     const raw = fs.readFileSync(file, 'utf8');
     assert.doesNotMatch(raw, /secret-password/);
     assert.doesNotMatch(raw, /"pass"/);
     assert.match(raw, /dsm-token-123/);
     assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    const persisted = JSON.parse(raw) as {
+      sessions: Array<Record<string, unknown>>;
+    };
+    assert.equal(persisted.sessions.length, 1);
+    assert.equal('expiresAt' in (persisted.sessions[0] ?? {}), false);
 
     let restoredSnapshot: DsmSessionSnapshot | null = null;
     const restored = new UserSessionStore({
       storeFile: file,
       dsmUrl: DSM_URL,
-      now: () => NOW,
       restoreClient: (_settings, restored) => {
         restoredSnapshot = restored;
         return new FakeDsmClient(restored) as unknown as DsmClient;
@@ -76,61 +91,13 @@ test('sessions persist token-only metadata and restore across restarts', async (
     const session = restored.get(sessionRequest(sessionId));
     assert.ok(session);
     assert.equal(session.account, 'alice');
-    assert.equal(session.expiresAt, NOW + 8 * 60 * 60_000);
     assert.deepEqual(restoredSnapshot, snapshot);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('session renewal is flushed and logout removes the persisted session', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ht-sessions-'));
-  try {
-    const file = path.join(dir, 'sessions.json');
-    const snapshot: DsmSessionSnapshot = {
-      token: 'token',
-      cookie: 'cookie',
-      account: 'alice',
-    };
-    let now = NOW;
-    const store = new UserSessionStore({
-      storeFile: file,
-      dsmUrl: DSM_URL,
-      now: () => now,
-      saveDebounceMs: 60_000,
-      createClient: () => new FakeDsmClient(snapshot) as unknown as DsmClient,
-    });
-    const { sessionId } = await store.login('alice', 'pw');
-
-    now += 60 * 60_000;
-    const cookieCalls: Array<{ name: string; value: string }> = [];
-    const response = {
-      cookie: (name: string, value: string) => {
-        cookieCalls.push({ name, value });
-      },
-    } as unknown as Response;
-    assert.ok(store.touch(sessionRequest(sessionId), response));
-    assert.deepEqual(cookieCalls, [{ name: 'mw_session', value: sessionId }]);
-    store.flush();
-
-    const persisted = JSON.parse(fs.readFileSync(file, 'utf8')) as {
-      sessions: Array<{ expiresAt: number }>;
-    };
-    assert.equal(persisted.sessions.length, 1);
-    assert.equal(persisted.sessions[0]?.expiresAt, now + 8 * 60 * 60_000);
-
-    store.destroy(sessionRequest(sessionId));
-    const afterLogout = JSON.parse(fs.readFileSync(file, 'utf8')) as {
-      sessions: unknown[];
-    };
-    assert.equal(afterLogout.sessions.length, 0);
-    assert.equal(store.get(sessionRequest(sessionId)), null);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('expired, mismatched, and corrupt session files are ignored safely', async () => {
+test('sessions ignore legacy expiry, mismatched DSM URLs, and corrupt files', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ht-sessions-'));
   try {
     const file = path.join(dir, 'sessions.json');
@@ -142,25 +109,39 @@ test('expired, mismatched, and corrupt session files are ignored safely', async 
     const created = new UserSessionStore({
       storeFile: file,
       dsmUrl: DSM_URL,
-      now: () => NOW,
       createClient: () => new FakeDsmClient(snapshot) as unknown as DsmClient,
     });
     const { sessionId } = await created.login('alice', 'pw');
-    const request = sessionRequest(sessionId);
 
-    const expired = new UserSessionStore({
+    // A record written by an older version that had an expiry is accepted;
+    // the expiry is ignored because Synology decides token validity.
+    const legacy = JSON.parse(fs.readFileSync(file, 'utf8')) as {
+      sessions: Array<Record<string, unknown>>;
+    };
+    const legacyRecord = legacy.sessions[0];
+    assert.ok(legacyRecord);
+    legacyRecord.expiresAt = Date.parse('2020-01-01T00:00:00.000Z');
+    fs.writeFileSync(file, JSON.stringify(legacy), { mode: 0o600 });
+
+    const restored = new UserSessionStore({
       storeFile: file,
       dsmUrl: DSM_URL,
-      now: () => NOW + 8 * 60 * 60_000 + 1,
       restoreClient: (_settings, restored) =>
         new FakeDsmClient(restored) as unknown as DsmClient,
     });
-    assert.equal(expired.get(request), null);
+    const request = sessionRequest(sessionId);
+    assert.equal(restored.get(request)?.account, 'alice');
+
+    restored.destroy(request);
+    assert.equal(restored.get(request), null);
+    const afterLogout = JSON.parse(fs.readFileSync(file, 'utf8')) as {
+      sessions: unknown[];
+    };
+    assert.equal(afterLogout.sessions.length, 0);
 
     const otherDsm = new UserSessionStore({
       storeFile: file,
       dsmUrl: 'https://other-dsm.example',
-      now: () => NOW,
       restoreClient: (_settings, restored) =>
         new FakeDsmClient(restored) as unknown as DsmClient,
     });
@@ -170,7 +151,6 @@ test('expired, mismatched, and corrupt session files are ignored safely', async 
     const corrupt = new UserSessionStore({
       storeFile: file,
       dsmUrl: DSM_URL,
-      now: () => NOW,
       restoreClient: (_settings, restored) =>
         new FakeDsmClient(restored) as unknown as DsmClient,
     });
@@ -199,4 +179,24 @@ test('DsmClient restores a token-only session without a password', async () => {
   );
   assert.equal(await client.connect(), 'alice');
   assert.deepEqual(client.exportSession(), snapshot);
+});
+
+test('DSM session rejection classification', () => {
+  assert.equal(isDsmSessionRejected(new DsmError('expired', 105)), true);
+  assert.equal(
+    isDsmSessionRejected(new DsmError('bad credentials', 400, true)),
+    true,
+  );
+  assert.equal(
+    isDsmSessionRejected(
+      new DsmError('no renewal password', undefined, true),
+    ),
+    true,
+  );
+  assert.equal(
+    isDsmSessionRejected(new DsmError('non-auth 400', 400)),
+    false,
+  );
+  assert.equal(isDsmSessionRejected(new DsmError('network failure')), false);
+  assert.equal(isDsmSessionRejected(new Error('network failure')), false);
 });
