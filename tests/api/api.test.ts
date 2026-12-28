@@ -3,6 +3,7 @@ import test, { after, before } from 'node:test';
 import { createApp } from '../../src/server/app.js';
 import { DsmError } from '../../src/server/dsm.js';
 import { SCHEMA_VERSION } from '../../src/server/indexMeta.js';
+import type { AlbumRow, TrackRow } from '../../src/server/db.js';
 import type {
   AboutResponse,
   AlbumSummary,
@@ -1815,6 +1816,163 @@ test('original cover endpoint streams the full-resolution file', async () => {
       `${fixture.server.baseUrl}/api/albums/${encodeURIComponent(kindOfBlue.key)}/cover/original`,
     );
     assert.equal(missing.status, 404);
+  } finally {
+    await closeFixture(fixture);
+  }
+});
+
+test('box-set root and per-disc artwork use the common parent folder', async () => {
+  const extraRows: AlbumRow[] = [
+    {
+      album: 'Box // Disc 1',
+      artist: 'Box Artist',
+      year: 2000,
+      track_count: 1,
+      duration: 120,
+      latest: '2024-01-01T00:00:00',
+      genres: 'Pop',
+      track_artists: ['Box Artist'],
+      composers: [],
+      comments: [],
+      title_track: false,
+      cover_path: '/volume1/music/Box/CD1/01.flac',
+    },
+    {
+      album: 'Box // Disc 2',
+      artist: 'Box Artist',
+      year: 2000,
+      track_count: 1,
+      duration: 120,
+      latest: '2024-01-01T00:00:00',
+      genres: 'Pop',
+      track_artists: ['Box Artist'],
+      composers: [],
+      comments: [],
+      title_track: false,
+      cover_path: '/volume1/music/Box/CD2/01.flac',
+    },
+  ];
+  const boxTrack = (
+    id: number,
+    title: string,
+    sourceAlbum: string,
+    path: string,
+    disc: number,
+  ): TrackRow => ({
+    id,
+    title,
+    artist: 'Box Artist',
+    album_artist: 'Box Artist',
+    composer: null,
+    source_album: sourceAlbum,
+    genre: 'Pop',
+    year: 2000,
+    track: 1,
+    disc,
+    duration: 120,
+    bitrate: 320000,
+    frequency: 44100,
+    format: 'flac',
+    path,
+  });
+  const fixture = await runFixture({
+    extraRows,
+    extraTracks: new Map([
+      [
+        'Box\u0000Box Artist',
+        [
+          boxTrack(9001, 'Disc One', 'Box // Disc 1', '/volume1/music/Box/CD1/01.flac', 1),
+          boxTrack(9002, 'Disc Two', 'Box // Disc 2', '/volume1/music/Box/CD2/01.flac', 2),
+        ],
+      ],
+    ]),
+    originalCoverImages: new Map([
+      [
+        '/volume1/music/Box',
+        { body: Buffer.from('root-cover'), contentType: 'image/jpeg' },
+      ],
+      [
+        '/volume1/music/Box/CD2',
+        { body: Buffer.from('disc-2-cover'), contentType: 'image/jpeg' },
+      ],
+    ]),
+    artworkFiles: new Map<string, Map<string, Buffer>>([
+      [
+        '/volume1/music/Box',
+        new Map<string, Buffer>([
+          ['Artwork.pdf', Buffer.from('%PDF-root')],
+          ['CD2/Booklet.pdf', Buffer.from('%PDF-cd2')],
+          ['CD2/Scans/Notes.pdf', Buffer.from('%PDF-notes')],
+        ]),
+      ],
+    ]),
+  });
+  try {
+    const box = await findAlbum(fixture.server.baseUrl, 'Box');
+    const base = `${fixture.server.baseUrl}/api/albums/${encodeURIComponent(box.key)}`;
+
+    const rootCover = await fetch(`${base}/cover`);
+    assert.equal(rootCover.status, 200);
+    assert.equal(rootCover.headers.get('content-type'), 'image/jpeg');
+    assert.equal(await rootCover.text(), 'root-cover');
+    assert.equal(fixture.context.coverCalls.length, 0);
+    assert.equal(fixture.context.originalCoverCalls[0], '/volume1/music/Box');
+
+    const rootOriginal = await fetch(`${base}/cover/original`);
+    assert.equal(rootOriginal.status, 200);
+    assert.equal(await rootOriginal.text(), 'root-cover');
+
+    const tracks = await json<TracksResponse>(
+      fixture.server.baseUrl,
+      `/api/albums/${encodeURIComponent(box.key)}/tracks`,
+    );
+    assert.equal(tracks.response.status, 200);
+    const one = tracks.body.tracks.find((track) => track.title === 'Disc One');
+    const two = tracks.body.tracks.find((track) => track.title === 'Disc Two');
+    assert.ok(one?.discCoverKey);
+    assert.ok(two?.discCoverKey);
+    assert.notEqual(one?.discCoverKey, two?.discCoverKey);
+
+    const discTwoCover = await fetch(
+      `${base}/cover?disc=${encodeURIComponent(two.discCoverKey)}`,
+    );
+    assert.equal(discTwoCover.status, 200);
+    assert.equal(await discTwoCover.text(), 'disc-2-cover');
+
+    const discTwoOriginal = await fetch(
+      `${base}/cover/original?disc=${encodeURIComponent(two.discCoverKey)}`,
+    );
+    assert.equal(discTwoOriginal.status, 200);
+    assert.equal(await discTwoOriginal.text(), 'disc-2-cover');
+
+    const discOneCover = await fetch(
+      `${base}/cover?disc=${encodeURIComponent(one.discCoverKey)}`,
+    );
+    assert.equal(discOneCover.status, 404);
+    const unknownDisc = await fetch(`${base}/cover?disc=unknown`);
+    assert.equal(unknownDisc.status, 404);
+    const emptyDisc = await fetch(`${base}/cover?disc=`);
+    assert.equal(emptyDisc.status, 400);
+
+    const list = await fetch(`${base}/artworks`);
+    assert.equal(list.status, 200);
+    assert.deepEqual(await list.json(), {
+      pdfs: [
+        { name: 'Artwork.pdf', label: 'Artwork' },
+        { name: 'CD2/Booklet.pdf', label: 'CD2 — Booklet' },
+        { name: 'CD2/Scans/Notes.pdf', label: 'CD2/Scans — Notes' },
+      ],
+    });
+
+    const download = await fetch(
+      `${base}/artworks/${encodeURIComponent('CD2/Booklet.pdf')}`,
+    );
+    assert.equal(download.status, 200);
+    assert.equal(await download.text(), '%PDF-cd2');
+    assert.match(
+      download.headers.get('content-disposition') ?? '',
+      /filename="Booklet\.pdf"/,
+    );
   } finally {
     await closeFixture(fixture);
   }

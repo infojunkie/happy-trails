@@ -26,7 +26,7 @@ export interface CoverImage {
   contentType: string;
 }
 
-/** A regular file returned by a FileStation folder listing. */
+/** A file or subdirectory returned by a FileStation folder listing. */
 export interface FileEntry {
   name: string;
   isdir: boolean;
@@ -483,9 +483,9 @@ export class DsmClient {
   }
 
   /**
-   * List regular files in a FileStation folder. Returns an empty array when
-   * the folder does not exist. Album folders are small, but the request is
-   * paged so an unexpectedly large folder is still listed completely.
+   * List files and subdirectories in a FileStation folder. Returns an empty
+   * array when the folder does not exist. Requests are paged so an
+   * unexpectedly large folder is still listed completely.
    */
   async listFiles(folderPath: string): Promise<FileEntry[]> {
     for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -956,7 +956,7 @@ export class DsmClient {
       url.searchParams.set('version', '2');
       url.searchParams.set('method', 'list');
       url.searchParams.set('folder_path', folderPath);
-      url.searchParams.set('filetype', 'file');
+      url.searchParams.set('filetype', 'all');
       url.searchParams.set('offset', String(offset));
       url.searchParams.set('limit', String(pageSize));
       url.searchParams.set('SynoToken', session.token);

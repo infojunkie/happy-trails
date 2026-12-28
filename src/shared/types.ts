@@ -33,9 +33,12 @@ export interface AlbumSummary {
 
 /** A PDF booklet found in the album folder. */
 export interface AlbumPdf {
-  /** Original filename, including its .pdf extension. */
+  /**
+   * Path relative to the album folder, including its .pdf extension
+   * (root PDFs use the bare filename).
+   */
   name: string;
-  /** Display label: the filename with its final extension removed. */
+  /** Display label; child PDFs are prefixed with their relative subfolder. */
   label: string;
 }
 
@@ -221,6 +224,11 @@ export interface Track {
   composers: string[];
   /** Whether this track matches the active track-list search query. */
   matches: boolean;
+  /**
+   * Opaque key for this track's raw album source, used to request the
+   * per-disc cover. Null when the track has no source key.
+   */
+  discCoverKey: string | null;
   genre: string | null;
   /** Genre tags from this track's own genre column. */
   genres: string[];

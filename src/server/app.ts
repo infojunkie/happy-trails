@@ -23,7 +23,7 @@ import {
   type TracksResponse,
 } from '../shared/types.js';
 import { about } from './about.js';
-import { artwork, isPdfFilename } from './artwork.js';
+import { artwork, isPdfRelativePath } from './artwork.js';
 import { filterPinsByQueryResult, pins, resolvePinnedPlaylists } from './pins.js';
 import { playlists } from './playlists.js';
 import { isPlayableAudioExtension } from './audio.js';
@@ -44,7 +44,12 @@ import {
   normalizeCoverContentType,
 } from './dsm.js';
 import { LIBRARY_UNAVAILABLE_ERROR, library } from './library.js';
-import { albumSourceLabel, decodeAlbumKey } from './search.js';
+import {
+  albumSourceKey,
+  albumSourceLabel,
+  decodeAlbumKey,
+  parentFolderPath,
+} from './search.js';
 import { playback } from './playback.js';
 import {
   canonicalSearchUrl,
@@ -104,6 +109,80 @@ function inlinePdfDisposition(filename: string): string {
   return `inline; filename="${fallback}"; filename*=UTF-8''${encoded}`;
 }
 
+function artworkFolderProbe(folderPath: string): string | null {
+  const normalized = folderPath
+    .trim()
+    .replaceAll('\\', '/')
+    .replace(/\/+$/, '');
+  if (!normalized.startsWith('/')) return null;
+  return `${normalized}/__album__`;
+}
+
+/**
+ * Pick the file path passed to ArtworkService. For a box-set root folder that
+ * differs from the representative track's folder, pass a path inside the root
+ * so albumFolderPathFor() resolves to the common parent folder.
+ */
+function artworkTargetPath(
+  folderPath: string | null,
+  coverPath: string,
+): string {
+  if (folderPath && folderPath !== parentFolderPath(coverPath)) {
+    const probe = artworkFolderProbe(folderPath);
+    if (probe) return probe;
+  }
+  return coverPath;
+}
+
+interface ImageFileStream {
+  stream: NodeJS.ReadableStream & { destroy: () => void };
+  status: number;
+  headers: Record<string, string | string[] | undefined>;
+}
+
+function sendImageFile(
+  res: import('express').Response,
+  file: ImageFileStream,
+): boolean {
+  const contentType = normalizeCoverContentType(file.headers['content-type']);
+  if (!contentType) {
+    file.stream.destroy();
+    return false;
+  }
+  res.status(file.status);
+  res.setHeader('Content-Type', contentType);
+  res.setHeader('Cache-Control', 'private, max-age=86400');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  const passthroughHeaders = [
+    'content-length',
+    'content-range',
+    'accept-ranges',
+    'last-modified',
+    'etag',
+  ] as const;
+  for (const name of passthroughHeaders) {
+    const value = file.headers[name];
+    if (typeof value === 'string') res.setHeader(name, value);
+  }
+  file.stream.on('error', (error) => {
+    console.error('[cover] image stream failed:', error);
+    if (!res.headersSent) res.status(502).end();
+    else res.destroy();
+  });
+  res.on('close', () => file.stream.destroy());
+  file.stream.pipe(res);
+  return true;
+}
+
+function discKeyFromRequest(req: import('express').Request): string | null {
+  const raw = req.query.disc;
+  if (raw === undefined) return null;
+  if (typeof raw !== 'string') return '';
+  const key = raw.trim();
+  return key.length > 0 && key.length <= 1024 ? key : '';
+}
+
+
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
 /** Works both for src/server/*.ts (tsx) and dist/server/*.js (built). */
 const publicDir = path.resolve(currentDir, '../../public');
@@ -122,6 +201,8 @@ export interface AppDependencies {
     | 'albumForKey'
     | 'albumMatchesQuery'
     | 'coverPathFor'
+    | 'albumFolderFor'
+    | 'discCoverPathFor'
     | 'serieKeysFor'
   >;
   loadTracks: typeof loadTracks;
@@ -904,10 +985,66 @@ export function createApp(
       return;
     }
 
-    const coverPath = dependencies.library.coverPathFor(decoded.album, decoded.artist);
+    const discKey = discKeyFromRequest(req);
+    if (discKey === '') {
+      res.status(400).end();
+      return;
+    }
+
+    if (discKey) {
+      const discCoverPath = dependencies.library.discCoverPathFor(
+        decoded.album,
+        decoded.artist,
+        discKey,
+      );
+      if (!discCoverPath) {
+        res.setHeader('Cache-Control', 'private, max-age=300');
+        res.status(404).end();
+        return;
+      }
+      let discFile;
+      try {
+        discFile = await dependencies.artwork.openOriginalCover(discCoverPath);
+      } catch (error) {
+        console.error('[cover] could not open disc cover:', error);
+        res.status(502).end();
+        return;
+      }
+      if (!discFile) {
+        res.setHeader('Cache-Control', 'private, max-age=300');
+        res.status(404).end();
+        return;
+      }
+      if (!sendImageFile(res, discFile)) {
+        res.setHeader('Cache-Control', 'private, max-age=300');
+        res.status(404).end();
+      }
+      return;
+    }
+
+    const coverPath = dependencies.library.coverPathFor(
+      decoded.album,
+      decoded.artist,
+    );
     if (!coverPath) {
       res.status(404).end();
       return;
+    }
+
+    const folderPath =
+      dependencies.library.albumFolderFor(decoded.album, decoded.artist) ??
+      parentFolderPath(coverPath);
+    if (folderPath && folderPath !== parentFolderPath(coverPath)) {
+      const probe = artworkFolderProbe(folderPath);
+      if (probe) {
+        let rootFile = null;
+        try {
+          rootFile = await dependencies.artwork.openOriginalCover(probe);
+        } catch (error) {
+          console.error('[cover] could not open root cover:', error);
+        }
+        if (rootFile && sendImageFile(res, rootFile)) return;
+      }
     }
 
     const image = await dependencies.covers.getCover(coverPath);
@@ -937,62 +1074,72 @@ export function createApp(
       return;
     }
 
-    const coverPath = dependencies.library.coverPathFor(
-      decoded.album,
-      decoded.artist,
-    );
-    if (!coverPath) {
-      res.status(404).end();
+    const discKey = discKeyFromRequest(req);
+    if (discKey === '') {
+      res.status(400).end();
       return;
     }
 
     const range =
       typeof req.headers.range === 'string' ? req.headers.range : undefined;
-    let file;
-    try {
-      file = await dependencies.artwork.openOriginalCover(coverPath, range);
-    } catch (error) {
-      console.error('[cover] could not open original cover:', error);
-      res.status(502).end();
-      return;
+    let targets: string[] = [];
+    if (discKey) {
+      const discCoverPath = dependencies.library.discCoverPathFor(
+        decoded.album,
+        decoded.artist,
+        discKey,
+      );
+      if (!discCoverPath) {
+        res.status(404).end();
+        return;
+      }
+      targets = [discCoverPath];
+    } else {
+      const coverPath = dependencies.library.coverPathFor(
+        decoded.album,
+        decoded.artist,
+      );
+      if (!coverPath) {
+        res.status(404).end();
+        return;
+      }
+      const folderPath =
+        dependencies.library.albumFolderFor(decoded.album, decoded.artist) ??
+        parentFolderPath(coverPath);
+      if (folderPath && folderPath !== parentFolderPath(coverPath)) {
+        const probe = artworkFolderProbe(folderPath);
+        if (probe) targets.push(probe);
+      }
+      targets.push(coverPath);
+    }
+
+    let file = null;
+    let hadError = false;
+    for (const target of targets) {
+      try {
+        file = await dependencies.artwork.openOriginalCover(target, range);
+      } catch (error) {
+        hadError = true;
+        console.error('[cover] could not open original cover:', error);
+        continue;
+      }
+      if (file) break;
     }
 
     if (!file) {
+      if (hadError && targets.length === 1) {
+        res.status(502).end();
+        return;
+      }
       res.setHeader('Cache-Control', 'private, max-age=300');
       res.status(404).end();
       return;
     }
 
-    const contentType = normalizeCoverContentType(file.headers['content-type']);
-    if (!contentType) {
-      file.stream.destroy();
+    if (!sendImageFile(res, file)) {
       res.setHeader('Cache-Control', 'private, max-age=300');
       res.status(404).end();
-      return;
     }
-
-    res.status(file.status);
-    res.setHeader('Content-Type', contentType);
-    res.setHeader('Cache-Control', 'private, max-age=86400');
-    const passthroughHeaders = [
-      'content-length',
-      'content-range',
-      'accept-ranges',
-      'last-modified',
-      'etag',
-    ] as const;
-    for (const name of passthroughHeaders) {
-      const value = file.headers[name];
-      if (typeof value === 'string') res.setHeader(name, value);
-    }
-
-    file.stream.on('error', (error) => {
-      console.error('[cover] original cover stream failed:', error);
-      if (!res.headersSent) res.status(502).end();
-      else res.destroy();
-    });
-    res.on('close', () => file.stream.destroy());
-    file.stream.pipe(res);
   });
 
   app.get('/api/albums/:key/artworks', async (req, res) => {
@@ -1014,8 +1161,12 @@ export function createApp(
       return;
     }
 
+    const folderPath =
+      dependencies.library.albumFolderFor(decoded.album, decoded.artist) ??
+      parentFolderPath(coverPath);
+    const target = artworkTargetPath(folderPath, coverPath);
     try {
-      const pdfs = await dependencies.artwork.listArtworks(coverPath);
+      const pdfs = await dependencies.artwork.listArtworks(target);
       res.json({ pdfs });
     } catch {
       res.status(502).end();
@@ -1030,7 +1181,7 @@ export function createApp(
     }
 
     const filename = req.params.filename;
-    if (!filename || !isPdfFilename(filename)) {
+    if (!filename || !isPdfRelativePath(filename)) {
       res.status(400).end();
       return;
     }
@@ -1044,12 +1195,16 @@ export function createApp(
       return;
     }
 
+    const folderPath =
+      dependencies.library.albumFolderFor(decoded.album, decoded.artist) ??
+      parentFolderPath(coverPath);
+    const target = artworkTargetPath(folderPath, coverPath);
     const range =
       typeof req.headers.range === 'string' ? req.headers.range : undefined;
     let file;
     try {
       file = await dependencies.artwork.openArtwork(
-        coverPath,
+        target,
         filename,
         range,
       );
@@ -1067,7 +1222,8 @@ export function createApp(
 
     res.status(file.status);
     res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', inlinePdfDisposition(filename));
+    const displayName = filename.slice(filename.lastIndexOf('/') + 1);
+    res.setHeader('Content-Disposition', inlinePdfDisposition(displayName));
     res.setHeader('Cache-Control', 'private, max-age=3600');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     const passthroughHeaders = [
@@ -1157,6 +1313,9 @@ export function createApp(
           composer: row.composer,
           composers: parseComposers(row.composer),
           matches: matches[index] ?? false,
+          discCoverKey: albumSourceKey(
+            row.source_album ?? '(Unknown Album)',
+          ),
           genre: row.genre,
           genres: [...new Set(tags.genres)],
           regions: [...new Set(tags.regions)],

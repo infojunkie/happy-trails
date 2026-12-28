@@ -12,21 +12,29 @@ interface PdfListEntry {
   expiresAt: number;
 }
 
+function sharePathForMediaPath(value: string): string | null {
+  const normalized = value.trim().replaceAll('\\', '/').replace(/\/+$/, '');
+  if (!normalized.startsWith('/')) return null;
+  const sharePath = normalized.replace(/^\/volume\d+(?=\/)/, '');
+  return sharePath && sharePath !== '/' ? sharePath : null;
+}
+
 /**
  * Translate a mediaserver file path into its album folder in the share
  * namespace expected by FileStation. Media files are recorded as
  * `/volume1/music/...`; FileStation addresses the same files as `/music/...`.
  */
 export function albumFolderPathFor(filePath: string): string | null {
-  const normalized = filePath.trim().replaceAll('\\', '/').replace(/\/+$/, '');
-  if (!normalized.startsWith('/')) return null;
-
-  const sharePath = normalized.replace(/^\/volume\d+(?=\/)/, '');
-  if (!sharePath || sharePath === '/') return null;
-
+  const sharePath = sharePathForMediaPath(filePath);
+  if (!sharePath) return null;
   const separator = sharePath.lastIndexOf('/');
   if (separator < 1) return null;
   return sharePath.slice(0, separator);
+}
+
+/** Translate a mediaserver folder path to a FileStation folder path. */
+export function shareFolderPathFor(folderPath: string): string | null {
+  return sharePathForMediaPath(folderPath);
 }
 
 /** Whether a single path segment is a PDF booklet filename. */
@@ -40,9 +48,34 @@ export function isPdfFilename(name: string): boolean {
   );
 }
 
+/** Validate a PDF path relative to an album folder. */
+export function isPdfRelativePath(value: string): boolean {
+  if (!value || value.startsWith('/') || value.endsWith('/')) return false;
+  if (value.includes('\\') || value.includes('\0')) return false;
+  const segments = value.split('/');
+  if (segments.some((segment) => !segment || segment === '.' || segment === '..')) {
+    return false;
+  }
+  const base = segments[segments.length - 1] ?? '';
+  return isPdfFilename(base);
+}
+
 /** The pill label for a PDF: its filename with only the final extension removed. */
 export function pdfLabelFor(name: string): string {
   return name.replace(/\.pdf$/i, '');
+}
+
+/** Build the list entry for one PDF path relative to the album folder. */
+export function pdfEntryFor(relativePath: string): AlbumPdf {
+  const separator = relativePath.lastIndexOf('/');
+  const baseName =
+    separator >= 0 ? relativePath.slice(separator + 1) : relativePath;
+  const folder = separator >= 0 ? relativePath.slice(0, separator) : '';
+  const label = pdfLabelFor(baseName);
+  return {
+    name: relativePath,
+    label: folder ? `${folder} — ${label}` : label,
+  };
 }
 
 const PDF_NAME_COLLATOR = new Intl.Collator('en', {
@@ -54,6 +87,17 @@ const PDF_NAME_COLLATOR = new Intl.Collator('en', {
 export function comparePdfNames(left: string, right: string): number {
   return PDF_NAME_COLLATOR.compare(left, right);
 }
+
+/** Root PDFs come first, then children sorted naturally by relative path. */
+export function comparePdfEntries(left: AlbumPdf, right: AlbumPdf): number {
+  return (
+    left.name.split('/').length - right.name.split('/').length ||
+    comparePdfNames(left.name, right.name)
+  );
+}
+
+const MAX_PDF_FOLDERS = 200;
+const MAX_PDF_DEPTH = 6;
 
 /** Common Synology album-art filenames, in preference order. */
 const ORIGINAL_COVER_NAMES = [
@@ -87,13 +131,20 @@ export class ArtworkService {
   private readonly originalCovers = new Map<string, OriginalCoverEntry>();
   private lastErrorLog = 0;
 
-  constructor() {
-    this.dsm = config.dsm ? new DsmClient(config.dsm) : null;
-    console.log(
-      this.dsm
-        ? `[artwork] Synology FileStation artwork enabled (${config.dsm?.url})`
-        : '[artwork] Synology artwork disabled (set DSM_URL/DSM_USER/DSM_PASS or DSADDR/DSUSER/DSPASSWD)',
-    );
+  constructor(dsmOverride?: DsmClient | null) {
+    this.dsm =
+      dsmOverride === undefined
+        ? config.dsm
+          ? new DsmClient(config.dsm)
+          : null
+        : dsmOverride;
+    if (dsmOverride === undefined) {
+      console.log(
+        this.dsm
+          ? `[artwork] Synology FileStation artwork enabled (${config.dsm?.url})`
+          : '[artwork] Synology artwork disabled (set DSM_URL/DSM_USER/DSM_PASS or DSADDR/DSUSER/DSPASSWD)',
+      );
+    }
   }
 
   async listArtworks(filePath: string): Promise<AlbumPdf[]> {
@@ -124,17 +175,17 @@ export class ArtworkService {
 
   async openArtwork(
     filePath: string,
-    filename: string,
+    relativePath: string,
     range?: string,
   ): Promise<FileStream | null> {
     const dsm = this.dsm;
-    if (!dsm || !isPdfFilename(filename)) return null;
+    if (!dsm || !isPdfRelativePath(relativePath)) return null;
 
     const folder = albumFolderPathFor(filePath);
     if (!folder) return null;
 
     try {
-      return await dsm.openFile(`${folder}/${filename}`, range);
+      return await dsm.openFile(`${folder}/${relativePath}`, range);
     } catch (error) {
       this.logError(error);
       throw error;
@@ -184,17 +235,19 @@ export class ArtworkService {
     }
     this.originalCovers.delete(folder);
 
-    for (const name of ORIGINAL_COVER_NAMES) {
+    let entries;
+    try {
+      entries = await dsm.listFiles(folder);
+    } catch (error) {
+      this.logError(error);
+      return null;
+    }
+    const names = new Set(
+      entries.filter((entry) => !entry.isdir).map((entry) => entry.name),
+    );
+    const name = ORIGINAL_COVER_NAMES.find((candidate) => names.has(candidate));
+    if (name) {
       const path = `${folder}/${name}`;
-      let exists: boolean;
-      try {
-        exists = await dsm.fileExists(path);
-      } catch (error) {
-        this.logError(error);
-        return null;
-      }
-      if (!exists) continue;
-
       this.storeOriginalCover(folder, path);
       return path;
     }
@@ -221,17 +274,51 @@ export class ArtworkService {
     dsm: DsmClient,
     folder: string,
   ): Promise<AlbumPdf[]> {
-    let pdfs: AlbumPdf[] = [];
-    try {
-      const files = await dsm.listFiles(folder);
-      pdfs = files
-        .filter((file) => !file.isdir && isPdfFilename(file.name))
-        .map((file) => ({ name: file.name, label: pdfLabelFor(file.name) }))
-        .sort((left, right) => comparePdfNames(left.name, right.name));
-    } catch (error) {
-      this.logError(error);
+    const pdfs: AlbumPdf[] = [];
+    const queue: Array<{ folder: string; relative: string; depth: number }> = [
+      { folder, relative: '', depth: 0 },
+    ];
+    const visited = new Set<string>();
+    let listed = 0;
+    while (
+      queue.length > 0 &&
+      listed < MAX_PDF_FOLDERS
+    ) {
+      const current = queue.shift();
+      if (!current || visited.has(current.folder)) continue;
+      visited.add(current.folder);
+      listed += 1;
+
+      let entries;
+      try {
+        entries = await dsm.listFiles(current.folder);
+      } catch (error) {
+        this.logError(error);
+        continue;
+      }
+
+      const childFolders: string[] = [];
+      for (const entry of entries) {
+        const relative = current.relative
+          ? `${current.relative}/${entry.name}`
+          : entry.name;
+        if (entry.isdir) {
+          if (current.depth < MAX_PDF_DEPTH) childFolders.push(entry.name);
+        } else if (isPdfFilename(entry.name)) {
+          pdfs.push(pdfEntryFor(relative));
+        }
+      }
+      childFolders.sort(comparePdfNames);
+      for (const name of childFolders) {
+        queue.push({
+          folder: `${current.folder}/${name}`,
+          relative: current.relative ? `${current.relative}/${name}` : name,
+          depth: current.depth + 1,
+        });
+      }
     }
 
+    pdfs.sort(comparePdfEntries);
     this.storePdfList(folder, pdfs);
     return pdfs;
   }

@@ -65,7 +65,7 @@ import {
   type SearchOperator,
 } from './searchFieldInsert.js';
 import { shareLink, type ShareOutcome } from './share.js';
-import { buildTrackSections } from './trackSections.js';
+import { buildTrackSections, sectionCoverKey } from './trackSections.js';
 import { loadPages } from './pageLoader.js';
 import {
   buildFacetGroups,
@@ -6041,6 +6041,52 @@ function renderTrackList(
   return list;
 }
 
+function renderDiscHeading(
+  tag: 'h3' | 'h4',
+  label: string,
+  coverKey: string | null,
+  context: AlbumTrackContext,
+): HTMLElement {
+  const heading = el(tag, { class: 'disc-heading' });
+  if (coverKey) {
+    const image = el('img', {
+      class: 'disc-cover-image',
+      alt: '',
+      decoding: 'async',
+    });
+    image.src = `/api/albums/${encodeURIComponent(context.albumKey)}/cover?disc=${encodeURIComponent(coverKey)}`;
+    const button = el(
+      'button',
+      {
+        class: 'disc-cover-button',
+        type: 'button',
+        title: `View ${label} cover`,
+        'aria-label': `View ${label} cover`,
+      },
+      image,
+    );
+    // Keep the heading clean when this disc has no distinct cover file.
+    button.hidden = true;
+    image.addEventListener('load', () => {
+      button.hidden = false;
+    });
+    image.addEventListener('error', () => {
+      button.remove();
+    });
+    button.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      openCoverLightbox(context.albumKey, context.album, context.artist, {
+        key: coverKey,
+        label,
+      });
+    });
+    heading.append(button);
+  }
+  heading.append(el('span', { class: 'disc-heading-label', text: label }));
+  return heading;
+}
+
 function renderTrackGroups(
   response: TracksResponse,
   context: AlbumTrackContext,
@@ -6063,10 +6109,12 @@ function renderTrackGroups(
       const group = el('section', { class: 'track-group' });
       if (showSectionHeadings) {
         group.append(
-          el('h3', {
-            class: 'disc-heading',
-            text: `Disc ${section.disc ?? 1}`,
-          }),
+          renderDiscHeading(
+            'h3',
+            `Disc ${section.disc ?? 1}`,
+            sectionCoverKey(section.tracks),
+            context,
+          ),
         );
       }
       group.append(renderTrackList(discTracks, context));
@@ -6086,11 +6134,16 @@ function renderTrackGroups(
 
     const group = el('section', { class: 'track-group' });
     if (showLabelHeading) {
+      const sectionTracks = section.discs.flatMap((discGroup) =>
+        discGroup.tracks,
+      );
       group.append(
-        el('h3', {
-          class: 'disc-heading',
-          text: section.label,
-        }),
+        renderDiscHeading(
+          'h3',
+          section.label,
+          sectionCoverKey(sectionTracks),
+          context,
+        ),
       );
     }
     for (const discGroup of visibleDiscs) {

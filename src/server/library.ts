@@ -232,6 +232,20 @@ export class Library {
     return this.index?.coverPathFor(album, artist) ?? null;
   }
 
+  /** Common album folder derived from all source paths, or null. */
+  albumFolderFor(album: string, artist: string): string | null {
+    return this.index?.albumFolderFor(album, artist) ?? null;
+  }
+
+  /** Representative track path for one raw source/disc cover. */
+  discCoverPathFor(
+    album: string,
+    artist: string,
+    sourceKey: string,
+  ): string | null {
+    return this.index?.discCoverPathFor(album, artist, sourceKey) ?? null;
+  }
+
   /** Delimited series keys for an album, or "" when unknown. */
   serieKeysFor(album: string, artist: string): string {
     return this.index?.serieKeysFor(album, artist) ?? '';

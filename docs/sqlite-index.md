@@ -105,6 +105,7 @@ CREATE TABLE albums (
   duration    INTEGER NOT NULL,
   latest      TEXT,                   -- MAX(music.date), ISO-like text
   cover_path  TEXT,                   -- representative file path
+  folder_path TEXT,                   -- common parent folder of source paths
   track_only    INTEGER NOT NULL,       -- 1 = every track is in a loose folder
   search_text TEXT NOT NULL,          -- space-padded folded album + artist + sources + guests
   search_album TEXT NOT NULL,         -- space-padded folded album title + source titles
@@ -126,6 +127,17 @@ CREATE TABLE album_artists (           -- parsed names from artist/album_artist
 
 CREATE INDEX album_artists_by_key
   ON album_artists(artist_key, album_id);
+
+CREATE TABLE album_sources (           -- per raw title: opaque key + cover path
+  album_id   INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
+  position   INTEGER NOT NULL,
+  source_key TEXT NOT NULL,            -- albumSourceKey(raw source title)
+  cover_path TEXT NOT NULL,            -- representative track path for the disc
+  PRIMARY KEY (album_id, position)
+) STRICT;
+
+CREATE INDEX album_sources_by_key
+  ON album_sources(album_id, source_key);
 
 CREATE TABLE album_comments (          -- distinct track comments, sorted
   album_id INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
@@ -731,14 +743,23 @@ is cheap for albums but measurably slower for a 410k-track Tracks-mode query.
 ### Album details
 
 ```sql
-SELECT cover_path FROM albums WHERE key = ?;
+SELECT cover_path, folder_path FROM albums WHERE key = ?;
+
+SELECT cover_path FROM album_sources
+ WHERE album_id = ? AND source_key = ?;
 
 SELECT comment FROM album_comments
  WHERE album_id = ?
  ORDER BY position;
 ```
 
-`album_comments` holds the distinct, trimmed `comment` values collected from
+`folder_path` is the longest common parent directory of all raw source
+representative paths, or the representative path's folder when the common
+prefix is only the share root; it anchors box-set root covers and recursive PDF
+artwork. `album_sources` stores one row per raw source title with an opaque
+`source_key` (base64url of the raw title) and its representative `cover_path`,
+used for per-disc cover requests. `album_comments` holds the distinct, trimmed
+`comment` values collected from
 all rows merged into the album, sorted so the listing is deterministic. The
 album listing's correlated subquery returns them as a JSON array. The shared
 album-summary columns also join `album_series`/`series`, so both the listing

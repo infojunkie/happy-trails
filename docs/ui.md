@@ -279,7 +279,11 @@ Screenshots (desktop and mobile) are shown alongside the main features in the
   disc and show `Disc N`. A labeled source spanning multiple discs shows both
   its label heading and `Disc N` subheadings. Section headings appear in both
   the Matching tracks and Show all views whenever the album has more than one
-  section, or when a single labeled source spans multiple discs.
+  section, or when a single labeled source spans multiple discs. When a disc
+  or source heading is shown and that disc has its own cover file, a clickable
+  cover thumbnail appears immediately before the heading label; clicking it
+  opens the cover lightbox for that disc (`Album — Disc label`). A disc without
+  a distinct cover file omits the thumbnail altogether.
 - The album dialog header shows a pill for each series the album belongs to,
   on the same wrapping row as the genre/region tags, after the regions.
   Clicking a pill activates the series facet, adding `serie:"<name>"` to the
@@ -289,10 +293,11 @@ Screenshots (desktop and mobile) are shown alongside the main features in the
   `http(s)` URLs inside comments are clickable and open in a new tab.
 - Album covers from Synology AudioStation, proxied and cached by the server.
   Albums without covers keep the generated gradient/initials cover.
-- A pill for every PDF in the album folder (for example **Artwork** and
-  **Booklet**), labelled with the filename minus its extension. The server
-  lists the folder through Synology FileStation and streams each PDF to the
-  browser, which opens it with its normal PDF viewer.
+- A pill for every PDF in the album folder and its child folders, recursive;
+  root PDFs are labelled with the filename minus its extension, while child
+  PDFs are prefixed with their relative subfolder (`CD2 1982 — Booklet`).
+  The server lists the folders through Synology FileStation and streams each
+  PDF to the browser, which opens it with its normal PDF viewer.
 - Sign in with your own Synology account, then **Play** streams albums and
   tracks in the in-app footer player. When `AUDIO_STATION_LINK_ENABLED=true`,
   the Audio Station handoff is also available (modifier/middle-click Play,

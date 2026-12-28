@@ -3,9 +3,9 @@ import { Readable } from 'node:stream';
 import type { Request } from 'express';
 import type { AppDependencies } from '../../src/server/app.js';
 import {
-  comparePdfNames,
-  isPdfFilename,
-  pdfLabelFor,
+  comparePdfEntries,
+  isPdfRelativePath,
+  pdfEntryFor,
 } from '../../src/server/artwork.js';
 import type { AlbumRow, TrackIndexRow, TrackRow } from '../../src/server/db.js';
 import { albumKey, normalizeAlbumName } from '../../src/server/search.js';
@@ -537,6 +537,8 @@ export interface FixtureOptions {
   /** Raw AudioStation pins returned by the fake session. */
   pinItems?: DsmPin[];
   extraRows?: AlbumRow[];
+  /** Explicit tracks returned by loadTracks for extra fixture albums. */
+  extraTracks?: Map<string, TrackRow[]>;
   /** Origins allowed to select an origin-based playback redirect target. */
   allowedFrontendOrigins?: string[];
   /** Express "trust proxy" value; false by default in fixtures. */
@@ -603,6 +605,33 @@ export async function createFixtureContext(
     options.indexDbPath,
     options.indexBuildOptions,
   );
+  const tracksByKey = new Map<string, TrackRow[]>(fixtureTracks);
+  for (const [key, tracks] of options.extraTracks ?? []) {
+    tracksByKey.set(key, tracks);
+  }
+
+  function fixtureParentFolder(filePath: string): string {
+    const normalized = filePath.trim().replaceAll('\\', '/').replace(/\/+$/, '');
+    const separator = normalized.lastIndexOf('/');
+    return separator > 0 ? normalized.slice(0, separator) : '';
+  }
+
+  function fixtureArtworkFiles(
+    filePath: string,
+  ): Map<string, Buffer> | undefined {
+    const direct = options.artworkFiles?.get(filePath);
+    if (direct) return direct;
+    return options.artworkFiles?.get(fixtureParentFolder(filePath));
+  }
+
+  function fixtureOriginalCover(
+    filePath: string,
+  ): { body: Buffer; contentType: string } | undefined {
+    const direct = options.originalCoverImages?.get(filePath);
+    if (direct) return direct;
+    return options.originalCoverImages?.get(fixtureParentFolder(filePath));
+  }
+
   const status: LibraryStatus = {
     ready: options.ready ?? true,
     albumCount: index.albumCount,
@@ -863,10 +892,13 @@ export async function createFixtureContext(
       albumForKey: (key) => index.albumForKey(key),
       albumMatchesQuery: (key, q) => index.albumMatchesQuery(key, q),
       coverPathFor: (album, artist) => index.coverPathFor(album, artist),
+      albumFolderFor: (album, artist) => index.albumFolderFor(album, artist),
+      discCoverPathFor: (album, artist, sourceKey) =>
+        index.discCoverPathFor(album, artist, sourceKey),
       serieKeysFor: (album, artist) => index.serieKeysFor(album, artist),
     },
     loadTracks: async (album, artist) => {
-      return fixtureTracks.get(`${album}\u0000${artist}`) ?? [];
+      return tracksByKey.get(`${album}\u0000${artist}`) ?? [];
     },
     covers: {
       getCover: async (filePath) => {
@@ -877,17 +909,17 @@ export async function createFixtureContext(
     artwork: {
       listArtworks: async (filePath) => {
         artworkCalls.push(filePath);
-        const files = options.artworkFiles?.get(filePath);
+        const files = fixtureArtworkFiles(filePath);
         if (!files) return [];
         return [...files.keys()]
-          .filter((name) => isPdfFilename(name))
-          .sort(comparePdfNames)
-          .map((name) => ({ name, label: pdfLabelFor(name) }));
+          .filter((name) => isPdfRelativePath(name))
+          .map((name) => pdfEntryFor(name))
+          .sort(comparePdfEntries);
       },
       openArtwork: async (filePath, filename, range) => {
         artworkDownloadCalls.push(filename);
         artworkRangeCalls.push(range);
-        const body = options.artworkFiles?.get(filePath)?.get(filename);
+        const body = fixtureArtworkFiles(filePath)?.get(filename);
         if (!body) return null;
         return {
           stream: Readable.from(body),
@@ -899,9 +931,15 @@ export async function createFixtureContext(
         };
       },
       openOriginalCover: async (filePath, range) => {
-        originalCoverCalls.push(filePath);
+        const exact = options.originalCoverImages?.get(filePath);
+        const image = fixtureOriginalCover(filePath);
+        const calledPath = exact
+          ? filePath
+          : image
+            ? fixtureParentFolder(filePath)
+            : filePath;
+        originalCoverCalls.push(calledPath);
         originalCoverRangeCalls.push(range);
-        const image = options.originalCoverImages?.get(filePath);
         if (!image) return null;
         return {
           stream: Readable.from(image.body),

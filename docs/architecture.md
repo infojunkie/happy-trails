@@ -37,26 +37,34 @@ schema and query implementation are in
 ### Album metadata
 
 Covers are fetched through the server; the optional cover service account is
-never exposed to the browser. Each merged album keeps a representative file path (preferring the
-main, unsuffixed source). When a cover is requested, the server resolves that
-path to `track.id` — `music.id` uses a different sequence — and calls the
-AudioStation cover API with `id=music_<track.id>` and `output_default=false`,
-so albums without artwork produce a 404 instead of Synology's generic image.
-The UI then keeps the generated gradient cover. Cover bytes are cached in a
-bounded LRU (`COVER_CACHE_ENTRIES`) and served with a one-day browser cache;
-the client requests them lazily as cards become visible.
+never exposed to the browser. Each merged album keeps a representative file
+path, and the index also derives the common parent folder of all source paths
+(falling back to the representative track's folder when they only share the
+music share root). For a box-set whose root folder differs, the server first
+looks for a cover file there through FileStation; otherwise it resolves the
+representative path to `track.id` — `music.id` uses a different sequence — and
+calls the AudioStation cover API with `id=music_<track.id>` and
+`output_default=false`, so albums without artwork produce a 404 instead of
+Synology's generic image. The UI then keeps the generated gradient cover.
+Per-disc covers use the raw source's representative track folder and are
+omitted when that folder has no distinct cover file. Cover bytes from
+AudioStation are cached in a bounded LRU (`COVER_CACHE_ENTRIES`) and served
+with a one-day browser cache; the client requests them lazily as cards become
+visible.
 
-Album booklet PDFs use Synology FileStation. The representative media path is
-`/volume1/music/...`; FileStation addresses the same file as `/music/...`, so
-the server strips the volume prefix and lists that folder with
-`SYNO.FileStation.List` (`list`). Every regular file whose name ends in `.pdf`
-(case-insensitive) becomes a pill in the album dialog, labelled with its
-filename minus the final extension and sorted naturally. Each pill opens
-`GET /api/albums/:key/artworks/:filename`, which streams the file through
-`SYNO.FileStation.Download` (`mode=open`) and forwards browser range requests,
-so the browser's own PDF viewer can open and seek in even very large booklets
-without buffering them in server memory. Filenames are validated as single
-path segments and the `Content-Disposition` header is sanitized. The folder
+Album booklet PDFs use Synology FileStation. The album's common folder is
+converted from `/volume1/music/...` to FileStation's `/music/...` namespace,
+then listed recursively (`SYNO.FileStation.List` `list`) with bounded depth
+and folder count. Every regular file whose name ends in `.pdf`
+(case-insensitive) becomes a pill in the album dialog: root PDFs are labelled
+with the filename minus the final extension, child PDFs with their relative
+subfolder prefix (`CD2 1982 — Booklet`), rooted files first and sorted
+naturally. Each pill opens `GET /api/albums/:key/artworks/:filename` with the
+relative PDF path, which streams the file through `SYNO.FileStation.Download`
+(`mode=open`) and forwards browser range requests, so the browser's own PDF
+viewer can open and seek in even very large booklets without buffering them in
+server memory. Relative paths are validated (no absolute paths, `.`, `..`, or
+backslashes) and the `Content-Disposition` header is sanitized. The folder
 listing is cached briefly in memory; empty listings are retried sooner than
 non-empty ones. The service account needs read access to the music share.
 

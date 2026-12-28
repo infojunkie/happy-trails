@@ -42,6 +42,68 @@ export function albumKey(album: string, artist: string): string {
   );
 }
 
+/** Opaque key for one raw album source, used to request its cover. */
+export function albumSourceKey(sourceAlbum: string): string {
+  return Buffer.from(sourceAlbum, 'utf8').toString('base64url');
+}
+
+function normalizedPath(value: string): string {
+  return value.trim().replaceAll('\\', '/').replace(/\/+$/, '');
+}
+
+/** Parent directory of a file path, preserving leading-slash style. */
+export function parentFolderPath(filePath: string): string | null {
+  const normalized = normalizedPath(filePath);
+  if (!normalized) return null;
+  const separator = normalized.lastIndexOf('/');
+  if (normalized.startsWith('/')) {
+    if (separator <= 0) return null;
+    return normalized.slice(0, separator);
+  }
+  if (separator < 0) return null;
+  return normalized.slice(0, separator);
+}
+
+/**
+ * Longest common parent directory of all paths. Returns null when the paths
+ * only share the music share root (for example `/volume1/music` or `/music`)
+ * or have no common directory, so callers fall back to the representative
+ * track's folder.
+ */
+export function commonParentFolder(paths: readonly string[]): string | null {
+  const directories: Array<{ segments: string[]; absolute: boolean }> = [];
+  for (const filePath of paths) {
+    const folder = parentFolderPath(filePath);
+    if (!folder) continue;
+    const segments = folder.split('/').filter(Boolean);
+    if (segments.length === 0) continue;
+    directories.push({ segments, absolute: folder.startsWith('/') });
+  }
+  if (directories.length === 0) return null;
+
+  const first = directories[0];
+  if (!first) return null;
+  let common = [...first.segments];
+  for (const directory of directories.slice(1)) {
+    let index = 0;
+    while (
+      index < common.length &&
+      index < directory.segments.length &&
+      common[index] === directory.segments[index]
+    ) {
+      index += 1;
+    }
+    common = common.slice(0, index);
+    if (common.length === 0) return null;
+  }
+  if (common.length === 0) return null;
+
+  const isVolumeShare = /^volume\d+$/i.test(common[0] ?? '');
+  const shareRootDepth = isVolumeShare ? 2 : 1;
+  if (common.length <= shareRootDepth) return null;
+  return `${first.absolute ? '/' : ''}${common.join('/')}`;
+}
+
 export function decodeAlbumKey(
   key: string,
 ): { album: string; artist: string } | null {

@@ -8,13 +8,29 @@ const error = $('#cover-lightbox-error');
 const closeButton = $<HTMLButtonElement>('#cover-lightbox-close');
 
 let usingFallback = false;
+let currentDiscKey: string | null = null;
 
-function originalCoverUrl(albumKey: string): string {
-  return `/api/albums/${encodeURIComponent(albumKey)}/cover/original`;
+export interface LightboxDisc {
+  key: string;
+  label: string;
 }
 
-function fallbackCoverUrl(albumKey: string): string {
-  return `/api/albums/${encodeURIComponent(albumKey)}/cover`;
+function withDisc(url: string, discKey: string | null): string {
+  return discKey ? `${url}?disc=${encodeURIComponent(discKey)}` : url;
+}
+
+function originalCoverUrl(albumKey: string, discKey: string | null): string {
+  return withDisc(
+    `/api/albums/${encodeURIComponent(albumKey)}/cover/original`,
+    discKey,
+  );
+}
+
+function fallbackCoverUrl(albumKey: string, discKey: string | null): string {
+  return withDisc(
+    `/api/albums/${encodeURIComponent(albumKey)}/cover`,
+    discKey,
+  );
 }
 
 /**
@@ -28,18 +44,22 @@ export function openCoverLightbox(
   albumKey: string,
   album: string,
   artist: string,
+  disc?: LightboxDisc,
 ): void {
-  const label = artist
-    ? `Cover of ${album} by ${artist}`
-    : `Cover of ${album}`;
+  const label = disc
+    ? `Cover of ${disc.label} from ${album}${artist ? ` by ${artist}` : ''}`
+    : artist
+      ? `Cover of ${album} by ${artist}`
+      : `Cover of ${album}`;
   usingFallback = false;
-  title.textContent = album;
+  currentDiscKey = disc?.key ?? null;
+  title.textContent = disc ? `${album} — ${disc.label}` : album;
   title.title = label;
   image.hidden = false;
   error.hidden = true;
   image.alt = label;
   dialog.dataset.albumKey = albumKey;
-  image.src = originalCoverUrl(albumKey);
+  image.src = originalCoverUrl(albumKey, currentDiscKey);
   dialog.setAttribute('aria-label', label);
   if (!dialog.open) dialog.showModal();
   closeButton.focus();
@@ -64,6 +84,7 @@ image.addEventListener('error', () => {
     usingFallback = true;
     image.src = fallbackCoverUrl(
       dialog.dataset.albumKey ?? '',
+      currentDiscKey,
     );
     return;
   }
@@ -78,5 +99,6 @@ dialog.addEventListener('close', () => {
   error.hidden = true;
   title.textContent = 'Cover';
   usingFallback = false;
+  currentDiscKey = null;
   delete dialog.dataset.albumKey;
 });

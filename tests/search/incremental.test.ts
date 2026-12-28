@@ -5,7 +5,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import type { AlbumRow, TrackIndexRow } from '../../src/server/db.js';
-import { albumKey } from '../../src/server/search.js';
+import { albumKey, albumSourceKey } from '../../src/server/search.js';
 import { rankNormalizer } from '../../src/server/ranks.js';
 import {
   IncrementalFallbackError,
@@ -181,6 +181,12 @@ function snapshot(index: SqliteIndex) {
     genres: index.genres(),
     regions: index.regions(),
     series: index.series(),
+    albumFolder: index.albumFolderFor('Alpha', 'Artist One'),
+    sourceCover: index.discCoverPathFor(
+      'Alpha',
+      'Artist One',
+      albumSourceKey('Alpha'),
+    ),
     searches: queries.map((q) => ({
       q,
       albums: queryAlbums(q),

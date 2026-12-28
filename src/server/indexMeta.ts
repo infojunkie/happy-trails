@@ -13,7 +13,7 @@ import { config } from './config.js';
  * logic alters the indexed data without a schema change. A persisted index is
  * reused until this value or the build-affecting configuration changes.
  */
-export const SCHEMA_VERSION = 27;
+export const SCHEMA_VERSION = 28;
 
 /** Source watermark used for incremental mdate/id change capture. */
 export interface IndexWatermark {

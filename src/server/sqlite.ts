@@ -26,11 +26,14 @@ import { resourceSnapshot, type BuildLogger } from './buildLog.js';
 import { isRegionTag } from './regions.js';
 import {
   albumKey,
+  albumSourceKey,
+  commonParentFolder,
   detectSeries,
   foldAlnum,
   foldSearch,
   genreKey,
   normalizeAlbumName,
+  parentFolderPath,
   splitGenreLabels,
   type SeriesAllowlistEntry,
 } from './search.js';
@@ -156,6 +159,7 @@ const SCHEMA_SQL = `
     duration    INTEGER NOT NULL,
     latest      TEXT,
     cover_path  TEXT,
+    folder_path TEXT,
     -- 1 when every track is under a TRACKS_FOLDERS prefix; such albums
     -- keep their metadata for the Tracks view but are hidden from the Albums
     -- view and its facets.
@@ -175,6 +179,14 @@ const SCHEMA_SQL = `
     position INTEGER NOT NULL,
     artist   TEXT NOT NULL,
     artist_key TEXT NOT NULL,
+    PRIMARY KEY (album_id, position)
+  ) STRICT;
+
+  CREATE TABLE album_sources (
+    album_id   INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
+    position   INTEGER NOT NULL,
+    source_key TEXT NOT NULL,
+    cover_path TEXT NOT NULL,
     PRIMARY KEY (album_id, position)
   ) STRICT;
 
@@ -308,6 +320,8 @@ const SCHEMA_SQL = `
     ON rank_groups(kind, rank);
   CREATE INDEX album_artists_by_key
     ON album_artists(artist_key, album_id);
+  CREATE INDEX album_sources_by_key
+    ON album_sources(album_id, source_key);
   CREATE INDEX albums_title_key ON albums(title_key);
   CREATE INDEX track_artists_by_key
     ON track_artists(artist_key, track_id);
@@ -1635,9 +1649,10 @@ export class SqliteIndex {
       const insertAlbum = db.prepare(`
         INSERT INTO albums(
           key, album, title_key, artist, year, track_count, duration, latest,
-          cover_path, track_only, search_text, search_album, search_artist,
-          search_albumartist, search_composer, album_rank, artist_rank, key_rank
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          cover_path, folder_path, track_only, search_text, search_album,
+          search_artist, search_albumartist, search_composer, album_rank,
+          artist_rank, key_rank
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       const insertTrack = db.prepare(`
         INSERT INTO tracks(
@@ -1651,6 +1666,9 @@ export class SqliteIndex {
       `);
       const insertAlbumArtist = db.prepare(
         'INSERT INTO album_artists(album_id, position, artist, artist_key) VALUES (?, ?, ?, ?)',
+      );
+      const insertAlbumSource = db.prepare(
+        'INSERT INTO album_sources(album_id, position, source_key, cover_path) VALUES (?, ?, ?, ?)',
       );
       const insertTrackArtist = db.prepare(
         'INSERT INTO track_artists(track_id, position, artist_key) VALUES (?, ?, ?)',
@@ -1758,6 +1776,14 @@ export class SqliteIndex {
           acc.sourcePaths.get(acc.album) ??
           (sourceAlbums[0] ? acc.sourcePaths.get(sourceAlbums[0]) : undefined) ??
           null;
+        const sourceEntries = [...acc.sourcePaths.entries()].sort(
+          ([left], [right]) =>
+            collator.compare(left, right) ||
+            (left < right ? -1 : left > right ? 1 : 0),
+        );
+        const folderPath =
+          commonParentFolder(sourceEntries.map(([, path]) => path)) ??
+          (coverPath ? parentFolderPath(coverPath) : null);
         const trackArtists = [...acc.trackArtists];
         const composers = [...acc.composers];
         const comments = [...acc.comments].sort(compareComments);
@@ -1824,6 +1850,7 @@ export class SqliteIndex {
           acc.duration,
           acc.latest,
           coverPath,
+          folderPath,
           acc.noAlbum ? 1 : 0,
           searchText,
           searchAlbum,
@@ -1838,6 +1865,16 @@ export class SqliteIndex {
         albumMetaByKey.set(key, { id: albumId, rank: albumRank });
         if (serieKeys.length > 0) {
           seriesKeysByAlbumId.set(albumId, serieKeys);
+        }
+        for (let position = 0; position < sourceEntries.length; position += 1) {
+          const entry = sourceEntries[position];
+          if (!entry) continue;
+          insertAlbumSource.run(
+            albumId,
+            position,
+            albumSourceKey(entry[0]),
+            entry[1],
+          );
         }
 
         for (let position = 0; position < albumArtistRows.length; position += 1) {
@@ -2494,9 +2531,10 @@ export class SqliteIndex {
       const insertAlbum = db.prepare(`
         INSERT INTO albums(
           key, album, title_key, artist, year, track_count, duration, latest,
-          cover_path, track_only, search_text, search_album, search_artist,
-          search_albumartist, search_composer, album_rank, artist_rank, key_rank
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          cover_path, folder_path, track_only, search_text, search_album,
+          search_artist, search_albumartist, search_composer, album_rank,
+          artist_rank, key_rank
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       const insertTrack = db.prepare(`
         INSERT INTO tracks(
@@ -2510,6 +2548,9 @@ export class SqliteIndex {
       `);
       const insertAlbumArtist = db.prepare(
         'INSERT INTO album_artists(album_id, position, artist, artist_key) VALUES (?, ?, ?, ?)',
+      );
+      const insertAlbumSource = db.prepare(
+        'INSERT INTO album_sources(album_id, position, source_key, cover_path) VALUES (?, ?, ?, ?)',
       );
       const insertTrackArtist = db.prepare(
         'INSERT INTO track_artists(track_id, position, artist_key) VALUES (?, ?, ?)',
@@ -2565,6 +2606,14 @@ export class SqliteIndex {
             ? acc.sourcePaths.get(sourceAlbums[0])
             : undefined) ??
           null;
+        const sourceEntries = [...acc.sourcePaths.entries()].sort(
+          ([left], [right]) =>
+            collator.compare(left, right) ||
+            (left < right ? -1 : left > right ? 1 : 0),
+        );
+        const folderPath =
+          commonParentFolder(sourceEntries.map(([, path]) => path)) ??
+          (coverPath ? parentFolderPath(coverPath) : null);
         const trackArtists = [...acc.trackArtists];
         const composers = [...acc.composers];
         const comments = [...acc.comments].sort(compareComments);
@@ -2617,6 +2666,7 @@ export class SqliteIndex {
           acc.duration,
           acc.latest,
           coverPath,
+          folderPath,
           acc.noAlbum ? 1 : 0,
           searchText,
           searchAlbum,
@@ -2628,6 +2678,16 @@ export class SqliteIndex {
           keyRank,
         );
         const albumId = Number(result.lastInsertRowid);
+        for (let position = 0; position < sourceEntries.length; position += 1) {
+          const entry = sourceEntries[position];
+          if (!entry) continue;
+          insertAlbumSource.run(
+            albumId,
+            position,
+            albumSourceKey(entry[0]),
+            entry[1],
+          );
+        }
         for (let position = 0; position < albumArtistRows.length; position += 1) {
           const row = albumArtistRows[position];
           if (row) insertAlbumArtist.run(albumId, position, row.name, row.key);
@@ -3539,6 +3599,32 @@ export class SqliteIndex {
     const row = this.db
       .prepare('SELECT cover_path FROM albums WHERE key = ?')
       .get(albumKey(album, artist));
+    return typeof row?.cover_path === 'string' ? row.cover_path : null;
+  }
+
+  /** Common album folder derived from the source paths, or null. */
+  albumFolderFor(album: string, artist: string): string | null {
+    const row = this.db
+      .prepare('SELECT folder_path FROM albums WHERE key = ?')
+      .get(albumKey(album, artist));
+    return typeof row?.folder_path === 'string' ? row.folder_path : null;
+  }
+
+  /** Representative track path for one raw source/disc cover. */
+  discCoverPathFor(
+    album: string,
+    artist: string,
+    sourceKey: string,
+  ): string | null {
+    const row = this.db
+      .prepare(
+        `SELECT s.cover_path
+           FROM album_sources s
+           JOIN albums a ON a.id = s.album_id
+          WHERE a.key = ? AND s.source_key = ?
+          LIMIT 1`,
+      )
+      .get(albumKey(album, artist), sourceKey);
     return typeof row?.cover_path === 'string' ? row.cover_path : null;
   }
 }

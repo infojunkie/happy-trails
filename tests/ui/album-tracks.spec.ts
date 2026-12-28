@@ -520,3 +520,107 @@ test('album dialog uses source labels as headings and falls back to Disc N', asy
     'Come Together (Take 1)',
   ]);
 });
+
+test('per-disc covers appear before disc headings and open the disc lightbox', async ({
+  page,
+}) => {
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=',
+    'base64',
+  );
+  const baseTrack = {
+    artist: 'The Beatles',
+    artists: ['The Beatles'],
+    albumArtist: 'The Beatles',
+    composer: 'George Harrison',
+    composers: ['George Harrison'],
+    genre: 'Rock',
+    genres: ['Rock'],
+    regions: [],
+    year: 1969,
+    duration: 200,
+    bitrate: 320000,
+    frequency: 44100,
+    playable: true,
+  };
+  await page.route(
+    /\/api\/albums\/[^/]+\/tracks(?:\?.*)?$/,
+    (route) =>
+      route.fulfill({
+        json: {
+          album: 'Abbey Road',
+          artist: 'The Beatles',
+          tracks: [
+            {
+              ...baseTrack,
+              id: 1,
+              title: 'Disc One',
+              matches: true,
+              track: 1,
+              disc: 1,
+              sourceLabel: 'CD01 1981',
+              discCoverKey: 'key-1',
+            },
+            {
+              ...baseTrack,
+              id: 2,
+              title: 'Disc Two',
+              matches: false,
+              track: 1,
+              disc: 2,
+              sourceLabel: 'CD02 1982',
+              discCoverKey: 'key-2',
+            },
+          ],
+        },
+      }),
+  );
+  await page.route(
+    /\/api\/albums\/[^/]+\/cover(?:\/original)?\?disc=key-1$/,
+    (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'image/png',
+        body: png,
+      }),
+  );
+  await page.route(
+    /\/api\/albums\/[^/]+\/cover\?disc=key-2$/,
+    (route) => route.fulfill({ status: 404 }),
+  );
+
+  await page.goto(`/?q=${encodeURIComponent('composer:"George Harrison"')}`);
+  await expect(page.locator('.album-card').first()).toBeVisible();
+  await openAlbum(page, 'Abbey Road');
+
+  await expect(page.locator('#album-dialog .disc-heading')).toHaveText([
+    'CD01 1981',
+  ]);
+  const cover = page.locator('#album-dialog .disc-cover-button');
+  await expect(cover).toHaveCount(1);
+  await expect(cover).toBeVisible();
+  await expect(cover).toHaveAttribute('aria-label', 'View CD01 1981 cover');
+  await cover.click();
+
+  const lightbox = page.locator('#cover-lightbox');
+  await expect(lightbox).toBeVisible();
+  await expect(page.locator('#cover-lightbox-title')).toHaveText(
+    'Abbey Road — CD01 1981',
+  );
+  await expect(page.locator('#cover-lightbox-image')).toHaveAttribute(
+    'src',
+    /\/cover\/original\?disc=key-1$/,
+  );
+  await page.locator('#cover-lightbox-close').click();
+  await expect(lightbox).toBeHidden();
+
+  await page
+    .locator('.track-filter-option', { hasText: 'Show all' })
+    .click();
+  await expect(page.locator('#album-dialog .disc-heading')).toHaveText([
+    'CD01 1981',
+    'CD02 1982',
+  ]);
+  // The second disc has no distinct cover file, so its thumbnail is omitted.
+  await expect(page.locator('#album-dialog .disc-cover-button')).toHaveCount(1);
+});

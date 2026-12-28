@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildTrackSections } from '../../src/client/trackSections.js';
+import {
+  buildTrackSections,
+  sectionCoverKey,
+} from '../../src/client/trackSections.js';
 import type { Track } from '../../src/shared/types.js';
 
 function track(id: number, overrides: Partial<Track> = {}): Track {
@@ -13,6 +16,7 @@ function track(id: number, overrides: Partial<Track> = {}): Track {
     composer: null,
     composers: [],
     matches: true,
+    discCoverKey: null,
     genre: null,
     genres: [],
     regions: [],
@@ -112,4 +116,30 @@ test('blank labels and labels on malformed objects fall back to disc headings', 
     { kind: 'disc', disc: 1, ids: [1, 2] },
     { kind: 'disc', disc: 2, ids: [3] },
   ]);
+});
+
+test('sectionCoverKey requires every track to share one non-empty key', () => {
+  assert.equal(sectionCoverKey([]), null);
+  assert.equal(sectionCoverKey([track(1, { discCoverKey: 'a' })]), 'a');
+  assert.equal(
+    sectionCoverKey([
+      track(1, { discCoverKey: 'a' }),
+      track(2, { discCoverKey: 'a' }),
+    ]),
+    'a',
+  );
+  assert.equal(
+    sectionCoverKey([
+      track(1, { discCoverKey: 'a' }),
+      track(2, { discCoverKey: 'b' }),
+    ]),
+    null,
+  );
+  assert.equal(
+    sectionCoverKey([
+      track(1, { discCoverKey: 'a' }),
+      track(2, { discCoverKey: null }),
+    ]),
+    null,
+  );
 });

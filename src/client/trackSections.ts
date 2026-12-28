@@ -43,6 +43,23 @@ function groupByDisc(tracks: readonly Track[]): DiscTrackGroup[] {
 }
 
 /**
+ * Cover key shared by every track in a section, or null when any track is
+ * missing one or the section mixes sources. Missing/unknown covers are omitted
+ * on the client rather than falling back to the album cover.
+ */
+export function sectionCoverKey(tracks: readonly Track[]): string | null {
+  let key: string | null = null;
+  for (const track of tracks) {
+    const value =
+      typeof track.discCoverKey === 'string' ? track.discCoverKey : null;
+    if (!value) return null;
+    if (key === null) key = value;
+    else if (key !== value) return null;
+  }
+  return key;
+}
+
+/**
  * Group album tracks into dialog sections.
  *
  * Tracks carrying a source label form one section per label, sorted

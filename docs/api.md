@@ -386,7 +386,9 @@ from it, and `matches` says whether the track matches the optional `q` search
 expression. `sourceLabel` is the trimmed text after a whitespace-preceded
 ` //` in the track's raw album title when the prefix matches the merged album
 title (for example `CD02 1982` from `Radio Nova 25 Ans // CD02 1982`), or
-`null` when there is no such label. The raw source title itself is not
+`null` when there is no such label. `discCoverKey` is an opaque key for the
+track's raw album source, used with `GET /api/albums/:key/cover?disc=…` to
+request that disc's cover; the raw source title and filesystem path are not
 returned. `genre` is the raw track genre tag;
 `genres` and `regions` split it on commas, slashes (`/`), and plus signs
 (`+`), then deduplicate the resulting labels into display names using the same
@@ -413,6 +415,7 @@ raw title can filter to its tracks.
       "composer": null,
       "composers": [],
       "matches": true,
+      "discCoverKey": "c291cmNlLWtleQ",
       "genre": "Jazz, Funk, Ethiopia, France",
       "genres": ["Jazz", "Funk"],
       "regions": ["Ethiopia", "France"],
@@ -431,43 +434,55 @@ raw title can filter to its tracks.
 ## `GET /api/albums/:key/cover`
 
 Returns the album artwork as `image/jpeg` or `image/png` with
-`Cache-Control: private, max-age=86400` and an ETag. Returns `404` when the
-album has no artwork, covers are not configured, or the path cannot be resolved
-to an AudioStation song; `400` for an invalid album key. The client falls back
-to its generated cover on any failure.
+`Cache-Control: private, max-age=86400`. For merged multi-folder albums the
+server first looks for a cover file (`Folder.jpg`, `cover.jpg`, `front.jpg`,
+and PNG/JPEG variants) in the common parent folder of all source paths; if
+found there, that image is streamed from FileStation. Otherwise it falls back
+to the AudioStation cover for the representative track. Returns `404` when the
+album has no artwork, covers are not configured, or no cover can be resolved;
+`400` for an invalid album key.
+
+With `?disc=<discCoverKey>`, returns only the cover file in that raw source's
+folder (from the track's `discCoverKey`). If that disc folder has no cover
+file, the endpoint returns `404` rather than falling back to the album cover,
+so the client can omit the disc thumbnail. An empty or invalid `disc` value
+returns `400`.
 
 ## `GET /api/albums/:key/cover/original`
 
-Streams the full-resolution cover image from the album folder through
-FileStation. Synology's AudioStation cover API only exposes a 480px JPEG, even
-for `view=original`; the original is normally `Folder.jpg` (or a similarly
-named image) beside the tracks. The server checks common names such as
-`Folder.jpg`, `cover.jpg`, `front.jpg`, and their PNG/JPEG variants, then
-streams the first match with `Range` support. Returns `404` when the album
-folder has no recognized cover file, covers are not configured, or the album
-has no representative path; `400` for an invalid key. The lightbox falls back
-to `/api/albums/:key/cover` when this endpoint returns an error. The configured
-DSM service account needs FileStation read access to the music share.
+Streams the full-resolution cover image through FileStation with `Range`
+support. It prefers the common parent folder derived from all source paths,
+falling back to the representative track's folder when the root has no cover
+file. `?disc=<discCoverKey>` streams the cover from that disc's own folder and
+does not fall back to the root. Returns `404` when the folder has no recognized
+cover file or the album has no representative path; `400` for an invalid key
+or empty `disc`. The lightbox falls back to `/api/albums/:key/cover` when this
+endpoint returns an error. The configured DSM service account needs FileStation
+read access to the music share.
 
 ## `GET /api/albums/:key/artworks`
 
 Returns `{ "pdfs": [{ "name": "Artwork.pdf", "label": "Artwork" }, ...] }` for
-every PDF in the album folder, sorted naturally by filename. `label` is the
-filename with its final extension removed. Returns `200` with an empty array
-when the album has no representative path, the folder has no PDFs, or DSM is
-not configured, and `400` for an invalid album key. The response uses a
-five-minute private browser cache.
+every PDF found in the album folder and its child folders, recursively. Root
+PDFs are listed first, then child PDFs; `name` is the path relative to the
+album folder (for example `CD2/Booklet.pdf`). `label` is the filename with its
+final extension removed for root PDFs, and `<relative folder> — <label>` for
+child PDFs (for example `CD2 1982 — Booklet`). Returns `200` with an empty
+array when the album has no folder, no PDFs are found, or DSM is not
+configured, and `400` for an invalid album key. The response uses a five-minute
+private browser cache.
 
 ## `GET /api/albums/:key/artworks/:filename`
 
 Streams the named PDF with `Content-Type: application/pdf` and
 `Content-Disposition: inline` (ASCII fallback plus an RFC 5987 filename), so the
-browser opens it in its default PDF viewer. `filename` must be a single path
-segment ending in `.pdf`; traversal-shaped names return `400`. `Range` requests
-are forwarded to FileStation; a `206` response includes `Content-Range`.
-Returns `404` when the PDF is absent or FileStation is not configured and `502`
-when Synology fails while opening the file. Files are relayed as streams, so
-large booklets are not buffered in memory.
+browser opens it in its default PDF viewer. `filename` may be a relative path
+from the album folder (URL-encoded, for example `CD2%2FBooklet.pdf`) or a bare
+filename; traversal-shaped paths (`..`, absolute paths, backslashes) return
+`400`. `Range` requests are forwarded to FileStation; a `206` response includes
+`Content-Range`. Returns `404` when the PDF is absent or FileStation is not
+configured and `502` when Synology fails while opening the file. Files are
+relayed as streams, so large booklets are not buffered in memory.
 
 ## Session endpoints
 
