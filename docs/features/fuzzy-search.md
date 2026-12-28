@@ -15,7 +15,7 @@ The feature should:
   transpositions in free-text searches (for example
   `album:beatls`, `artist:beatls`, `abbey rod`, `track:come togeter`);
 - reuse the existing query grammar (`album:`, `artist:`, `track:`, `composer:`,
-  `source:`, `all:`, `AND`/`OR`/`NOT(...)`, parentheses);
+  `all:`, `AND`/`OR`/`NOT(...)`, parentheses);
 - keep categorical filters (`genre:`, `region:`, `serie:`) exact;
 - preserve pagination, sorting, Search history, share links, Play all, album
   dialog matching, Artists and Pins consistency;
@@ -177,7 +177,7 @@ Exact search currently treats plain keywords as a contiguous phrase.
   separate enhancement if desired.
 - Boolean structure is preserved. `NOT(...)` needs an explicit policy because
   expanding a negated term changes what is excluded.
-- Field scope is preserved: `album:`, `artist:`, `track:`, `source:`,
+- Field scope is preserved: `album:`, `artist:`, `track:`,
   `composer:`, and bare `all` match the same fields as their exact
   counterparts. In Albums mode the returned units are albums; in Tracks mode
   they are tracks.

@@ -395,7 +395,7 @@ test('help dialog shows fields, About smoke, and runs an example', async ({
     'albumartist:Beatles',
   );
   await expect(page.locator('.search-help-fields')).toContainText(
-    'albumartist:"The Beatles"',
+    'albumartist:=="The Beatles"',
   );
   await expect(page.locator('.search-help-fields')).toContainText('genre:');
   await expect(page.locator('#search-help-dialog')).toContainText(
@@ -406,8 +406,9 @@ test('help dialog shows fields, About smoke, and runs an example', async ({
     'Most fields match substrings',
   );
   await expect(page.locator('.search-help-fields')).toContainText('region:');
+  await expect(page.locator('#search-help-dialog')).toContainText('==');
   await expect(
-    page.locator('[data-search-example=\'albumartist:"The Beatles"\']'),
+    page.locator('[data-search-example=\'albumartist:=="The Beatles"\']'),
   ).toBeVisible();
   await expect(page.locator('#search-help-dialog')).not.toContainText(
     'folded',

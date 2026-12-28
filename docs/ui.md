@@ -21,7 +21,9 @@ Screenshots (desktop and mobile) are shown alongside the main features in the
   playback, and changes there do not trigger an index rebuild.
 - Multi-CD albums whose titles differ only by a whitespace-separated
   ` // <disc label>` suffix are merged into one album; the original titles
-  (including the labels) remain searchable.
+  (including the labels) remain searchable. Raw titles listed in
+  `ALBUM_ALLOWLIST_FILE` keep the full literal title and are never treated as
+  merged discs (for example `Verve Remixed // The Hits`).
 - An **Albums / Tracks / Artists / Playlists / Pins** switch in the header
   changes the result list; Pins is shown only while signed in. Track results
   are compact rows with album artwork, title, clickable artist names, a
@@ -33,13 +35,14 @@ Screenshots (desktop and mobile) are shown alongside the main features in the
   current search by parsed album artist identity, sorted A–Z with Load more.
   It shows album-sized cards with the artist name, album/track counts, and a
   Play action, including single-artist and empty results. Clicking a card
-  appends `albumartist:"<name>"` to the current search (wrapped in parentheses
+  appends `albumartist:=="<name>"` to the current search (wrapped in parentheses
   when needed) and switches back to Albums; Play queues the current search
   combined with the album artist. The card's album and track counts match the
-  results of applying that `albumartist:` filter to the current search.
-  Clicking a card whose album artist is already a top-level constraint in the
-  current search leaves the query unchanged instead of duplicating the
-  `albumartist:` term. `artist:` remains the broader credit search that also
+  results of applying that `albumartist:==` filter to the current search.
+  Clicking a card whose album artist is already a top-level `albumartist:==`
+  constraint in the current search leaves the query unchanged instead of
+  duplicating the exact term; a substring or whole-word `albumartist:` term
+  does not satisfy it. `artist:` remains the broader credit search that also
   matches track-level artists and guests.
 - Clicking the header title or icon returns to the default Albums listing:
   the query and facet selections are cleared, the mode switches back to
@@ -194,13 +197,27 @@ Screenshots (desktop and mobile) are shown alongside the main features in the
   selection, the term containing the caret, right in front of it, or right at
   its last character is prefixed; a caret in the gap before a later term
   targets that next term (operators and parentheses are skipped), and a caret
-  beyond the last term appends the field at the end with the caret ready.
+  beyond the last term appends the field at the end with the caret ready. The
+  other footer controls are clickable too: `=word` applies the whole-word `=`
+  prefix with the same selection/caret rules as field names, and `="…"` does
+  the same but always quotes the targeted word or phrase. `==word` and
+  `=="…"` apply the whole-field `==` prefix with the same rules; either
+  equality button replaces an existing `=` or `==` prefix on the targeted term
+  instead of nesting it. `AND`/`OR` insert
+  before the keyword when the caret is within or in front of it and after it
+  otherwise (a selection gets the operator before it); `NOT`, `"…"`, and
+  `( )` wrap the targeted keyword or selection as `NOT(…)`, `"…"`, or `(…)`.
+  The history arrows are two buttons that step through recent searches like
+  the Up and Down keys.
 - Fielded search syntax: `album:"abbey road" artist:beatles`,
   `track:"come together"`, `genre:"Jazz" region:"Brazil"`, `composer:jobim`,
-  `serie:"Rock Candy"`, `source:"Bonus Tracks"`, combined with `AND`, `OR`,
+  `serie:"Rock Candy"`, combined with `AND`, `OR`,
   `NOT(...)`, implicit AND, and parentheses. Prefix a value with `=` for a
   whole-word match (`=road`, `="abbey road"`, `artist:=beatles`,
-  `album:="abbey road"`); it composes with `AND`/`OR`/`NOT` and does not
+  `album:="abbey road"`), and with `==` for whole-field equality
+  (`album:=="abbey road"`, `track:=="Come Together"`,
+  `artist:=="The Beatles feat. Eric Clapton"`,
+  `albumartist:=="Ketama"`); they compose with `AND`/`OR`/`NOT`. `=` does not
   match substrings inside longer words. `NOT(...)` excludes a
   parenthesized expression and requires the parentheses, so a literal word
   `NOT` stays searchable. Quoted values are matched as contiguous
@@ -256,9 +273,13 @@ Screenshots (desktop and mobile) are shown alongside the main features in the
   album-level match assembled from different tracks’ artists or composers),
   tracks matching any positive query term are included as matching; when at
   least one track matches the full query, only those full matches are marked.
-  Album Play follows the current toggle state. Merged multi-CD albums group
-  tracks under their original disc labels, since disc numbers frequently
-  collide across the source titles.
+  Album Play follows the current toggle state. When an album's raw titles
+  carry a ` // <disc label>` suffix, the dialog groups labeled tracks by label
+  and shows the label as the section heading; tracks without a label group by
+  disc and show `Disc N`. A labeled source spanning multiple discs shows both
+  its label heading and `Disc N` subheadings. Section headings appear in both
+  the Matching tracks and Show all views whenever the album has more than one
+  section, or when a single labeled source spans multiple discs.
 - The album dialog header shows a pill for each series the album belongs to,
   on the same wrapping row as the genre/region tags, after the regions.
   Clicking a pill activates the series facet, adding `serie:"<name>"` to the
@@ -354,27 +375,52 @@ accents, ligatures, and punctuation) rather than a substring: `=road`,
 `="abbey road"`, `artist:=beatles`,
 `album:="abbey road"`, `track:=guitar`. A quoted phrase must match complete
 adjacent words, and the operator works with fields, parentheses, and
-`AND`/`OR`/`NOT(...)`. The operator has no effect on fields that are already
-exact (`albumartist:`, `genre:`, `region:`, `serie:`).
+`AND`/`OR`/`NOT(...)`. It adds whole-word matching to substring fields,
+including `albumartist:`; it has no additional effect on fields that are
+already exact (`genre:`, `region:`, `serie:`).
+
+Prefix a term value with `==` to require whole-field equality:
+
+- `album:==` and `track:==` compare the normalized display album title and
+  track title exactly (`album:=="abbey road"`, `track:=="Come Together"`).
+  Raw source titles are not matched by `album:==`.
+- `artist:==`, `albumartist:==`, and `composer:==` parse both the query value
+  and the tag into names using the same artist/composer parsing rules as the
+  index, then match when one credit tag contains every parsed query name.
+  Extra names on the tag are allowed, so `artist:=="The Beatles"` matches a
+  collaboration credited to `The Beatles feat. Eric Clapton`, and
+  `albumartist:=="Ketama, Toumani Diabaté, Danny Thompson"` matches
+  *Songhai* as does `albumartist:=="Ketama"`. In Tracks mode, `artist:==`
+  checks the track's `artist` tag and falls back to `album_artist` only when
+  the track artist is empty; in Albums mode it checks the album-artist credit
+  or any one track's artist credit, never combining identities across tracks.
+- `genre:==`, `region:==`, and `serie:==` behave like `=` (they are already
+  exact).
+- Bare/`all` `==` matches when any single indexed value satisfies that
+  field's `==` rule.
+
+`==` ignores case, accents, ligatures, and punctuation. Terms with `==` never
+use the plain-keyword phrase fallback.
 
 | Field | Matches |
 | --- | --- |
-| `album` | Merged album title and all raw source titles. |
-| `artist` | Effective album artist, parsed artists, and track-level artists in Albums mode; the track artist or album artist in Tracks mode. |
-| `albumartist` | Parsed album artist only, matched exactly as the full name (ignoring case, accents, ligatures, and punctuation; `albumartists`, `album_artist`, and `album-artist` are aliases). For example, `albumartist:Beatles` does not match *The Beatles*; use `albumartist:"The Beatles"`. Unlike `artist:`, track-level guest credits do not match. |
-| `track` | Track titles. In Albums mode, returns albums that contain a matching track. |
+| `album` | Merged album title and all raw source titles. In Tracks mode (and the album dialog's track filter), matches each track's own album display title and raw source title. `album:==` matches only the normalized display album title. |
+| `artist` | Effective album artist, parsed artists, and track-level artists in Albums mode; the track artist or album artist in Tracks mode. `artist:==` matches parsed identities on one credit line as described above. |
+| `albumartist` | Parsed album artist only, matched like `artist:` but excluding track-level guest credits (`albumartists`, `album_artist`, and `album-artist` are aliases). `albumartist:Beatles` matches *The Beatles*; `albumartist:=="The Beatles"` matches the exact parsed identity; `albumartist:=="Ketama"` matches albums whose album-artist credit contains Ketama. |
+| `track` | Track titles. In Albums mode, returns albums that contain a matching track. `track:==` requires the whole normalized title to match. |
 | `genre` | Genre tags, excluding country/region tags, matched exactly (`genres` is an alias). |
 | `region` | Country/region tags from the genre column, matched exactly (`regions` is an alias). |
 | `serie` | Series/label names from `{...}` groups split on `/`, the first matching `SERIES_ALLOWLIST_FILE` entry for a title without braces, and (in Tracks mode) a track's `TRACKS_FOLDERS` series. Matched exactly. Albums whose title contains a `SERIES_DENYLIST` entry are omitted entirely. `label` is an alias. |
-| `composer` | Composer tag values from the FLAC/ID3 metadata (`composers` is an alias). |
-| `source` | Raw source titles only, such as multi-CD labels (`disc` is an alias). In Tracks mode, this track's raw source title. |
-| `all` / `any` | All indexed fields, equivalent to a bare term. |
+| `composer` | Composer tag values from the FLAC/ID3 metadata (`composers` is an alias). `composer:==` parses the value into composer names and matches when one composer tag contains every name. |
+| `all` / `any` | All indexed fields, equivalent to a bare term. Bare/`all` `==` matches any single indexed value using that field's `==` rule. |
 
 In Tracks mode, terms are evaluated per track. `genre:` and `region:` match
 each track's own tags, while `serie:` matches the album's series or the
 track's folder series. `albumartist:` matches the album's parsed album artist
-(so all tracks of that album match). Because `albumartist:X` is a subset of
-`artist:X`, `artist:X albumartist:X` resolves to the album-artist result;
+text (so all tracks of that album match). `artist:==` checks only the track's
+`artist` tag, falling back to `album_artist` only when the track artist is
+empty. Because `albumartist:` matches a subset of the credits covered by
+`artist:`, `artist:X albumartist:X` resolves to the album-artist result;
 `artist:X NOT(albumartist:X)` finds guest/track-only appearances. The sidebar follows
 the mode: album counts in Albums mode, track counts in Tracks mode (labelled
 “Count of matching tracks”); both are computed so each count equals what
@@ -396,14 +442,16 @@ separators.
 ```text
 album:"abbey road"
 album:="abbey road"
+album:=="abbey road"
+track:=="Come Together"
 artist:=beatles
+artist:=="The Beatles feat. Eric Clapton"
 artist:beatles OR artist:stones
-albumartist:"Miles Davis"
+albumartist:=="Miles Davis"
 genre:"Jazz" region:"Brazil"
 composer:"Antonio Carlos Jobim"
 serie:"Rock Candy"
 (album:road OR album:street) artist:beatles
-source:"Vanilla Tapes"
 track:"Freddie Freeloader"
 NOT(album:"abbey road")
 artist:beatles NOT(genre:"Jazz")

@@ -73,10 +73,10 @@ and fingerprint describe one source snapshot.
    tracks; new keys use the same normalization/effective-artist helper as the
    build (`incrementalTrackAlbumKey()`). New album keys are created and old
    keys whose last track disappeared are deleted. For each affected album the
-   raw source-title targets are assembled from the existing `album_sources`
-   plus the changed rows (`(Unknown Album)` null/blank titles are handled with
-   an explicit unknown-artist branch). `loadIncrementalAlbumRows()` re-reads
-   the full album aggregate and track rows for those targets from one
+   normalized display-title/artist targets are assembled from the existing
+   `albums` rows plus the changed rows: raw `music.album` titles are normalized
+   to the same display title used by the key. `loadIncrementalAlbumRows()`
+   re-reads the full album aggregate and track rows for those targets from one
    `REPEATABLE READ` snapshot and verifies the fingerprint still matches.
 6. **SQLite apply.** In file-backed mode `Library` copies the current index to
    a temporary file, opens it, and applies the delta in one

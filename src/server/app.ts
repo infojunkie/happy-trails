@@ -44,7 +44,7 @@ import {
   normalizeCoverContentType,
 } from './dsm.js';
 import { LIBRARY_UNAVAILABLE_ERROR, library } from './library.js';
-import { decodeAlbumKey } from './search.js';
+import { albumSourceLabel, decodeAlbumKey } from './search.js';
 import { playback } from './playback.js';
 import {
   canonicalSearchUrl,
@@ -121,7 +121,6 @@ export interface AppDependencies {
     | 'queryAlbumTracks'
     | 'albumForKey'
     | 'albumMatchesQuery'
-    | 'sourceAlbumsFor'
     | 'coverPathFor'
     | 'serieKeysFor'
   >;
@@ -1102,8 +1101,7 @@ export function createApp(
     const query = (stringParam(req.query.q) ?? '')
       .slice(0, MAX_SEARCH_LENGTH)
       .trim();
-    const sourceAlbums = dependencies.library.sourceAlbumsFor(decoded.album, decoded.artist);
-    const rows = await dependencies.loadTracks(sourceAlbums, decoded.album, decoded.artist);
+    const rows = await dependencies.loadTracks(decoded.album, decoded.artist);
     if (rows.length === 0) {
       res.status(404).json({ error: 'Album not found' });
       return;
@@ -1148,8 +1146,6 @@ export function createApp(
     const body: TracksResponse = {
       album: decoded.album,
       artist: decoded.artist,
-      sourceAlbums:
-        sourceAlbums.length > 0 ? sourceAlbums : [decoded.album],
       tracks: rows.map((row, index) => {
         const tags = splitTrackTags(row.genre);
         return {
@@ -1161,13 +1157,13 @@ export function createApp(
           composer: row.composer,
           composers: parseComposers(row.composer),
           matches: matches[index] ?? false,
-          sourceAlbum: row.source_album ?? '(Unknown Album)',
           genre: row.genre,
           genres: [...new Set(tags.genres)],
           regions: [...new Set(tags.regions)],
           year: row.year,
           track: row.track,
           disc: row.disc,
+          sourceLabel: albumSourceLabel(row.source_album, decoded.album),
           duration: row.duration,
           bitrate: row.bitrate,
           frequency: row.frequency,

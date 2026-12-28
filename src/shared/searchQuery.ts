@@ -6,11 +6,13 @@
  *   expression := andExpr (OR andExpr)*
  *   andExpr    := primary ((AND)? primary)*
  *   primary    := NOT '(' expression ')' | '(' expression ')' | term
- *   term       := [field ':'] ['='] (quoted | word)
+ *   term       := [field ':'] ['=' | '=='] (quoted | word)
  *   quoted     := '"' ... '"'
  *
  * Prefixing a value with `=` restricts a text term to whole-word boundaries
- * (`=beatles`, `album:="abbey road"`). Bare terms search every indexed field.
+ * (`=beatles`, `album:="abbey road"`). `==` requests whole-field equality
+ * (`artist:=="The Beatles"`, `album:==revolver`, `composer:=="John Lennon"`).
+ * Bare terms search every indexed field.
  * Values may contain punctuation; spaces
  * require quotes. A query consisting only of unquoted, fieldless keywords is
  * treated as one quoted phrase. Unknown field names are treated as ordinary
@@ -34,6 +36,8 @@ export interface SearchTermNode {
   quoted: boolean;
   /** True for the `=` whole-word operator (single word or quoted phrase). */
   fullWord?: true;
+  /** True for the `==` whole-field operator. */
+  wholeField?: true;
 }
 
 export interface SearchAndNode {
@@ -70,7 +74,7 @@ export const SEARCH_FIELD_COLUMNS: Readonly<
   all: 'search_text',
   album: 'search_album',
   artist: 'search_artist',
-  source: 'search_source',
+  albumartist: 'search_albumartist',
   composer: 'search_composer',
 };
 
@@ -85,6 +89,7 @@ type Token =
       value: string;
       quoted: boolean;
       fullWord: boolean;
+      wholeField: boolean;
     }
   | { type: 'op'; op: 'AND' | 'OR' }
   | { type: 'not' }
@@ -146,7 +151,11 @@ function tokenize(input: string): Token[] | null {
     }
 
     let fullWord = false;
-    if (input[index] === '=') {
+    let wholeField = false;
+    if (input[index] === '=' && input[index + 1] === '=') {
+      wholeField = true;
+      index += 2;
+    } else if (input[index] === '=') {
       fullWord = true;
       index += 1;
     }
@@ -187,7 +196,7 @@ function tokenize(input: string): Token[] | null {
     const trimmed = value.trim();
     if (!trimmed) return null;
 
-    if (field === 'all' && !quoted && !fullWord) {
+    if (field === 'all' && !quoted && !fullWord && !wholeField) {
       const upper = trimmed.toUpperCase();
       if (upper === 'AND' || upper === 'OR') {
         tokens.push({ type: 'op', op: upper });
@@ -205,6 +214,7 @@ function tokenize(input: string): Token[] | null {
       value: quoted ? value : trimmed,
       quoted,
       fullWord,
+      wholeField,
     });
   }
 
@@ -298,6 +308,7 @@ class Parser {
         value: token.value,
         quoted: token.quoted,
         ...(token.fullWord ? { fullWord: true as const } : {}),
+        ...(token.wholeField ? { wholeField: true as const } : {}),
       };
     }
 
@@ -354,7 +365,8 @@ export function parseSearchQueryDetailed(input: string): ParsedSearchQuery {
       token.type !== 'term' ||
       token.field !== 'all' ||
       token.quoted ||
-      token.fullWord
+      token.fullWord ||
+      token.wholeField
     ) {
       keywordOnly = false;
       break;

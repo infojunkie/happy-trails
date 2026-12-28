@@ -163,6 +163,13 @@ function snapshot(index: SqliteIndex) {
     'composer:comp',
     'artist:one',
     'artist:two',
+    'album:=="Alpha"',
+    'artist:=="Artist One"',
+    'albumartist:one',
+    'albumartist:=="Artist Two"',
+    'composer:=="Comp One"',
+    'track:=="Alpha One"',
+    '=="Artist one"',
   ];
   return {
     albums: queryAlbums(),

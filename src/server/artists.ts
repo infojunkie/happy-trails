@@ -55,9 +55,9 @@ function buildWordSeparators(words: readonly string[]): RegExp[] {
   return patterns;
 }
 
-function buildAllowlistPatterns(names: readonly string[]): RegExp[] {
+function buildAllowlistPattern(names: readonly string[]): RegExp | null {
   const seen = new Set<string>();
-  const patterns: RegExp[] = [];
+  const alternatives: string[] = [];
 
   // Longest first, so "Earth, Wind & Fire" wins over a hypothetical "Earth".
   for (const name of [...names].sort((a, b) => b.length - a.length)) {
@@ -68,23 +68,23 @@ function buildAllowlistPatterns(names: readonly string[]): RegExp[] {
     if (seen.has(key)) continue;
     seen.add(key);
 
-    const escaped = escapeRegExp(base).replace(/\\?\s+/g, '\\s+');
-    // Match whole names only, so a name embedded in a longer word is left to
-    // the normal rules.
-    patterns.push(
-      new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, 'giu'),
-    );
+    alternatives.push(escapeRegExp(base).replace(/\\?\s+/g, '\\s+'));
   }
-
-  return patterns;
+  if (alternatives.length === 0) return null;
+  // Match whole names only, so a name embedded in a longer word is left to
+  // the normal rules.
+  return new RegExp(
+    `(?<![\\p{L}\\p{N}])(?:${alternatives.join('|')})(?![\\p{L}\\p{N}])`,
+    'giu',
+  );
 }
 
 const WORD_SEPARATORS = buildWordSeparators(config.artistSeparatorWords);
-let ALLOWLIST_PATTERNS = buildAllowlistPatterns(currentArtistAllowlist());
+let ALLOWLIST_PATTERN = buildAllowlistPattern(currentArtistAllowlist());
 
-/** Rebuild the masking patterns after the allowlist file changes. */
+/** Rebuild the masking pattern after the allowlist file changes. */
 export function reloadArtistAllowlist(): void {
-  ALLOWLIST_PATTERNS = buildAllowlistPatterns(currentArtistAllowlist());
+  ALLOWLIST_PATTERN = buildAllowlistPattern(currentArtistAllowlist());
 }
 
 /**
@@ -96,16 +96,14 @@ function maskAllowlist(value: string): {
   text: string;
   restore: (value: string) => string;
 } {
-  let text = value;
   const originals: string[] = [];
-
-  for (const pattern of ALLOWLIST_PATTERNS) {
-    text = text.replace(pattern, (match) => {
-      const index = originals.length;
-      originals.push(match);
-      return `${ALLOWLIST_OPEN}${index}${ALLOWLIST_CLOSE}`;
-    });
-  }
+  const text = ALLOWLIST_PATTERN
+    ? value.replace(ALLOWLIST_PATTERN, (match) => {
+        const index = originals.length;
+        originals.push(match);
+        return `${ALLOWLIST_OPEN}${index}${ALLOWLIST_CLOSE}`;
+      })
+    : value;
 
   return {
     text,

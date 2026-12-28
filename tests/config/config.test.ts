@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import {
   formatOriginTarget,
+  parseAlbumAllowlistFile,
   parseAllowedFrontendOrigins,
   parseArtistAllowlistFile,
   parseDsmFrontendUrl,
@@ -320,6 +321,30 @@ test('ARTIST_ALLOWLIST_FILE treats a missing file as empty', () => {
     `happy-trails-missing-${process.pid}.txt`,
   );
   assert.deepEqual(parseArtistAllowlistFile(missing), []);
+});
+
+test('ALBUM_ALLOWLIST_FILE reads literal album titles one per line', () => {
+  const dir = fs.mkdtempSync(
+    path.join(os.tmpdir(), 'happy-trails-album-allowlist-'),
+  );
+  const file = path.join(dir, 'albums.txt');
+  try {
+    fs.writeFileSync(
+      file,
+      '\uFEFFVerve Remixed // The Hits\r\n\r\n  Album // Bonus  \r\n',
+      'utf8',
+    );
+    assert.deepEqual(parseAlbumAllowlistFile(file), [
+      'Verve Remixed // The Hits',
+      'Album // Bonus',
+    ]);
+    assert.deepEqual(parseAlbumAllowlistFile(''), []);
+    assert.deepEqual(parseAlbumAllowlistFile(undefined), []);
+    assert.deepEqual(parseAlbumAllowlistFile('   '), []);
+    assert.deepEqual(parseAlbumAllowlistFile(path.join(dir, 'missing.txt')), []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('PUBLIC_BASE_URL accepts origins and rejects paths or credentials', () => {

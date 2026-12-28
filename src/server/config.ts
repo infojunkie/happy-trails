@@ -171,6 +171,23 @@ export function parseArtistAllowlistFile(
     .filter(Boolean);
 }
 
+/**
+ * Raw album titles that must keep a literal " // " instead of treating the
+ * suffix as a disc label, one per line in ALBUM_ALLOWLIST_FILE. Blank lines
+ * are ignored; relative paths resolve from the project root.
+ */
+export function parseAlbumAllowlistFile(
+  rawValue: string | undefined,
+): string[] {
+  const contents = readConfigFile(rawValue, 'ALBUM_ALLOWLIST_FILE');
+  if (contents === null) return [];
+  return contents
+    .replace(/^\uFEFF/u, '')
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
 /** Extra genre tags to classify as countries/regions; REGION_TAGS adds more. */
 function regionTags(): string[] {
   const raw = process.env.REGION_TAGS?.trim();
@@ -562,6 +579,12 @@ export const config = {
   /** Resolved artist allowlist path, watched for changes at runtime. */
   artistAllowlistPath: resolveConfigFilePath(
     process.env.ARTIST_ALLOWLIST_FILE,
+  ),
+  /** Album titles kept literal, one per line in ALBUM_ALLOWLIST_FILE. */
+  albumAllowlist: parseAlbumAllowlistFile(process.env.ALBUM_ALLOWLIST_FILE),
+  /** Resolved album allowlist path, watched for changes at runtime. */
+  albumAllowlistPath: resolveConfigFilePath(
+    process.env.ALBUM_ALLOWLIST_FILE,
   ),
   /** Additional genre tags to treat as countries/regions. */
   regionTags: regionTags(),

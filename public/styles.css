@@ -3168,24 +3168,6 @@ body.map-expanded {
   text-transform: uppercase;
 }
 
-.source-heading {
-  padding: 18px 4px 4px;
-  color: var(--text);
-  font-size: 0.82rem;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  text-transform: none;
-}
-
-.track-group:first-child .source-heading {
-  padding-top: 8px;
-}
-
-h4.disc-heading {
-  padding-top: 8px;
-  font-size: 0.71rem;
-}
-
 .track-list {
   margin: 0;
   padding: 0;

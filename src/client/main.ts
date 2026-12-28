@@ -57,8 +57,15 @@ import {
   rememberSearch,
   SEARCH_HISTORY_KEY,
 } from './searchHistory.js';
-import { insertSearchField as insertFieldIntoQuery } from './searchFieldInsert.js';
+import {
+  insertSearchField as insertFieldIntoQuery,
+  insertSearchOperator,
+  insertWholeWord,
+  type SearchFieldInsertion,
+  type SearchOperator,
+} from './searchFieldInsert.js';
 import { shareLink, type ShareOutcome } from './share.js';
+import { buildTrackSections } from './trackSections.js';
 import { loadPages } from './pageLoader.js';
 import {
   buildFacetGroups,
@@ -266,6 +273,8 @@ const searchForm = $<HTMLFormElement>('#search-form');
 const searchDialogClose = $<HTMLButtonElement>('#search-dialog-close');
 const searchOperatorFields = $('#search-operator-fields');
 const searchHistoryHint = $('#search-history-hint');
+const searchHistoryPrev = $<HTMLButtonElement>('#search-history-prev');
+const searchHistoryNext = $<HTMLButtonElement>('#search-history-next');
 const searchFieldWrap = $('.search-field');
 const brand = $<HTMLAnchorElement>('.brand');
 const siteHeader = $('.site-header');
@@ -982,25 +991,83 @@ function renderSearchOperatorSummary(): void {
 }
 
 /**
- * Apply a field prefix to the search draft at the current selection/caret.
- * The pure insertion rules live in searchFieldInsert.ts.
+ * Apply a pure insertion helper to the search draft at the current
+ * selection or caret, then restore focus and the resulting selection.
  */
-function insertSearchField(field: SearchField): void {
+function applySearchDraftEdit(
+  edit: (
+    draft: string,
+    selectionStart: number,
+    selectionEnd: number,
+  ) => SearchFieldInsertion,
+): void {
   const draft = searchInput.value;
   const selectionStart = searchInput.selectionStart ?? draft.length;
   const selectionEnd = searchInput.selectionEnd ?? selectionStart;
-  const insertion = insertFieldIntoQuery(
-    draft,
-    selectionStart,
-    selectionEnd,
-    field,
-  );
+  const insertion = edit(draft, selectionStart, selectionEnd);
   searchInput.value = insertion.value;
   searchInput.focus();
   searchInput.setSelectionRange(
     insertion.selectionStart,
     insertion.selectionEnd,
   );
+}
+
+/**
+ * Apply a field prefix to the search draft at the current selection/caret.
+ * The pure insertion rules live in searchFieldInsert.ts.
+ */
+function insertSearchField(field: SearchField): void {
+  applySearchDraftEdit((draft, selectionStart, selectionEnd) =>
+    insertFieldIntoQuery(draft, selectionStart, selectionEnd, field),
+  );
+}
+
+function bindSearchOperatorButtons(): void {
+  const operators: readonly SearchOperator[] = [
+    'and',
+    'or',
+    'not',
+    'quote',
+    'parens',
+  ];
+  for (const button of document.querySelectorAll<HTMLButtonElement>(
+    '[data-operator]',
+  )) {
+    const operator = button.dataset.operator as SearchOperator | undefined;
+    if (!operator || !operators.includes(operator)) continue;
+    button.addEventListener('click', () => {
+      applySearchDraftEdit((draft, selectionStart, selectionEnd) =>
+        insertSearchOperator(draft, selectionStart, selectionEnd, operator),
+      );
+    });
+  }
+  for (const button of document.querySelectorAll<HTMLButtonElement>(
+    '[data-whole-word]',
+  )) {
+    const alwaysQuote = button.dataset.wholeWord === 'quoted';
+    button.addEventListener('click', () => {
+      applySearchDraftEdit((draft, selectionStart, selectionEnd) =>
+        insertWholeWord(draft, selectionStart, selectionEnd, alwaysQuote),
+      );
+    });
+  }
+  for (const button of document.querySelectorAll<HTMLButtonElement>(
+    '[data-whole-field]',
+  )) {
+    const alwaysQuote = button.dataset.wholeField === 'quoted';
+    button.addEventListener('click', () => {
+      applySearchDraftEdit((draft, selectionStart, selectionEnd) =>
+        insertWholeWord(
+          draft,
+          selectionStart,
+          selectionEnd,
+          alwaysQuote,
+          '==',
+        ),
+      );
+    });
+  }
 }
 
 function setSearchMode(mode: SearchMode): void {
@@ -2960,14 +3027,15 @@ function artistTermFor(name: string): string {
 /** Fielded query term matching one parsed album artist exactly. */
 function albumArtistTermFor(name: string): string {
   const escaped = name.replaceAll('\\', '\\\\').replaceAll('"', '\\"');
-  return `albumartist:"${escaped}"`;
+  return `albumartist:=="${escaped}"`;
 }
 
-/** Whether an AST node is a top-level conjunction containing an albumartist term. */
+/** Whether an AST node is a top-level conjunction containing an exact albumartist term. */
 function hasAlbumArtistConjunct(node: SearchNode, artistKey: string): boolean {
   if (node.kind === 'term') {
     return (
       node.field === 'albumartist' &&
+      node.wholeField === true &&
       foldAlnum(node.value).trim() === artistKey
     );
   }
@@ -5144,10 +5212,7 @@ function renderTrackResult(track: TrackSummary, index: number): HTMLElement {
     class: 'track-result-album link-like',
     type: 'button',
     text: track.album,
-    title:
-      track.sourceAlbum && track.sourceAlbum !== track.album
-        ? track.sourceAlbum
-        : track.album,
+    title: track.album,
     'aria-haspopup': 'dialog',
     'aria-label': openLabel,
   });
@@ -5965,58 +6030,15 @@ function renderDialog(
   if (dialog.open && focusClose) closeButton.focus();
 }
 
-/** "Album // Bonus Tracks" -> "Bonus Tracks"; the plain album -> "Main album". */
-function sourceLabel(source: string, album: string): string {
-  const match = /^(.*?)\s+\/\/\s*(.*)$/.exec(source);
-  if (match) {
-    const base = (match[1] ?? '').trim();
-    const label = (match[2] ?? '').trim();
-    if (base === album && label) return label;
-  }
-  if (source.trim() === album) return 'Main album';
-  return source;
-}
-
-function groupByDisc(tracks: Track[]): Map<number | null, Track[]> {
-  const groups = new Map<number | null, Track[]>();
+function renderTrackList(
+  tracks: readonly Track[],
+  context: AlbumTrackContext,
+): HTMLElement {
+  const list = el('ol', { class: 'track-list' });
   for (const track of tracks) {
-    const group = groups.get(track.disc);
-    if (group) group.push(track);
-    else groups.set(track.disc, [track]);
+    list.append(renderTrackRow(track, context));
   }
-  return groups;
-}
-
-function appendDiscSections(
-  parent: HTMLElement,
-  tracks: Track[],
-  options: {
-    showDiscHeadings: boolean;
-    headingTag: 'h3' | 'h4';
-    context: AlbumTrackContext;
-  },
-): void {
-  const groups = groupByDisc(tracks);
-  const discs = [...groups.keys()].sort((a, b) => (a ?? 1) - (b ?? 1));
-
-  for (const disc of discs) {
-    const discTracks = groups.get(disc);
-    if (!discTracks) continue;
-
-    if (options.showDiscHeadings) {
-      parent.append(
-        el(options.headingTag, {
-          class: 'disc-heading',
-          text: `Disc ${disc ?? 1}`,
-        }),
-      );
-    }
-    const list = el('ol', { class: 'track-list' });
-    for (const track of discTracks) {
-      list.append(renderTrackRow(track, options.context));
-    }
-    parent.append(list);
-  }
+  return list;
 }
 
 function renderTrackGroups(
@@ -6024,56 +6046,66 @@ function renderTrackGroups(
   context: AlbumTrackContext,
   emptyMessage = 'No tracks found for this album.',
 ): HTMLElement {
-  const { album, sourceAlbums, tracks } = response;
+  const { tracks } = response;
   if (tracks.length === 0) {
     return el('p', { class: 'dialog-status', text: emptyMessage });
   }
 
-  const container = el('div', { class: 'track-groups' });
+  const visible = new Set(tracks);
+  const sections = buildTrackSections(context.tracks);
+  const showSectionHeadings = sections.length > 1;
 
-  // Merged multi-CD album: keep each original title's tracks together and use
-  // its label as the heading. Disc numbers often collide across the sources,
-  // so grouping by `disc` alone would interleave the CDs.
-  if (sourceAlbums.length > 1) {
-    const bySource = new Map<string, Track[]>();
-    for (const track of tracks) {
-      const group = bySource.get(track.sourceAlbum);
-      if (group) group.push(track);
-      else bySource.set(track.sourceAlbum, [track]);
+  const container = el('div', { class: 'track-groups' });
+  for (const section of sections) {
+    if (section.kind === 'disc') {
+      const discTracks = section.tracks.filter((track) => visible.has(track));
+      if (discTracks.length === 0) continue;
+      const group = el('section', { class: 'track-group' });
+      if (showSectionHeadings) {
+        group.append(
+          el('h3', {
+            class: 'disc-heading',
+            text: `Disc ${section.disc ?? 1}`,
+          }),
+        );
+      }
+      group.append(renderTrackList(discTracks, context));
+      container.append(group);
+      continue;
     }
 
-    const known = new Set(sourceAlbums);
-    const extras = [...bySource.keys()].filter((source) => !known.has(source));
+    const showLabelHeading = showSectionHeadings || section.discs.length > 1;
+    const showDiscSubheadings = section.discs.length > 1;
+    const visibleDiscs = section.discs
+      .map((discGroup) => ({
+        disc: discGroup.disc,
+        tracks: discGroup.tracks.filter((track) => visible.has(track)),
+      }))
+      .filter((discGroup) => discGroup.tracks.length > 0);
+    if (visibleDiscs.length === 0) continue;
 
-    for (const source of [...sourceAlbums, ...extras]) {
-      const sourceTracks = bySource.get(source);
-      if (!sourceTracks || sourceTracks.length === 0) continue;
-
-      const section = el('section', { class: 'track-group' });
-      section.append(
+    const group = el('section', { class: 'track-group' });
+    if (showLabelHeading) {
+      group.append(
         el('h3', {
-          class: 'disc-heading source-heading',
-          text: sourceLabel(source, album),
+          class: 'disc-heading',
+          text: section.label,
         }),
       );
-      appendDiscSections(section, sourceTracks, {
-        showDiscHeadings: groupByDisc(sourceTracks).size > 1,
-        headingTag: 'h4',
-        context,
-      });
-      container.append(section);
     }
-
-    return container;
+    for (const discGroup of visibleDiscs) {
+      if (showDiscSubheadings) {
+        group.append(
+          el('h4', {
+            class: 'disc-heading',
+            text: `Disc ${discGroup.disc ?? 1}`,
+          }),
+        );
+      }
+      group.append(renderTrackList(discGroup.tracks, context));
+    }
+    container.append(group);
   }
-
-  const section = el('section', { class: 'track-group' });
-  appendDiscSections(section, tracks, {
-    showDiscHeadings: groupByDisc(tracks).size > 1,
-    headingTag: 'h3',
-    context,
-  });
-  container.append(section);
   return container;
 }
 
@@ -6337,6 +6369,34 @@ function showSearchHistoryEntry(value: string | undefined): void {
   searchInput.setSelectionRange(entry.length, entry.length);
 }
 
+function stepSearchHistory(direction: 'up' | 'down'): void {
+  if (searchHistory.length === 0) return;
+  if (direction === 'up') {
+    if (searchHistoryIndex === -1) {
+      searchHistoryDraft = searchInput.value;
+      searchHistoryEntries = searchHistoryForDraft(
+        searchHistory,
+        searchHistoryDraft,
+      );
+      if (searchHistoryEntries.length === 0) return;
+      searchHistoryIndex = 0;
+    } else if (searchHistoryIndex < searchHistoryEntries.length - 1) {
+      searchHistoryIndex += 1;
+    }
+    showSearchHistoryEntry(searchHistoryEntries[searchHistoryIndex]);
+    return;
+  }
+  if (searchHistoryIndex > 0) {
+    searchHistoryIndex -= 1;
+    showSearchHistoryEntry(searchHistoryEntries[searchHistoryIndex]);
+    return;
+  }
+  if (searchHistoryIndex === 0) {
+    searchHistoryIndex = -1;
+    showSearchHistoryEntry(searchHistoryDraft);
+  }
+}
+
 /**
  * The newest entry is usually the query that was just submitted, which is also
  * the draft. Hide that duplicate so the first Up shows the previous search
@@ -6495,30 +6555,15 @@ function bindEvents(): void {
     if (searchHistory.length === 0) return;
 
     event.preventDefault();
-    if (event.key === 'ArrowUp') {
-      if (searchHistoryIndex === -1) {
-        searchHistoryDraft = searchInput.value;
-        searchHistoryEntries = searchHistoryForDraft(
-          searchHistory,
-          searchHistoryDraft,
-        );
-        if (searchHistoryEntries.length === 0) return;
-        searchHistoryIndex = 0;
-      } else if (searchHistoryIndex < searchHistoryEntries.length - 1) {
-        searchHistoryIndex += 1;
-      }
-      showSearchHistoryEntry(searchHistoryEntries[searchHistoryIndex]);
-      return;
-    }
-    if (searchHistoryIndex > 0) {
-      searchHistoryIndex -= 1;
-      showSearchHistoryEntry(searchHistoryEntries[searchHistoryIndex]);
-      return;
-    }
-    if (searchHistoryIndex === 0) {
-      searchHistoryIndex = -1;
-      showSearchHistoryEntry(searchHistoryDraft);
-    }
+    stepSearchHistory(event.key === 'ArrowUp' ? 'up' : 'down');
+  });
+  searchHistoryPrev.addEventListener('click', () => {
+    searchInput.focus();
+    stepSearchHistory('up');
+  });
+  searchHistoryNext.addEventListener('click', () => {
+    searchInput.focus();
+    stepSearchHistory('down');
   });
   searchDialogClose.addEventListener('click', closeSearchDialog);
   searchDialog.addEventListener('cancel', () => {
@@ -6882,6 +6927,7 @@ shareSearchButton.append(shareIcon());
 renderViewSwitch();
 buildSortMenu();
 renderSearchOperatorSummary();
+bindSearchOperatorButtons();
 readUrlState();
 lastSyncedUrl = currentUrl();
 bindEvents();

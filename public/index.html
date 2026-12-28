@@ -125,7 +125,7 @@
         </button>
         <span id="search-syntax" class="visually-hidden">
           FIELDS: all, album, artist, albumartist, track, genre, region,
-          serie, source, composer — COMBINE: AND, OR, NOT, "…", ( ) — WHOLE
+          serie, composer — COMBINE: AND, OR, NOT, "…", ( ) — WHOLE
           WORD: =word, ="…" (for example artist:=beatles or album:="abbey
           road"). A plain sequence of
           keywords searches all fields as one phrase. Use the Albums and
@@ -608,22 +608,95 @@
             <span class="search-operator-separator" aria-hidden="true">·</span>
             <span class="search-operator-label">Combine</span>
             <span class="search-operator-codes">
-              <code>AND</code>
-              <code>OR</code>
-              <code>NOT</code>
-              <code>"…"</code>
-              <code>( )</code>
+              <button
+                type="button"
+                class="search-operator-code"
+                data-operator="and"
+                title="Insert AND"
+                aria-label="Insert AND"
+              >AND</button>
+              <button
+                type="button"
+                class="search-operator-code"
+                data-operator="or"
+                title="Insert OR"
+                aria-label="Insert OR"
+              >OR</button>
+              <button
+                type="button"
+                class="search-operator-code"
+                data-operator="not"
+                title="Wrap keyword in NOT(…)"
+                aria-label="Wrap keyword in NOT"
+              >NOT</button>
+              <button
+                type="button"
+                class="search-operator-code"
+                data-operator="quote"
+                title="Quote keyword"
+                aria-label="Wrap keyword in quotes"
+              >"…"</button>
+              <button
+                type="button"
+                class="search-operator-code"
+                data-operator="parens"
+                title="Group keyword in parentheses"
+                aria-label="Wrap keyword in parentheses"
+              >( )</button>
             </span>
             <span class="search-operator-separator" aria-hidden="true">·</span>
             <span class="search-operator-label">Whole word</span>
             <span class="search-operator-codes">
-              <code>=word</code>
-              <code>="…"</code>
+              <button
+                type="button"
+                class="search-operator-code"
+                data-whole-word="word"
+                title="Whole-word match (=word)"
+                aria-label="Apply whole-word match"
+              >=word</button>
+              <button
+                type="button"
+                class="search-operator-code"
+                data-whole-word="quoted"
+                title="Whole-word quoted phrase (=&quot;…&quot;)"
+                aria-label="Apply whole-word quoted match"
+              >="…"</button>
+            </span>
+            <span class="search-operator-separator" aria-hidden="true">·</span>
+            <span class="search-operator-label">Whole field</span>
+            <span class="search-operator-codes">
+              <button
+                type="button"
+                class="search-operator-code"
+                data-whole-field="word"
+                title="Whole-field match (==word)"
+                aria-label="Apply whole-field match"
+              >==word</button>
+              <button
+                type="button"
+                class="search-operator-code"
+                data-whole-field="quoted"
+                title="Whole-field quoted phrase (==&quot;…&quot;)"
+                aria-label="Apply whole-field quoted match"
+              >=="…"</button>
             </span>
             <span id="search-history-hint" class="search-operator-hint" hidden>
               <span class="search-operator-separator" aria-hidden="true">·</span>
               <span class="search-operator-label">History</span>
-              <code>↑↓</code>
+              <button
+                id="search-history-prev"
+                class="search-operator-code"
+                type="button"
+                title="Previous search"
+                aria-label="Previous search"
+              >↑</button>
+              <button
+                id="search-history-next"
+                class="search-operator-code"
+                type="button"
+                title="Next search"
+                aria-label="Next search"
+              >↓</button>
             </span>
           </p>
         </form>
@@ -717,25 +790,31 @@
               Prefix a value with <code>=</code> to require a whole-word match
               (<code>=word</code> or <code>="two words"</code>), optionally
               with a field (<code>artist:=beatles</code>,
-              <code>album:="abbey road"</code>); it combines with AND, OR, and
-              NOT like any other term. Use the Albums / Tracks switch to
-              search whole albums or individual tracks. In Tracks mode, genre,
-              region, and series terms still match the album's tags.
+              <code>album:="abbey road"</code>). Prefix with <code>==</code>
+              for whole-field equality (<code>album:=="abbey road"</code>,
+              <code>track:=="Come Together"</code>,
+              <code>artist:=="The Beatles feat. Eric Clapton"</code>). Both
+              combine with AND, OR, and NOT like any other term. Use the Albums
+              / Tracks switch to search whole albums or individual tracks. In
+              Tracks mode, genre, region, and series terms still match the
+              album's tags.
             </p>
 
             <dl class="search-help-fields">
               <dt><code>album:</code></dt>
-              <dd>Album title and raw source titles.</dd>
+              <dd>
+                Album title and raw source titles. In Tracks mode this matches
+                each track's own album/source title.
+              </dd>
               <dt><code>artist:</code></dt>
               <dd>Album artist, parsed artists, and track artists.</dd>
               <dt><code>albumartist:</code></dt>
               <dd>
-                Parsed album artist only, matched exactly as the full name
-                (ignoring case, accents, ligatures, and punctuation; excludes
-                track-level guest credits). For example,
-                <code>albumartist:Beatles</code> does not match
-                <em>The Beatles</em>; use
-                <code>albumartist:"The Beatles"</code>. Aliases:
+                Parsed album artist only, matched like
+                <code>artist:</code> but excluding track-level guest credits.
+                <code>albumartist:Beatles</code> matches <em>The Beatles</em>;
+                use <code>albumartist:=="The Beatles"</code> for the exact
+                parsed album-artist identity. Aliases:
                 <code>albumartists:</code>, <code>album_artist:</code>,
                 <code>album-artist:</code>.
               </dd>
@@ -761,10 +840,10 @@
               </dd>
               <dt><code>composer:</code></dt>
               <dd>
-                Composer tags from the tracks. Alias: <code>composers:</code>.
+                Composer tags from the tracks. <code>composer:==</code> parses
+                the value into composer names and matches when one composer tag
+                contains every name. Alias: <code>composers:</code>.
               </dd>
-              <dt><code>source:</code></dt>
-              <dd>Raw source/disc titles only. Alias: <code>disc:</code>.</dd>
               <dt><code>all:</code></dt>
               <dd>Every indexed field. Aliases: <code>any:</code>.</dd>
             </dl>
@@ -793,15 +872,26 @@
                 Fielded forms are <code>artist:=beatles</code> and
                 <code>album:="abbey road"</code>; combine them with
                 <code>AND</code>, <code>OR</code>, and <code>NOT(...)</code>.
-                It has no effect on exact fields (<code>albumartist:</code>,
-                <code>genre:</code>, <code>region:</code>,
-                <code>serie:</code>), which already require the full value.
+                It adds whole-word matching to substring fields, including
+                <code>albumartist:</code>; it has no additional effect on
+                <code>genre:</code>, <code>region:</code>, and
+                <code>serie:</code>, which already require the full value.
               </li>
               <li>
-                Most fields match substrings; <code>albumartist:</code>,
-                <code>genre:</code>, <code>region:</code>, and
-                <code>serie:</code> require an exact match of the full value
-                (ignoring case, accents, ligatures, and punctuation).
+                <code>==</code> requires whole-field equality:
+                <code>album:=="abbey road"</code>,
+                <code>track:=="Come Together"</code>, and
+                <code>albumartist:=="The Beatles"</code>. For artist and
+                composer values, both sides are split into names and one credit
+                tag must contain every parsed name (ignoring case, accents,
+                ligatures, and punctuation); for album and track values the
+                whole title must match.
+              </li>
+              <li>
+                Most fields match substrings; <code>genre:</code>,
+                <code>region:</code>, and <code>serie:</code> require an exact
+                match of the full tag value (ignoring case, accents, ligatures,
+                and punctuation).
               </li>
               <li>
                 <code>AND</code> binds more tightly than <code>OR</code>;
@@ -850,10 +940,18 @@
               <button
                 type="button"
                 class="syntax-example"
-                data-search-example='albumartist:"The Beatles"'
+                data-search-example='albumartist:=="The Beatles"'
               >
-                <code>albumartist:"The Beatles"</code>
+                <code>albumartist:=="The Beatles"</code>
                 <span>exact album artist</span>
+              </button>
+              <button
+                type="button"
+                class="syntax-example"
+                data-search-example='artist:=="The Beatles feat. Eric Clapton"'
+              >
+                <code>artist:=="The Beatles feat. Eric Clapton"</code>
+                <span>whole artist credit</span>
               </button>
               <button
                 type="button"

@@ -52,8 +52,9 @@ is not part of this phase's implementation.
 - The Artists view aggregates `album_artists` by folded artist identity
   (`artist_key`), using a canonical display spelling
   ([`src/server/sqlite.ts`](../../src/server/sqlite.ts)). `albumartist:`
-  matches that key exactly; `artist:` matches `search_artist` (including
-  track-level credits).
+  matches the album-artist text (`search_albumartist`); `albumartist:==`
+  matches parsed identities in that table; `artist:` matches `search_artist`
+  (including track-level credits).
 - Artist pins and smart playlists produce `artist:"Name"` queries, so they
   inherit whatever matches `search_artist`.
 

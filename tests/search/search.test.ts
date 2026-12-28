@@ -97,6 +97,28 @@ test('parser understands fielded terms, phrases, operators, and parentheses', ()
     quoted: true,
     fullWord: true,
   });
+  assert.deepEqual(parseSearchQuery('==revolver'), {
+    kind: 'term',
+    field: 'all',
+    value: 'revolver',
+    quoted: false,
+    wholeField: true,
+  });
+  assert.deepEqual(parseSearchQuery('artist:=="The Beatles"'), {
+    kind: 'term',
+    field: 'artist',
+    value: 'The Beatles',
+    quoted: true,
+    wholeField: true,
+  });
+  assert.deepEqual(parseSearchQuery('album:=="abbey road"'), {
+    kind: 'term',
+    field: 'album',
+    value: 'abbey road',
+    quoted: true,
+    wholeField: true,
+  });
+  assert.equal(parseSearchQueryDetailed('==revolver').fallbackNode, null);
   assert.deepEqual(parseSearchQuery('artist:=beatles AND =stones'), {
     kind: 'and',
     left: {
@@ -310,9 +332,9 @@ test('fielded terms target only their fields', () => {
     assert.match(entry.album.toLowerCase(), /abbey road/);
   }
 
-  const source = query({ q: 'source:"bonus tracks"' });
-  assert.ok(source.total > 0);
-  assert.ok(names(source.albums).includes('Abbey Road'));
+  const bonus = query({ q: 'album:"bonus tracks"' });
+  assert.ok(bonus.total > 0);
+  assert.ok(names(bonus.albums).includes('Abbey Road'));
 
   const artist = query({ q: 'artist:beatles' });
   assert.ok(artist.total > 0);
@@ -329,7 +351,7 @@ test('fielded terms target only their fields', () => {
   assert.ok(names(trackedArtist.albums).includes('Kind of Blue'));
 });
 
-test('albumartist matches parsed album artist identities exactly', () => {
+test('albumartist is an artist-like substring field; == keeps exact identities', () => {
   const miles = query({ q: 'albumartist:"Miles Davis"' });
   assert.equal(miles.total, 1);
   assert.deepEqual(names(miles.albums), ['Kind of Blue']);
@@ -340,9 +362,35 @@ test('albumartist matches parsed album artist identities exactly', () => {
   assert.ok(names(coltrane.albums).includes('A Love Supreme {Rock Candy}'));
   assert.ok(!names(coltrane.albums).includes('Kind of Blue'));
 
-  // Exact identity: partial values and track-level guest credits do not match.
-  assert.equal(query({ q: 'albumartist:"Miles"' }).total, 0);
-  assert.equal(query({ q: 'albumartist:coltrane' }).total, 0);
+  // Substring and whole-word match album artist text.
+  assert.equal(query({ q: 'albumartist:Beatles' }).total, 1);
+  assert.equal(query({ q: 'albumartist:=beatles' }).total, 1);
+  assert.equal(query({ q: 'albumartist:Miles' }).total, 1);
+  assert.equal(query({ q: 'albumartist:coltrane' }).total, 2);
+
+  // == matches every parsed identity on one album-artist credit line.
+  assert.equal(query({ q: 'albumartist:=="Miles Davis"' }).total, 1);
+  assert.equal(query({ q: 'albumartist:=="Miles"' }).total, 0);
+  assert.equal(query({ q: 'albumartist:=="John Coltrane"' }).total, 2);
+  assert.equal(query({ q: 'albumartist:=="The Beatles"' }).total, 1);
+  assert.equal(query({ q: 'albumartist:=="Beatles"' }).total, 0);
+  assert.deepEqual(
+    names(query({ q: 'albumartist:=="Ketama"' }).albums),
+    ['Songhai'],
+  );
+  assert.deepEqual(
+    names(
+      query({
+        q: 'albumartist:=="Ketama, Toumani Diabaté, Danny Thompson"',
+      }).albums,
+    ),
+    ['Songhai'],
+  );
+  assert.equal(query({ q: 'albumartist:=="Toumani Diabaté"' }).total, 1);
+
+  // Track-level guest credits do not match albumartist:.
+  assert.equal(query({ q: 'albumartist:clapton' }).total, 0);
+  assert.equal(query({ q: 'albumartist:=="Eric Clapton"' }).total, 0);
 
   // Folding is case/accent/punctuation-insensitive, like artist:.
   assert.deepEqual(
@@ -350,6 +398,7 @@ test('albumartist matches parsed album artist identities exactly', () => {
     keys(query({ q: 'albumartist:"Michał Urbaniak"' }).albums),
   );
   assert.ok(names(query({ q: 'albumartist:"michal urbaniak"' }).albums).includes('Ask Me Now'));
+  assert.equal(query({ q: 'albumartist:=="michal urbaniak"' }).total, 1);
 
   // artist: is a superset; combining both narrows to the album artist.
   const both = query({
@@ -370,6 +419,71 @@ test('albumartist matches parsed album artist identities exactly', () => {
   assert.ok(!names(guestOnly.albums).includes('Kind of Blue'));
 });
 
+test('whole-field == matches parsed entities on one credit line', () => {
+  // Artist containment: a multi-name query matches a single credit line.
+  assert.deepEqual(
+    names(query({ q: 'artist:=="The Beatles feat. Eric Clapton"' }).albums),
+    ['Abbey Road'],
+  );
+  assert.deepEqual(
+    names(query({ q: 'artist:=="Eric Clapton"' }).albums),
+    ['Abbey Road'],
+  );
+  assert.deepEqual(
+    names(query({ q: 'artist:=="The Beatles"' }).albums),
+    ['Abbey Road'],
+  );
+  assert.equal(query({ q: 'artist:=="Clapton"' }).total, 0);
+  assert.deepEqual(
+    names(
+      query({
+        q: 'artist:=="Ketama, Toumani Diabaté, Danny Thompson"',
+      }).albums,
+    ),
+    ['Songhai'],
+  );
+  assert.deepEqual(names(query({ q: 'artist:=="Ketama"' }).albums), ['Songhai']);
+
+  // Composer containment: a single composer tag must contain all names.
+  assert.ok(
+    query({ q: 'composer:=="John Lennon"' }).total > 0,
+  );
+  assert.equal(
+    query({ q: 'composer:=="John Lennon"' }).total,
+    query({ q: 'composer:=="Paul McCartney, John Lennon"' }).total,
+  );
+  assert.equal(query({ q: 'composer:=="Lennon"' }).total, 0);
+
+  // Album and track equality target the display title only.
+  assert.equal(query({ q: 'album:=="Abbey Road"' }).total, 1);
+  assert.equal(query({ q: 'album:=="Abbey Road // Bonus Tracks"' }).total, 0);
+  assert.equal(query({ q: 'album:==Abbey' }).total, 0);
+  assert.deepEqual(names(query({ q: 'track:=="Come Together"' }).albums), [
+    'Abbey Road',
+  ]);
+  assert.deepEqual(
+    names(query({ q: 'track:=="Come Together (Take 1)"' }).albums),
+    ['Abbey Road'],
+  );
+  assert.equal(query({ q: 'track:=="Come"' }).total, 0);
+
+  // Bare/all == matches any single indexed value.
+  assert.deepEqual(names(query({ q: '=="Abbey Road"' }).albums), [
+    'Abbey Road',
+  ]);
+  assert.deepEqual(names(query({ q: '=="The Beatles"' }).albums), [
+    'Abbey Road',
+  ]);
+  assert.deepEqual(names(query({ q: '=="John Lennon"' }).albums), [
+    'Abbey Road',
+  ]);
+  assert.equal(query({ q: '=="Lennon"' }).total, 0);
+  for (const album of query({ q: '==Rock' }).albums) {
+    assert.ok(album.genres.includes('Rock'));
+  }
+  assert.ok(query({ q: '==Rock' }).total >= 1);
+});
+
 test('Artists counts use the same album artist identity as albumartist:', () => {
   const artists = context.index.queryArtists({
     q: 'artist:coltrane',
@@ -384,7 +498,7 @@ test('Artists counts use the same album artist identity as albumartist:', () => 
 
   for (const artist of artists.artists) {
     const clicked = query({
-      q: `(artist:coltrane) AND albumartist:"${artist.name}"`,
+      q: `(artist:coltrane) AND albumartist:=="${artist.name}"`,
     });
     assert.equal(clicked.total, artist.albumCount);
   }

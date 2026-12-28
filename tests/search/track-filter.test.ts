@@ -34,12 +34,12 @@ test('composer terms narrow the track list', () => {
   ]);
 });
 
-test('track title, artist, source, album, and bare terms use per-track fields', () => {
+test('track title, artist, album, and bare terms use per-track fields', () => {
   assert.deepEqual(matches('track:"guitar"'), ['While My Guitar Gently Weeps']);
   assert.deepEqual(matches('artist:clapton'), [
     'While My Guitar Gently Weeps',
   ]);
-  assert.deepEqual(matches('source:"bonus tracks"'), [
+  assert.deepEqual(matches('album:"bonus tracks"'), [
     'Come Together (Take 1)',
   ]);
   assert.deepEqual(matches('album:"abbey road"'), tracks.map((track) => track.title));
@@ -69,16 +69,113 @@ test('equals operator matches whole words in album dialog filtering', () => {
   ]);
 });
 
-test('albumartist matches the parsed album artist identity exactly', () => {
+test('albumartist is an artist-like substring field; == matches parsed identities', () => {
   const all = tracks.map((track) => track.title);
   assert.deepEqual(matches('albumartist:"The Beatles"'), all);
   assert.deepEqual(matches('albumartist:"the beatles"'), all);
-  // Exact identity, not a substring of the album artist or a guest credit.
-  assert.deepEqual(matches('albumartist:beatles'), []);
+  assert.deepEqual(matches('albumartist:beatles'), all);
+  assert.deepEqual(matches('albumartist:=beatles'), all);
+  // Substring, but guest credits still do not match.
   assert.deepEqual(matches('albumartist:"Eric Clapton"'), []);
+
+  assert.deepEqual(matches('albumartist:=="The Beatles"'), all);
+  assert.deepEqual(matches('albumartist:=="Beatles"'), []);
+  assert.deepEqual(matches('albumartist:=="Eric Clapton"'), []);
   assert.deepEqual(
-    matches('albumartist:"The Beatles" artist:clapton'),
+    matches('albumartist:=="The Beatles" artist:clapton'),
     ['While My Guitar Gently Weeps'],
+  );
+});
+
+test('whole-field == uses parsed containment on one credit line', () => {
+  const all = tracks.map((track) => track.title);
+  assert.deepEqual(matches('artist:=="The Beatles feat. Eric Clapton"'), [
+    'While My Guitar Gently Weeps',
+  ]);
+  assert.deepEqual(matches('artist:=="The Beatles"'), all);
+  assert.deepEqual(matches('artist:=="Eric Clapton"'), [
+    'While My Guitar Gently Weeps',
+  ]);
+  assert.deepEqual(matches('artist:=="Clapton"'), []);
+
+  assert.deepEqual(matches('composer:=="John Lennon"'), [
+    'Come Together',
+    'Come Together (Take 1)',
+  ]);
+  assert.deepEqual(matches('composer:=="John Lennon, Paul McCartney"'), [
+    'Come Together',
+    'Come Together (Take 1)',
+  ]);
+  assert.deepEqual(matches('composer:=="Lennon"'), []);
+
+  assert.deepEqual(matches('album:=="Abbey Road"'), all);
+  assert.deepEqual(matches('album:=="Abbey Road // Bonus Tracks"'), []);
+  assert.deepEqual(matches('track:=="Come Together"'), ['Come Together']);
+  assert.deepEqual(matches('track:=="Come Together (Take 1)"'), [
+    'Come Together (Take 1)',
+  ]);
+  assert.deepEqual(matches('track:=="Come"'), []);
+
+  assert.deepEqual(matches('=="Abbey Road"'), all);
+  assert.deepEqual(matches('=="The Beatles feat. Eric Clapton"'), [
+    'While My Guitar Gently Weeps',
+  ]);
+  assert.deepEqual(matches('=="John Lennon"'), [
+    'Come Together',
+    'Come Together (Take 1)',
+  ]);
+});
+
+test('artist:== falls back to album artist only when the track artist is empty', () => {
+  const first = tracks[0];
+  assert.ok(first);
+  const beatles = createTrackMatcher('Abbey Road', 'artist:=="The Beatles"');
+  const clapton = createTrackMatcher('Abbey Road', 'artist:=="Eric Clapton"');
+
+  assert.equal(
+    beatles({ ...first, artist: 'The Beatles', album_artist: 'The Beatles' }),
+    true,
+  );
+  const guestOnly = {
+    ...first,
+    artist: 'Eric Clapton',
+    album_artist: 'The Beatles',
+  };
+  assert.equal(beatles(guestOnly), false);
+  assert.equal(clapton(guestOnly), true);
+  const missingArtist = {
+    ...first,
+    artist: null,
+    album_artist: 'The Beatles',
+  };
+  assert.equal(beatles(missingArtist), true);
+  assert.equal(clapton(missingArtist), false);
+});
+
+test('whole-field == matches multi-entity album artists on Songhai', () => {
+  const songhai =
+    fixtureTracks.get(
+      'Songhai\u0000Ketama, Toumani Diabaté, Danny Thompson',
+    ) ?? [];
+  const matcher = (query: string) =>
+    songhai
+      .filter(createTrackMatcher('Songhai', query))
+      .map((track) => track.title);
+  const all = songhai.map((track) => track.title);
+
+  assert.deepEqual(
+    matcher('artist:=="Ketama, Toumani Diabaté, Danny Thompson"'),
+    all,
+  );
+  assert.deepEqual(matcher('artist:=="Ketama"'), all);
+  assert.deepEqual(
+    matcher('albumartist:=="Ketama, Toumani Diabaté, Danny Thompson"'),
+    all,
+  );
+  assert.deepEqual(matcher('albumartist:=="Ketama"'), all);
+  assert.deepEqual(
+    matcher('albumartist:=="Eric Clapton"'),
+    [],
   );
 });
 

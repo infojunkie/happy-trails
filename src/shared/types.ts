@@ -111,8 +111,6 @@ export interface TrackSummary {
   albumKey: string;
   /** Merged album title. */
   album: string;
-  /** Raw album title, including a " // <disc label>" suffix. */
-  sourceAlbum: string;
   year: number | null;
   track: number | null;
   disc: number | null;
@@ -223,8 +221,6 @@ export interface Track {
   composers: string[];
   /** Whether this track matches the active track-list search query. */
   matches: boolean;
-  /** Raw album title this track came from, including a " // <disc label>" suffix. */
-  sourceAlbum: string;
   genre: string | null;
   /** Genre tags from this track's own genre column. */
   genres: string[];
@@ -233,6 +229,11 @@ export interface Track {
   year: number | null;
   track: number | null;
   disc: number | null;
+  /**
+   * Display label from the track's raw album title suffix (for example
+   * "CD02 1982" from "Album // CD02 1982"), or null when there is none.
+   */
+  sourceLabel: string | null;
   duration: number | null;
   bitrate: number | null;
   frequency: number | null;
@@ -243,8 +244,6 @@ export interface Track {
 export interface TracksResponse {
   album: string;
   artist: string;
-  /** Raw titles merged into this album, in display order. */
-  sourceAlbums: string[];
   tracks: Track[];
   fallback?: SearchFallback;
 }

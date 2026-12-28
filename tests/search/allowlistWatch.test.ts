@@ -12,17 +12,24 @@ import {
 test('allowlist watching detects meaningful file changes only', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'happy-trails-watch-'));
   const artistPath = path.join(dir, 'artist.txt');
+  const albumPath = path.join(dir, 'album.txt');
   const seriesPath = path.join(dir, 'series.txt');
   try {
     fs.writeFileSync(artistPath, 'A & B\n', 'utf8');
+    fs.writeFileSync(albumPath, 'Verve Remixed // The Hits\n', 'utf8');
     fs.writeFileSync(
       seriesPath,
       'Rock Candy=Rock Candy Edition\n',
       'utf8',
     );
 
-    const initial = createAllowlistWatch({ artistPath, seriesPath });
+    const initial = createAllowlistWatch({
+      artistPath,
+      albumPath,
+      seriesPath,
+    });
     assert.deepEqual(initial.artistEntries, ['A & B']);
+    assert.deepEqual(initial.albumEntries, ['Verve Remixed // The Hits']);
     assert.deepEqual(initial.seriesEntries, [
       { name: 'Rock Candy', match: 'Rock Candy Edition' },
     ]);
@@ -49,8 +56,13 @@ test('allowlist watching detects meaningful file changes only', () => {
       { name: 'Millennium', match: 'Millennium' },
     ]);
 
+    fs.writeFileSync(albumPath, 'Literal // Title\n', 'utf8');
+    const albumChange = checkAllowlists(seriesChange.state);
+    assert.deepEqual(albumChange.changed, ['album']);
+    assert.deepEqual(albumChange.state.albumEntries, ['Literal // Title']);
+
     fs.writeFileSync(artistPath, 'Changed Artist\n', 'utf8');
-    const both = checkAllowlists(seriesChange.state);
+    const both = checkAllowlists(albumChange.state);
     assert.deepEqual(both.changed, ['artist']);
     assert.deepEqual(both.state.artistEntries, ['Changed Artist']);
 
@@ -81,6 +93,7 @@ test('a missing allowlist at startup is flagged, not fatal', () => {
   try {
     const state = createAllowlistWatch({
       artistPath,
+      albumPath: null,
       seriesPath: null,
     });
     assert.equal(state.artistMissing, true);
@@ -100,21 +113,25 @@ test('a missing allowlist at startup is flagged, not fatal', () => {
 test('unconfigured allowlist paths never report changes', () => {
   const state = createAllowlistWatch({
     artistPath: null,
+    albumPath: null,
     seriesPath: null,
   });
   assert.deepEqual(state.artistEntries, []);
+  assert.deepEqual(state.albumEntries, []);
   assert.deepEqual(state.seriesEntries, []);
   assert.deepEqual(checkAllowlists(state).changed, []);
 });
 
 test('allowlist change reasons name the changed files', () => {
   assert.deepEqual(
-    allowlistChangeReasons(['artist', 'series'], {
+    allowlistChangeReasons(['artist', 'album', 'series'], {
       artistPath: '/config/artist-allowlist.txt',
+      albumPath: '/config/album-allowlist.txt',
       seriesPath: null,
     }),
     [
       'artist allowlist changed (/config/artist-allowlist.txt)',
+      'album allowlist changed (/config/album-allowlist.txt)',
       'series allowlist changed',
     ],
   );

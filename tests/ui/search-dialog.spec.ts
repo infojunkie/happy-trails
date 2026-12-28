@@ -125,6 +125,119 @@ test('clicking a field name edits the query draft at the caret or selection', as
   await expect(page.locator('#search-trigger')).toHaveValue('');
 });
 
+test('clicking whole-word and operator buttons edits the draft', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await expect(page.locator('.album-card').first()).toBeVisible();
+  const input = await openSearch(page);
+  const select = async (start: number, end: number) => {
+    await input.evaluate(
+      (element, [rangeStart, rangeEnd]: [number, number]) => {
+        const field = element as HTMLInputElement;
+        field.focus();
+        field.setSelectionRange(rangeStart, rangeEnd);
+      },
+      [start, end] as [number, number],
+    );
+  };
+  const wholeWord = page.locator(
+    '.search-operator-summary [data-whole-word="word"]',
+  );
+  const wholeWordQuoted = page.locator(
+    '.search-operator-summary [data-whole-word="quoted"]',
+  );
+  const operator = (name: string) =>
+    page.locator(`.search-operator-summary [data-operator="${name}"]`);
+
+  await input.fill('beatles abbey');
+  await select(0, 13);
+  await wholeWord.click();
+  await expect(input).toHaveValue('="beatles abbey"');
+
+  await input.fill('artist:beatles');
+  await select(7, 7);
+  await wholeWord.click();
+  await expect(input).toHaveValue('artist:=beatles');
+
+  await input.fill('beatles abbey');
+  await select(8, 13);
+  await wholeWordQuoted.click();
+  await expect(input).toHaveValue('beatles ="abbey"');
+
+  const wholeField = page.locator(
+    '.search-operator-summary [data-whole-field="word"]',
+  );
+  const wholeFieldQuoted = page.locator(
+    '.search-operator-summary [data-whole-field="quoted"]',
+  );
+
+  await input.fill('beatles abbey');
+  await select(0, 13);
+  await wholeField.click();
+  await expect(input).toHaveValue('=="beatles abbey"');
+
+  await input.fill('artist:beatles');
+  await select(7, 7);
+  await wholeField.click();
+  await expect(input).toHaveValue('artist:==beatles');
+
+  await input.fill('beatles abbey');
+  await select(8, 13);
+  await wholeFieldQuoted.click();
+  await expect(input).toHaveValue('beatles =="abbey"');
+
+  await input.fill('=beatles');
+  await select(4, 4);
+  await wholeField.click();
+  await expect(input).toHaveValue('==beatles');
+
+  await input.fill('beatles abbey');
+  await select(3, 3);
+  await operator('and').click();
+  await expect(input).toHaveValue('AND beatles abbey');
+
+  await input.fill('beatles abbey');
+  await select(8, 8);
+  await operator('and').click();
+  await expect(input).toHaveValue('beatles AND abbey');
+
+  await input.fill('beatles abbey');
+  await select(10, 10);
+  await operator('or').click();
+  await expect(input).toHaveValue('beatles OR abbey');
+
+  await input.fill('beatles abbey');
+  await select(10, 10);
+  await operator('not').click();
+  await expect(input).toHaveValue('beatles NOT(abbey)');
+
+  await input.fill('beatles abbey');
+  await select(10, 10);
+  await operator('quote').click();
+  await expect(input).toHaveValue('beatles "abbey"');
+
+  await input.fill('beatles abbey');
+  await select(10, 10);
+  await operator('parens').click();
+  await expect(input).toHaveValue('beatles (abbey)');
+
+  await input.fill('beatles abbey');
+  await select(8, 13);
+  await operator('not').click();
+  await expect(input).toHaveValue('beatles NOT(abbey)');
+
+  await input.fill('beatles abbey');
+  await select(8, 13);
+  await operator('quote').click();
+  await expect(input).toHaveValue('beatles "abbey"');
+
+  await input.fill('beatles abbey');
+  await select(8, 13);
+  await operator('parens').click();
+  await expect(input).toHaveValue('beatles (abbey)');
+});
+
 test('keyboard focus, slash, and typing drive the search dialog', async ({
   page,
 }) => {

@@ -56,10 +56,7 @@ test('album cards and the dialog preserve artist punctuation and composer links'
   await expect(page.locator('#album-dialog .dialog-play')).toContainText(
     'Play',
   );
-  await expect(page.locator('.source-heading')).toContainText([
-    'Main album',
-    'Bonus Tracks',
-  ]);
+  await expect(page.locator('.source-heading')).toHaveCount(0);
   await expect(
     page.locator('#album-dialog .track-filter-option'),
   ).toHaveCount(0);
@@ -414,4 +411,112 @@ test('track filter defaults to matching tracks and updates album Play', async ({
     'href',
     /q=composer%3A%22George%20Harrison%22/,
   );
+});
+
+test('matching tracks view shows disc headings on a multi-disc album', async ({
+  page,
+}) => {
+  const baseTrack = {
+    artist: 'The Beatles',
+    artists: ['The Beatles'],
+    albumArtist: 'The Beatles',
+    composer: 'George Harrison',
+    composers: ['George Harrison'],
+    genre: 'Rock',
+    genres: ['Rock'],
+    regions: [],
+    year: 1969,
+    duration: 200,
+    bitrate: 320000,
+    frequency: 44100,
+    playable: true,
+    sourceLabel: null,
+  };
+  await page.route(/\/api\/albums\/[^/]+\/tracks(?:\?.*)?$/, (route) =>
+    route.fulfill({
+      json: {
+        album: 'Abbey Road',
+        artist: 'The Beatles',
+        tracks: [
+          {
+            ...baseTrack,
+            id: 1,
+            title: 'Disc 1 Track',
+            matches: false,
+            track: 1,
+            disc: 1,
+          },
+          {
+            ...baseTrack,
+            id: 2,
+            title: 'Disc 2 Track',
+            matches: true,
+            track: 1,
+            disc: 2,
+          },
+        ],
+      },
+    }),
+  );
+  await page.goto(`/?q=${encodeURIComponent('composer:"George Harrison"')}`);
+  await expect(page.locator('.album-card').first()).toBeVisible();
+  await openAlbum(page, 'Abbey Road');
+
+  // Matching tracks are all from disc 2, but the album has two discs so its
+  // heading is shown.
+  await expect(page.locator('#album-dialog .disc-heading')).toHaveText([
+    'Disc 2',
+  ]);
+  await expect(page.locator('#album-dialog .track-title')).toHaveText([
+    'Disc 2 Track',
+  ]);
+
+  await page
+    .locator('.track-filter-option', { hasText: 'Show all' })
+    .click();
+  await expect(page.locator('#album-dialog .disc-heading')).toHaveText([
+    'Disc 1',
+    'Disc 2',
+  ]);
+
+  await page
+    .locator('.track-filter-option', { hasText: 'Matching tracks' })
+    .click();
+  await expect(page.locator('#album-dialog .disc-heading')).toHaveText([
+    'Disc 2',
+  ]);
+});
+
+test('album dialog uses source labels as headings and falls back to Disc N', async ({
+  page,
+}) => {
+  await page.goto(`/?q=${encodeURIComponent('album:"bonus tracks"')}`);
+  await expect(page.locator('.album-card').first()).toBeVisible();
+  await openAlbum(page, 'Abbey Road');
+
+  // Matching tracks are the labeled source only, but the album has two
+  // sections so its label heading stays visible.
+  await expect(page.locator('#album-dialog .disc-heading')).toHaveText([
+    'Bonus Tracks',
+  ]);
+  await expect(page.locator('#album-dialog .track-title')).toHaveText([
+    'Come Together (Take 1)',
+  ]);
+
+  await page
+    .locator('.track-filter-option', { hasText: 'Show all' })
+    .click();
+  // The unlabeled main album keeps its disc heading; the bonus source shares
+  // disc number 1 but stays separate under its label.
+  await expect(page.locator('#album-dialog .disc-heading')).toHaveText([
+    'Disc 1',
+    'Bonus Tracks',
+  ]);
+  await expect(page.locator('#album-dialog .track-title')).toHaveText([
+    'Come Together',
+    'Something',
+    'While My Guitar Gently Weeps',
+    "Maxwell's Silver Hammer",
+    'Come Together (Take 1)',
+  ]);
 });

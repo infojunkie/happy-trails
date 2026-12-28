@@ -16,8 +16,7 @@ The work naturally splits into two parts.
 Apply the current search to the tracks inside an opened playlist.
 
 - **API:** `GET /api/playlists/:id/tracks?q=...`. Filter rows using the existing track search grammar (`album:`, `artist:`, `track:`, `composer:`, `genre:`, `region:`, `all`, boolean/`NOT`).
-- **Data availability:** `PlaylistTrack` already carries title, artist, album, albumArtist, albumKey, composer, genres, regions, year, track, disc, duration, playable, musicId — enough for the main track fields. Open field questions:
-  - `source:` — map it to `album` (best available) or ignore it;
+- **Data availability:** `PlaylistTrack` already carries title, artist, album, albumArtist, albumKey, composer, genres, regions, year, track, disc, duration, playable, musicId — enough for the main track fields. Open field question:
   - `serie:` — currently absent from `PlaylistTrack`; could resolve via `albumKey` against the SQLite index, or be unsupported in playlist context.
 - **Where filtering happens:**
   1. **Server-side in the playlist tracks endpoint (recommended):** fetch the playlist pages from AudioStation, filter with a shared matcher, and return matching pages + accurate `total`. Accurate totals require reading the whole playlist once; cache the full playlist/scan server-side (with the existing TTL/refresh semantics). Cost: DSM calls for large playlists; acceptable if cached.
@@ -54,7 +53,7 @@ If implemented, the Pinned section follows the same rule, sections with zero mat
 1. Start with **playlist detail only** (recommended), or list + detail together?
 2. Playlist list matching: name-only, content-based, hybrid, or defer?
 3. Detail filtering approach: server-side full-scan + cache (recommended), client-side, or smart-query shortcut? What playlist sizes / DSM fetch costs should we tolerate?
-4. Map `source:` to album and leave `serie:` unsupported for playlist tracks (or resolve `serie:` via `albumKey`)?
+4. Leave `serie:` unsupported for playlist tracks, or resolve it via `albumKey`?
 5. Should Play / Play all in a filtered playlist play the filtered subset? (Recommended yes; queue refills carry `q`.)
 6. Show facet sidebar in Playlists, or only search field + active-filter chips? If facets are shown, what should their counts represent?
 7. Smart-playlist query button with active search: replace `q` (current) or combine `(q) AND (playlist.query)`?

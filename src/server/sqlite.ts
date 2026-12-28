@@ -149,6 +149,7 @@ const SCHEMA_SQL = `
     id          INTEGER PRIMARY KEY,
     key         TEXT NOT NULL UNIQUE,
     album       TEXT NOT NULL,
+    title_key   TEXT NOT NULL,
     artist      TEXT NOT NULL,
     year        INTEGER,
     track_count INTEGER NOT NULL,
@@ -162,7 +163,7 @@ const SCHEMA_SQL = `
     search_text TEXT NOT NULL,
     search_album TEXT NOT NULL,
     search_artist TEXT NOT NULL,
-    search_source TEXT NOT NULL,
+    search_albumartist TEXT NOT NULL,
     search_composer TEXT NOT NULL,
     album_rank  INTEGER NOT NULL,
     artist_rank INTEGER NOT NULL,
@@ -174,14 +175,6 @@ const SCHEMA_SQL = `
     position INTEGER NOT NULL,
     artist   TEXT NOT NULL,
     artist_key TEXT NOT NULL,
-    PRIMARY KEY (album_id, position)
-  ) STRICT;
-
-  CREATE TABLE album_sources (
-    album_id     INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
-    position     INTEGER NOT NULL,
-    source_album TEXT NOT NULL,
-    cover_path   TEXT,
     PRIMARY KEY (album_id, position)
   ) STRICT;
 
@@ -241,9 +234,9 @@ const SCHEMA_SQL = `
     id              INTEGER PRIMARY KEY,
     album_id        INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
     title           TEXT NOT NULL,
+    title_key       TEXT NOT NULL,
     artist          TEXT,
     composer        TEXT,
-    source_album    TEXT NOT NULL,
     year            INTEGER,
     disc            INTEGER,
     track           INTEGER,
@@ -258,10 +251,24 @@ const SCHEMA_SQL = `
     track_series_keys  TEXT NOT NULL,
     search_title    TEXT NOT NULL,
     search_artist   TEXT NOT NULL,
-    search_source   TEXT NOT NULL,
+    search_album    TEXT NOT NULL,
     search_composer TEXT NOT NULL,
     artist_rank     INTEGER NOT NULL,
     album_rank      INTEGER NOT NULL
+  ) STRICT;
+
+  CREATE TABLE track_artists (
+    track_id   INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+    position   INTEGER NOT NULL,
+    artist_key TEXT NOT NULL,
+    PRIMARY KEY (track_id, position)
+  ) STRICT;
+
+  CREATE TABLE track_composers (
+    track_id     INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+    position     INTEGER NOT NULL,
+    composer_key TEXT NOT NULL,
+    PRIMARY KEY (track_id, position)
   ) STRICT;
 
   CREATE INDEX tracks_artist_order
@@ -283,6 +290,7 @@ const SCHEMA_SQL = `
   CREATE INDEX tracks_year_asc
     ON tracks((year IS NULL), year ASC, album_rank, disc, track, id);
   CREATE INDEX tracks_by_album ON tracks(album_id);
+  CREATE INDEX tracks_title_key ON tracks(title_key);
 
   CREATE TABLE meta (
     key   TEXT PRIMARY KEY,
@@ -300,6 +308,11 @@ const SCHEMA_SQL = `
     ON rank_groups(kind, rank);
   CREATE INDEX album_artists_by_key
     ON album_artists(artist_key, album_id);
+  CREATE INDEX albums_title_key ON albums(title_key);
+  CREATE INDEX track_artists_by_key
+    ON track_artists(artist_key, track_id);
+  CREATE INDEX track_composers_by_key
+    ON track_composers(composer_key, track_id);
   CREATE INDEX albums_artist_order
     ON albums(artist_rank, album_rank, key_rank);
   CREATE INDEX albums_album_order
@@ -337,7 +350,7 @@ const SCHEMA_SQL = `
     search_text,
     search_album,
     search_artist,
-    search_source,
+    search_albumartist,
     search_composer,
     content = 'albums',
     content_rowid = 'id',
@@ -347,7 +360,7 @@ const SCHEMA_SQL = `
   CREATE VIRTUAL TABLE track_search USING fts5(
     search_title,
     search_artist,
-    search_source,
+    search_album,
     search_composer,
     content = 'tracks',
     content_rowid = 'id',
@@ -362,78 +375,78 @@ const SCHEMA_SQL = `
 const TRIGGER_SQL = `
   CREATE TRIGGER albums_ai AFTER INSERT ON albums BEGIN
     INSERT INTO album_search(
-      rowid, search_text, search_album, search_artist,
-      search_source, search_composer
+      rowid, search_text, search_album, search_artist, search_albumartist,
+      search_composer
     ) VALUES (
       new.id, new.search_text, new.search_album, new.search_artist,
-      new.search_source, new.search_composer
+      new.search_albumartist, new.search_composer
     );
   END;
 
   CREATE TRIGGER albums_ad AFTER DELETE ON albums BEGIN
     INSERT INTO album_search(
       album_search, rowid, search_text, search_album, search_artist,
-      search_source, search_composer
+      search_albumartist, search_composer
     ) VALUES (
       'delete', old.id, old.search_text, old.search_album, old.search_artist,
-      old.search_source, old.search_composer
+      old.search_albumartist, old.search_composer
     );
   END;
 
   CREATE TRIGGER albums_au AFTER UPDATE OF
-    search_text, search_album, search_artist,
-    search_source, search_composer
+    search_text, search_album, search_artist, search_albumartist,
+    search_composer
   ON albums BEGIN
     INSERT INTO album_search(
       album_search, rowid, search_text, search_album, search_artist,
-      search_source, search_composer
+      search_albumartist, search_composer
     ) VALUES (
       'delete', old.id, old.search_text, old.search_album, old.search_artist,
-      old.search_source, old.search_composer
+      old.search_albumartist, old.search_composer
     );
     INSERT INTO album_search(
-      rowid, search_text, search_album, search_artist,
-      search_source, search_composer
+      rowid, search_text, search_album, search_artist, search_albumartist,
+      search_composer
     ) VALUES (
       new.id, new.search_text, new.search_album, new.search_artist,
-      new.search_source, new.search_composer
+      new.search_albumartist, new.search_composer
     );
   END;
 
   CREATE TRIGGER tracks_ai AFTER INSERT ON tracks BEGIN
     INSERT INTO track_search(
-      rowid, search_title, search_artist, search_source, search_composer
+      rowid, search_title, search_artist, search_album, search_composer
     ) VALUES (
-      new.id, new.search_title, new.search_artist,
-      new.search_source, new.search_composer
+      new.id, new.search_title, new.search_artist, new.search_album,
+      new.search_composer
     );
   END;
 
   CREATE TRIGGER tracks_ad AFTER DELETE ON tracks BEGIN
     INSERT INTO track_search(
-      track_search, rowid, search_title, search_artist,
-      search_source, search_composer
+      track_search, rowid, search_title, search_artist, search_album,
+      search_composer
     ) VALUES (
       'delete', old.id, old.search_title, old.search_artist,
-      old.search_source, old.search_composer
+      old.search_album, old.search_composer
     );
   END;
 
   CREATE TRIGGER tracks_au AFTER UPDATE OF
-    search_title, search_artist, search_source, search_composer
+    search_title, search_artist, search_album, search_composer
   ON tracks BEGIN
     INSERT INTO track_search(
-      track_search, rowid, search_title, search_artist,
-      search_source, search_composer
+      track_search, rowid, search_title, search_artist, search_album,
+      search_composer
     ) VALUES (
       'delete', old.id, old.search_title, old.search_artist,
-      old.search_source, old.search_composer
+      old.search_album, old.search_composer
     );
     INSERT INTO track_search(
-      rowid, search_title, search_artist, search_source, search_composer
+      rowid, search_title, search_artist, search_album, search_composer
     ) VALUES (
-      new.id, new.search_title, new.search_artist,
-      new.search_source, new.search_composer
+      new.id, new.search_title, new.search_artist, new.search_album,
+      new.search_composer
     );
   END;
 `;
@@ -642,7 +655,6 @@ interface DbTrackRow {
   artist: string;
   composer: string | null;
   album_artist: string;
-  source_album: string;
   year: number | null;
   disc: number | null;
   track: number | null;
@@ -689,7 +701,6 @@ function mapTrackSummaryRow(row: DbTrackRow): TrackSummary {
     albumArtist: row.album_artist,
     albumKey: row.album_key,
     album: row.album,
-    sourceAlbum: row.source_album,
     year: row.year,
     track: row.track,
     disc: row.disc,
@@ -752,16 +763,39 @@ function buildAlbumFilterFromAst(searchAst: SearchNode | null): AlbumFilter {
       )`;
     }
 
-    // `albumartist:` matches the parsed album artist identity exactly,
-    // independently of track-level guest credits matched by `artist:`.
-    if (term.field === 'albumartist') {
-      const key = foldAlnum(term.value).trim();
-      if (!key || CONTROL_CHARS.test(key)) return '0';
-      params.push(key);
-      return `EXISTS (
-        SELECT 1 FROM album_artists aa
-         WHERE aa.album_id = a.id AND aa.artist_key = ?
-      )`;
+    if (term.wholeField) {
+      switch (term.field) {
+        case 'all':
+          return albumAllWholeFieldSql(params, term.value);
+        case 'albumartist':
+          return containmentSql(
+            params,
+            'a.id',
+            ALBUM_ARTIST_ENTITIES,
+            queryArtistKeys(term.value),
+          );
+        case 'artist':
+          return albumArtistTermSql(params, queryArtistKeys(term.value));
+        case 'composer':
+          return albumComposerTermSql(params, queryComposerKeys(term.value));
+        case 'track': {
+          const key = normalizedValue(term.value);
+          if (!key) return '0';
+          params.push(key);
+          return `EXISTS (
+            SELECT 1 FROM tracks tr
+             WHERE tr.album_id = a.id AND tr.title_key = ?
+          )`;
+        }
+        case 'album': {
+          const key = normalizedValue(term.value);
+          if (!key) return '0';
+          params.push(key);
+          return 'a.title_key = ?';
+        }
+        default:
+          return '0';
+      }
     }
 
     // `track:` matches albums that contain a matching track title. The
@@ -904,7 +938,6 @@ export interface TrackLocation {
 export interface AlbumKeyInfo {
   existing: Set<string>;
   targets: Array<{ artist: string; title: string }>;
-  unknownArtists: Set<string>;
 }
 
 /** Increment a sparse facet count while loading the index. */
@@ -1026,6 +1059,285 @@ function padSearchColumn(value: string): string {
  */
 // eslint-disable-next-line no-control-regex -- control characters are the point
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
+
+/** Normalized lookup keys for parsed artist or composer names. */
+function personKeys(names: readonly string[]): string[] {
+  const keys = new Set<string>();
+  for (const name of names) {
+    const key = foldAlnum(name).trim();
+    if (key) keys.add(key);
+  }
+  return [...keys];
+}
+
+function queryPersonKeys(names: readonly string[]): string[] {
+  const keys = personKeys(names);
+  return keys.some((key) => CONTROL_CHARS.test(key)) ? [] : keys;
+}
+
+function queryArtistKeys(value: string): string[] {
+  return queryPersonKeys(parseArtists(value));
+}
+
+function queryComposerKeys(value: string): string[] {
+  return queryPersonKeys(parseComposers(value));
+}
+
+function cachedParseArtists(
+  cache: Map<string, string[]>,
+  value: string,
+): string[] {
+  const cached = cache.get(value);
+  if (cached) return cached;
+  const names = parseArtists(value);
+  cache.set(value, names);
+  return names;
+}
+
+function cachedTrackArtistKeys(
+  cache: Map<string, string[]>,
+  value: string | null,
+): string[] {
+  if (value === null || value.trim() === '') return [];
+  const cached = cache.get(value);
+  if (cached) return cached;
+  const keys = personKeys(parseArtists(value));
+  cache.set(value, keys);
+  return keys;
+}
+
+function cachedComposerKeys(
+  cache: Map<string, string[]>,
+  value: string | null,
+): string[] {
+  if (value === null || value.trim() === '') return [];
+  const cached = cache.get(value);
+  if (cached) return cached;
+  const keys = personKeys(parseComposers(value));
+  cache.set(value, keys);
+  return keys;
+}
+
+function normalizedValue(value: string): string {
+  const normalized = foldAlnum(value).trim();
+  return !normalized || CONTROL_CHARS.test(normalized) ? '' : normalized;
+}
+
+function safeTagKey(key: string): string {
+  return !key || CONTROL_CHARS.test(key) ? '' : key;
+}
+
+const ALBUM_ARTIST_ENTITIES = {
+  table: 'album_artists',
+  ownerColumn: 'album_id',
+  keyColumn: 'artist_key',
+} as const;
+const TRACK_ARTIST_ENTITIES = {
+  table: 'track_artists',
+  ownerColumn: 'track_id',
+  keyColumn: 'artist_key',
+} as const;
+const TRACK_COMPOSER_ENTITIES = {
+  table: 'track_composers',
+  ownerColumn: 'track_id',
+  keyColumn: 'composer_key',
+} as const;
+
+/**
+ * SQL predicate: every key is present in one owner's parsed-entity rows.
+ * `ownerExpr` is the SQL expression naming the album id or track id.
+ */
+function containmentSql(
+  params: Array<string | number>,
+  ownerExpr: string,
+  source: {
+    table: string;
+    ownerColumn: string;
+    keyColumn: string;
+  },
+  keys: readonly string[],
+): string {
+  if (keys.length === 0) return '0';
+  const placeholders = keys.map(() => '?').join(', ');
+  params.push(...keys, keys.length);
+  return `EXISTS (
+    SELECT 1 FROM ${source.table} ent
+     WHERE ent.${source.ownerColumn} = ${ownerExpr}
+       AND ent.${source.keyColumn} IN (${placeholders})
+     GROUP BY ent.${source.ownerColumn}
+    HAVING COUNT(DISTINCT ent.${source.keyColumn}) = ?
+  )`;
+}
+
+/** Album artist credit or one track's effective artist credit contains keys. */
+function albumArtistTermSql(
+  params: Array<string | number>,
+  keys: readonly string[],
+): string {
+  if (keys.length === 0) return '0';
+  const albumCredit = containmentSql(
+    params,
+    'a.id',
+    ALBUM_ARTIST_ENTITIES,
+    keys,
+  );
+  const trackCredit = containmentSql(
+    params,
+    'tr.id',
+    TRACK_ARTIST_ENTITIES,
+    keys,
+  );
+  return `(${albumCredit} OR EXISTS (
+    SELECT 1 FROM tracks tr
+     WHERE tr.album_id = a.id
+       AND COALESCE(trim(tr.artist), '') <> ''
+       AND ${trackCredit}
+  ))`;
+}
+
+/** Any one track's composer tag contains all parsed composer keys. */
+function albumComposerTermSql(
+  params: Array<string | number>,
+  keys: readonly string[],
+): string {
+  if (keys.length === 0) return '0';
+  const trackCredit = containmentSql(
+    params,
+    'tr.id',
+    TRACK_COMPOSER_ENTITIES,
+    keys,
+  );
+  return `EXISTS (
+    SELECT 1 FROM tracks tr
+     WHERE tr.album_id = a.id
+       AND ${trackCredit}
+  )`;
+}
+
+/**
+ * `all:==` in Albums mode: any single indexed album or track value matches
+ * using that field's own equality rule.
+ */
+function albumAllWholeFieldSql(
+  params: Array<string | number>,
+  value: string,
+): string {
+  const branches: string[] = [];
+  const exact = normalizedValue(value);
+  if (exact) {
+    params.push(exact);
+    branches.push('a.title_key = ?');
+    params.push(exact);
+    branches.push(`EXISTS (
+      SELECT 1 FROM tracks tr
+       WHERE tr.album_id = a.id AND tr.title_key = ?
+    )`);
+  }
+  const artistKeys = queryArtistKeys(value);
+  if (artistKeys.length > 0) {
+    branches.push(albumArtistTermSql(params, artistKeys));
+  }
+  const composerKeys = queryComposerKeys(value);
+  if (composerKeys.length > 0) {
+    branches.push(albumComposerTermSql(params, composerKeys));
+  }
+  const genre = safeTagKey(genreKey(value));
+  if (genre) {
+    params.push(genre);
+    branches.push(`EXISTS (
+      SELECT 1 FROM album_genres tag
+       WHERE tag.album_id = a.id AND tag.genre_key = ?
+    )`);
+  }
+  const region = safeTagKey(regionKey(value));
+  if (region) {
+    params.push(region);
+    branches.push(`EXISTS (
+      SELECT 1 FROM album_regions tag
+       WHERE tag.album_id = a.id AND tag.region_key = ?
+    )`);
+  }
+  const serie = safeTagKey(seriesKey(value));
+  if (serie) {
+    params.push(serie);
+    branches.push(`EXISTS (
+      SELECT 1 FROM album_series tag
+       WHERE tag.album_id = a.id AND tag.serie_key = ?
+    )`);
+  }
+  return branches.length > 0 ? `(${branches.join(' OR ')})` : '0';
+}
+
+/**
+ * `all:==` in Tracks mode: any single indexed track/album value matches using
+ * that field's own equality rule.
+ */
+function trackAllWholeFieldSql(
+  params: Array<string | number>,
+  value: string,
+): string {
+  const branches: string[] = [];
+  const exact = normalizedValue(value);
+  if (exact) {
+    params.push(exact);
+    branches.push('t.title_key = ?');
+    params.push(exact);
+    branches.push(`EXISTS (
+      SELECT 1 FROM albums a
+       WHERE a.id = t.album_id AND a.title_key = ?
+    )`);
+  }
+  const artistKeys = queryArtistKeys(value);
+  if (artistKeys.length > 0) {
+    const trackCredit = containmentSql(
+      params,
+      't.id',
+      TRACK_ARTIST_ENTITIES,
+      artistKeys,
+    );
+    branches.push(
+      `(COALESCE(trim(t.artist), '') <> '' AND ${trackCredit})`,
+    );
+    branches.push(
+      containmentSql(params, 't.album_id', ALBUM_ARTIST_ENTITIES, artistKeys),
+    );
+  }
+  const composerKeys = queryComposerKeys(value);
+  if (composerKeys.length > 0) {
+    branches.push(
+      containmentSql(params, 't.id', TRACK_COMPOSER_ENTITIES, composerKeys),
+    );
+  }
+  const genre = safeTagKey(genreKey(value));
+  if (genre) {
+    params.push(genre);
+    branches.push(`EXISTS (
+      SELECT 1 FROM json_each(t.genre_keys) tag WHERE tag.value = ?
+    )`);
+  }
+  const region = safeTagKey(regionKey(value));
+  if (region) {
+    params.push(region);
+    branches.push(`EXISTS (
+      SELECT 1 FROM json_each(t.region_keys) tag WHERE tag.value = ?
+    )`);
+  }
+  const serie = safeTagKey(seriesKey(value));
+  if (serie) {
+    params.push(serie, serie);
+    branches.push(`(
+      EXISTS (
+        SELECT 1 FROM album_series ase
+         WHERE ase.album_id = t.album_id AND ase.serie_key = ?
+      )
+      OR EXISTS (
+        SELECT 1 FROM json_each(t.track_series_keys) tag
+         WHERE tag.value = ?
+      )
+    )`);
+  }
+  return branches.length > 0 ? `(${branches.join(' OR ')})` : '0';
+}
 
 async function accumulateAlbums(
   rows: AlbumRow[],
@@ -1322,26 +1634,29 @@ export class SqliteIndex {
       );
       const insertAlbum = db.prepare(`
         INSERT INTO albums(
-          key, album, artist, year, track_count, duration, latest, cover_path,
-          track_only, search_text, search_album, search_artist, search_source,
-          search_composer, album_rank, artist_rank, key_rank
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          key, album, title_key, artist, year, track_count, duration, latest,
+          cover_path, track_only, search_text, search_album, search_artist,
+          search_albumartist, search_composer, album_rank, artist_rank, key_rank
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       const insertTrack = db.prepare(`
         INSERT INTO tracks(
-          id, album_id, title, artist, composer, source_album,
+          id, album_id, title, title_key, artist, composer,
           year, disc, track, duration, playable, date,
           genre_names, region_names, genre_keys, region_keys,
           track_series_names, track_series_keys,
-          search_title, search_artist, search_source, search_composer,
-          artist_rank, album_rank
+          search_title, search_artist, search_album,
+          search_composer, artist_rank, album_rank
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       const insertAlbumArtist = db.prepare(
         'INSERT INTO album_artists(album_id, position, artist, artist_key) VALUES (?, ?, ?, ?)',
       );
-      const insertAlbumSource = db.prepare(
-        'INSERT INTO album_sources(album_id, position, source_album, cover_path) VALUES (?, ?, ?, ?)',
+      const insertTrackArtist = db.prepare(
+        'INSERT INTO track_artists(track_id, position, artist_key) VALUES (?, ?, ?)',
+      );
+      const insertTrackComposer = db.prepare(
+        'INSERT INTO track_composers(track_id, position, composer_key) VALUES (?, ?, ?)',
       );
       const insertAlbumComment = db.prepare(
         'INSERT INTO album_comments(album_id, position, comment) VALUES (?, ?, ?)',
@@ -1419,9 +1734,12 @@ export class SqliteIndex {
       const insertAlbumsEnd = log?.time('sqlite.insert_albums', {
         rows: accumulators.size,
       });
+      const artistParseCache = new Map<string, string[]>();
+      const trackArtistKeyCache = new Map<string, string[]>();
+      const composerKeyCache = new Map<string, string[]>();
       let inserted = 0;
       for (const [key, acc] of accumulators) {
-        const artists = parseArtists(acc.artist);
+        const artists = cachedParseArtists(artistParseCache, acc.artist);
         const displayArtists = artists.length > 0 ? artists : [acc.artist];
         const albumArtistRows: Array<{ name: string; key: string }> = [];
         const seenArtistKeys = new Set<string>();
@@ -1488,8 +1806,8 @@ export class SqliteIndex {
         const searchArtist = padSearchColumn(
           foldAlnum([acc.artist, ...displayArtists, ...trackArtists].join(' ')),
         );
-        const searchSource = padSearchColumn(
-          foldAlnum(sourceAlbums.join(' ')),
+        const searchAlbumArtist = padSearchColumn(
+          foldAlnum(displayArtists.join(' ')),
         );
         const searchComposer = padSearchColumn(
           foldAlnum(composers.join(' ')),
@@ -1499,6 +1817,7 @@ export class SqliteIndex {
         const result = insertAlbum.run(
           acc.key,
           acc.album,
+          foldAlnum(acc.album).trim(),
           acc.artist,
           acc.year,
           acc.trackCount,
@@ -1509,7 +1828,7 @@ export class SqliteIndex {
           searchText,
           searchAlbum,
           searchArtist,
-          searchSource,
+          searchAlbumArtist,
           searchComposer,
           albumRank,
           artistRanks.rankOf(acc.artist),
@@ -1529,15 +1848,6 @@ export class SqliteIndex {
             position,
             albumArtist.name,
             albumArtist.key,
-          );
-        }
-        for (let position = 0; position < sourceAlbums.length; position += 1) {
-          const sourceAlbum = sourceAlbums[position] ?? '';
-          insertAlbumSource.run(
-            albumId,
-            position,
-            sourceAlbum,
-            acc.sourcePaths.get(sourceAlbum) ?? null,
           );
         }
         for (let position = 0; position < comments.length; position += 1) {
@@ -1601,7 +1911,6 @@ export class SqliteIndex {
               .join(' '),
           ),
         );
-
         // Per-track tags drive the row pills and the genre/region filters.
         // Album series stay album-level; TRACKS_FOLDERS can add a track-only
         // series to individual tracks.
@@ -1642,9 +1951,9 @@ export class SqliteIndex {
           row.id,
           albumMeta.id,
           row.title,
+          foldAlnum(row.title).trim(),
           row.artist,
           row.composer ?? null,
-          sourceAlbum,
           row.year,
           row.disc,
           row.track,
@@ -1659,11 +1968,17 @@ export class SqliteIndex {
           JSON.stringify(trackSerieKeys),
           padSearchColumn(foldAlnum(row.title)),
           searchArtist,
-          padSearchColumn(foldAlnum(sourceAlbum)),
+          padSearchColumn(foldAlnum([albumTitle, sourceAlbum].join(' '))),
           padSearchColumn(foldAlnum(row.composer?.trim() ?? '')),
           trackArtistRanks.rankOf(visibleArtist),
           albumMeta.rank,
         );
+        cachedTrackArtistKeys(trackArtistKeyCache, row.artist).forEach((artistKey, position) => {
+          insertTrackArtist.run(row.id, position, artistKey);
+        });
+        cachedComposerKeys(composerKeyCache, row.composer ?? null).forEach((composerKey, position) => {
+          insertTrackComposer.run(row.id, position, composerKey);
+        });
         indexedTracks += 1;
         if (index % 4096 === 0) await yieldToEventLoop();
         if (indexedTracks % 50000 === 0) {
@@ -1863,47 +2178,33 @@ export class SqliteIndex {
   }
 
   /**
-   * Existing album keys plus the raw (artist, album title) targets stored for
-   * them, used to re-query the affected source rows from PostgreSQL.
+   * Existing album keys plus the normalized display-title/artist targets used
+   * to re-query the affected source rows from PostgreSQL.
    */
   albumKeyInfo(keys: string[]): AlbumKeyInfo {
     const existing = new Set<string>();
     const targets = new Map<string, { artist: string; title: string }>();
-    const unknownArtists = new Set<string>();
     const placeholders = chunks([...new Set(keys)]);
     for (const group of placeholders) {
       if (group.length === 0) continue;
-      const sql = `SELECT a.id, a.key, a.album, a.artist, s.source_album
+      const sql = `SELECT a.key, a.album, a.artist
          FROM albums a
-         LEFT JOIN album_sources s ON s.album_id = a.id
         WHERE a.key IN (${group.map(() => '?').join(',')})`;
       const rows = this.db.prepare(sql).all(...group) as Array<{
-        id: number;
         key: string;
         album: string;
         artist: string;
-        source_album: string | null;
       }>;
       for (const row of rows) {
         existing.add(String(row.key));
-        const sourceAlbum = row.source_album;
-        if (
-          typeof sourceAlbum === 'string' &&
-          sourceAlbum.trim().length > 0
-        ) {
-          const key = `${row.artist}\u0000${sourceAlbum}`;
-          if (!targets.has(key)) {
-            targets.set(key, { artist: row.artist, title: sourceAlbum });
-          }
-        } else {
-          unknownArtists.add(row.artist);
-        }
+        const artist = String(row.artist);
+        const title = String(row.album);
+        targets.set(`${artist}\u0000${title}`, { artist, title });
       }
     }
     return {
       existing,
       targets: [...targets.values()],
-      unknownArtists,
     };
   }
 
@@ -2192,26 +2493,29 @@ export class SqliteIndex {
 
       const insertAlbum = db.prepare(`
         INSERT INTO albums(
-          key, album, artist, year, track_count, duration, latest, cover_path,
-          track_only, search_text, search_album, search_artist, search_source,
-          search_composer, album_rank, artist_rank, key_rank
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          key, album, title_key, artist, year, track_count, duration, latest,
+          cover_path, track_only, search_text, search_album, search_artist,
+          search_albumartist, search_composer, album_rank, artist_rank, key_rank
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       const insertTrack = db.prepare(`
         INSERT INTO tracks(
-          id, album_id, title, artist, composer, source_album,
+          id, album_id, title, title_key, artist, composer,
           year, disc, track, duration, playable, date,
           genre_names, region_names, genre_keys, region_keys,
           track_series_names, track_series_keys,
-          search_title, search_artist, search_source, search_composer,
-          artist_rank, album_rank
+          search_title, search_artist, search_album,
+          search_composer, artist_rank, album_rank
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       const insertAlbumArtist = db.prepare(
         'INSERT INTO album_artists(album_id, position, artist, artist_key) VALUES (?, ?, ?, ?)',
       );
-      const insertAlbumSource = db.prepare(
-        'INSERT INTO album_sources(album_id, position, source_album, cover_path) VALUES (?, ?, ?, ?)',
+      const insertTrackArtist = db.prepare(
+        'INSERT INTO track_artists(track_id, position, artist_key) VALUES (?, ?, ?)',
+      );
+      const insertTrackComposer = db.prepare(
+        'INSERT INTO track_composers(track_id, position, composer_key) VALUES (?, ?, ?)',
       );
       const insertAlbumComment = db.prepare(
         'INSERT INTO album_comments(album_id, position, comment) VALUES (?, ?, ?)',
@@ -2226,6 +2530,9 @@ export class SqliteIndex {
         'INSERT INTO album_regions(album_id, position, region_key) VALUES (?, ?, ?)',
       );
 
+      const artistParseCache = new Map<string, string[]>();
+      const trackArtistKeyCache = new Map<string, string[]>();
+      const composerKeyCache = new Map<string, string[]>();
       for (const [key, acc] of accumulators) {
         const albumRank = albumRankFamily.rankOf(acc.album);
         const artistRank = albumArtistRankFamily.rankOf(acc.artist);
@@ -2239,7 +2546,7 @@ export class SqliteIndex {
             `missing sparse rank for album ${key}`,
           );
         }
-        const artists = parseArtists(acc.artist);
+        const artists = cachedParseArtists(artistParseCache, acc.artist);
         const displayArtists = artists.length > 0 ? artists : [acc.artist];
         const albumArtistRows: Array<{ name: string; key: string }> = [];
         const seenArtistKeys = new Set<string>();
@@ -2294,8 +2601,8 @@ export class SqliteIndex {
             [acc.artist, ...displayArtists, ...trackArtists].join(' '),
           ),
         );
-        const searchSource = padSearchColumn(
-          foldAlnum(sourceAlbums.join(' ')),
+        const searchAlbumArtist = padSearchColumn(
+          foldAlnum(displayArtists.join(' ')),
         );
         const searchComposer = padSearchColumn(
           foldAlnum(composers.join(' ')),
@@ -2303,6 +2610,7 @@ export class SqliteIndex {
         const result = insertAlbum.run(
           acc.key,
           acc.album,
+          foldAlnum(acc.album).trim(),
           acc.artist,
           acc.year,
           acc.trackCount,
@@ -2313,7 +2621,7 @@ export class SqliteIndex {
           searchText,
           searchAlbum,
           searchArtist,
-          searchSource,
+          searchAlbumArtist,
           searchComposer,
           albumRank,
           artistRank,
@@ -2323,15 +2631,6 @@ export class SqliteIndex {
         for (let position = 0; position < albumArtistRows.length; position += 1) {
           const row = albumArtistRows[position];
           if (row) insertAlbumArtist.run(albumId, position, row.name, row.key);
-        }
-        for (let position = 0; position < sourceAlbums.length; position += 1) {
-          const sourceAlbum = sourceAlbums[position] ?? '';
-          insertAlbumSource.run(
-            albumId,
-            position,
-            sourceAlbum,
-            acc.sourcePaths.get(sourceAlbum) ?? null,
-          );
         }
         for (let position = 0; position < comments.length; position += 1) {
           insertAlbumComment.run(albumId, position, comments[position] ?? '');
@@ -2385,9 +2684,9 @@ export class SqliteIndex {
             row.id,
             albumId,
             row.title,
+            foldAlnum(row.title).trim(),
             row.artist,
             row.composer ?? null,
-            sourceAlbum,
             row.year,
             row.disc,
             row.track,
@@ -2402,11 +2701,17 @@ export class SqliteIndex {
             JSON.stringify(trackSerieKeys),
             padSearchColumn(foldAlnum(row.title)),
             searchTrackArtist,
-            padSearchColumn(foldAlnum(sourceAlbum)),
+            padSearchColumn(foldAlnum([acc.album, sourceAlbum].join(' '))),
             padSearchColumn(foldAlnum(row.composer?.trim() ?? '')),
             trackArtistRankFamily.rankOf(visibleArtist) ?? 0,
             albumRank,
           );
+          cachedTrackArtistKeys(trackArtistKeyCache, row.artist).forEach((artistKey, position) => {
+            insertTrackArtist.run(row.id, position, artistKey);
+          });
+          cachedComposerKeys(composerKeyCache, row.composer ?? null).forEach((composerKey, position) => {
+            insertTrackComposer.run(row.id, position, composerKey);
+          });
         }
       }
 
@@ -2841,8 +3146,12 @@ export class SqliteIndex {
         .join(' OR ')})`;
     };
 
-    /** Match the album title and raw source titles via the album index. */
-    const albumTitleTerm = (phrase: string, fullWord: boolean): string => {
+    /**
+     * Match `albumartist:` against the album-level parsed album-artist text.
+     * The track rows do not duplicate the album text; the materialized CTE
+     * resolves matching album ids through `t.album_id`.
+     */
+    const albumSearchTerm = (phrase: string, fullWord: boolean): string => {
       const matchText = fullWord ? ` ${phrase} ` : phrase;
       if ([...phrase].length >= 3) {
         const name = `album_term_${ctes.length}`;
@@ -2852,21 +3161,22 @@ export class SqliteIndex {
               WHERE album_search MATCH ?
            )`,
         );
-        cteParams.push(`search_album : ${ftsPhrase(matchText)}`);
-        return `t.album_id IN (SELECT rowid FROM ${name})`;
+        cteParams.push(`search_albumartist : ${ftsPhrase(matchText)}`);
+        return `EXISTS (SELECT 1 FROM ${name} WHERE ${name}.rowid = t.album_id)`;
       }
       params.push(matchText);
       return `EXISTS (
-        SELECT 1 FROM albums al
-         WHERE al.id = t.album_id AND instr(al.search_album, ?) > 0
+        SELECT 1 FROM albums a
+         WHERE a.id = t.album_id AND instr(a.search_albumartist, ?) > 0
       )`;
     };
 
     /**
-     * Match a bare term against the track fields, the album title, the track's
-     * own genre/region tags, and album-level series names. The branches are
-     * materialized as one UNION so a broad term such as "jazz" is not
-     * evaluated with a correlated subquery for every track.
+     * Match a bare term against the track fields (including the track's own
+     * album/source text), the track's own genre/region tags, and album-level
+     * series names. The branches are materialized as one UNION so a broad term
+     * such as "jazz" is not evaluated with a correlated subquery for every
+     * track.
      */
     const allTerm = (phrase: string, fullWord: boolean): string => {
       const branches: string[] = [];
@@ -2882,37 +3192,17 @@ export class SqliteIndex {
             WHERE track_search MATCH ?`,
         );
         cteParams.push(
-          `{search_title search_artist search_source search_composer} : ${ftsPhrase(matchText)}`,
+          `{search_title search_artist search_album search_composer} : ${ftsPhrase(matchText)}`,
         );
       } else {
         branches.push(
           `SELECT id FROM tracks
             WHERE instr(search_title, ?) > 0
                OR instr(search_artist, ?) > 0
-               OR instr(search_source, ?) > 0
+               OR instr(search_album, ?) > 0
                OR instr(search_composer, ?) > 0`,
         );
         cteParams.push(matchText, matchText, matchText, matchText);
-      }
-
-      if ([...phrase].length >= 3) {
-        branches.push(
-          `SELECT t.id FROM tracks t
-            WHERE t.album_id IN (
-              SELECT rowid FROM album_search
-               WHERE album_search MATCH ?
-            )`,
-        );
-        cteParams.push(`search_album : ${ftsPhrase(matchText)}`);
-      } else {
-        branches.push(
-          `SELECT t.id FROM tracks t
-            WHERE t.album_id IN (
-              SELECT a.id FROM albums a
-               WHERE instr(a.search_album, ?) > 0
-            )`,
-        );
-        cteParams.push(matchText);
       }
 
       const addTrackTagKeys = (
@@ -2996,14 +3286,59 @@ export class SqliteIndex {
         )`;
       }
 
-      if (term.field === 'albumartist') {
-        const key = foldAlnum(term.value).trim();
-        if (!key || CONTROL_CHARS.test(key)) return '0';
-        params.push(key);
-        return `EXISTS (
-          SELECT 1 FROM album_artists aa
-           WHERE aa.album_id = t.album_id AND aa.artist_key = ?
-        )`;
+      if (term.wholeField) {
+        switch (term.field) {
+          case 'all':
+            return trackAllWholeFieldSql(params, term.value);
+          case 'albumartist':
+            return containmentSql(
+              params,
+              't.album_id',
+              ALBUM_ARTIST_ENTITIES,
+              queryArtistKeys(term.value),
+            );
+          case 'artist': {
+            const keys = queryArtistKeys(term.value);
+            if (keys.length === 0) return '0';
+            const trackCredit = containmentSql(
+              params,
+              't.id',
+              TRACK_ARTIST_ENTITIES,
+              keys,
+            );
+            const albumCredit = containmentSql(
+              params,
+              't.album_id',
+              ALBUM_ARTIST_ENTITIES,
+              keys,
+            );
+            return `((COALESCE(trim(t.artist), '') <> '' AND ${trackCredit}) OR (COALESCE(trim(t.artist), '') = '' AND ${albumCredit}))`;
+          }
+          case 'composer':
+            return containmentSql(
+              params,
+              't.id',
+              TRACK_COMPOSER_ENTITIES,
+              queryComposerKeys(term.value),
+            );
+          case 'track': {
+            const key = normalizedValue(term.value);
+            if (!key) return '0';
+            params.push(key);
+            return 't.title_key = ?';
+          }
+          case 'album': {
+            const key = normalizedValue(term.value);
+            if (!key) return '0';
+            params.push(key);
+            return `EXISTS (
+              SELECT 1 FROM albums a
+               WHERE a.id = t.album_id AND a.title_key = ?
+            )`;
+          }
+          default:
+            return '0';
+        }
       }
 
       const phrase = foldAlnum(term.value).trim();
@@ -3013,19 +3348,19 @@ export class SqliteIndex {
         case 'track':
           return ftsTerm(['search_title'], phrase, term.fullWord === true);
         case 'album':
-          return albumTitleTerm(phrase, term.fullWord === true);
+          return ftsTerm(['search_album'], phrase, term.fullWord === true);
         case 'artist':
           return ftsTerm(['search_artist'], phrase, term.fullWord === true);
-        case 'source':
-          return ftsTerm(['search_source'], phrase, term.fullWord === true);
+        case 'albumartist':
+          return albumSearchTerm(phrase, term.fullWord === true);
         case 'composer':
           return ftsTerm(['search_composer'], phrase, term.fullWord === true);
         case 'all':
-          // Bare terms match the track's own metadata, the album title, the
-          // track's own genre/region tags, and album-level series. They
-          // deliberately do not match the whole album search text, which would
-          // make every track of an album match a guest artist or composer
-          // credited on a different track.
+          // Bare terms match the track's own metadata, the track's own
+          // album/source text, the track's own genre/region tags, and
+          // album-level series. They deliberately do not match the whole
+          // album search text, which would make every track of an album match
+          // a guest artist or composer credited on a different track.
           return allTerm(phrase, term.fullWord === true);
         default:
           return '0';
@@ -3079,7 +3414,7 @@ export class SqliteIndex {
            COALESCE(NULLIF(trim(t.artist), ''), al.artist) AS artist,
            t.composer,
            al.artist AS album_artist,
-           t.source_album, t.year, t.track, t.disc, t.duration, t.playable,
+           t.year, t.track, t.disc, t.duration, t.playable,
            t.genre_names, t.region_names, t.track_series_names,
            al.key AS album_key, al.album AS album
          FROM tracks t
@@ -3144,7 +3479,7 @@ export class SqliteIndex {
            COALESCE(NULLIF(trim(t.artist), ''), a.artist) AS artist,
            t.composer,
            a.artist AS album_artist,
-           t.source_album, t.year, t.track, t.disc, t.duration, t.playable,
+           t.year, t.track, t.disc, t.duration, t.playable,
            t.genre_names, t.region_names, t.track_series_names,
            a.key AS album_key, a.album AS album
          FROM albums a
@@ -3177,24 +3512,6 @@ export class SqliteIndex {
       buildAlbumFilterFromAst(plan.fallbackAst),
     );
     return { ...fallback, libraryVersion: this.version, fallback: 'all-words' };
-  }
-
-  sourceAlbumsFor(album: string, artist: string): string[] {
-    const row = this.db
-      .prepare('SELECT id FROM albums WHERE key = ?')
-      .get(albumKey(album, artist));
-    if (!row) return [album];
-    const albumId = Number(row.id);
-
-    const sources = this.db
-      .prepare(
-        `SELECT source_album
-           FROM album_sources
-          WHERE album_id = ?
-          ORDER BY position`,
-      )
-      .all(albumId);
-    return sources.map((source) => String(source.source_album));
   }
 
   /** Delimited series keys for an album, used by the track matcher. */

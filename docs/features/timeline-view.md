@@ -33,7 +33,7 @@ actions.
   signs. Non-region labels become genres in `album_genres` / `genres` and in
   FTS search text; year-like labels such as `1980s` currently become ordinary
   genre entries.
-- Raw album titles are grouped by `ALBUM_QUERY` and stored in `album_sources`.
+- Raw album titles are grouped by `ALBUM_QUERY` and merged into albums.
   Display titles are normalized by `normalizeAlbumName()`, which strips a
   trailing ` // …` disc/suffix; 2-in-1 parsing must therefore inspect the raw
   source titles, not only `albums.album` (for example
@@ -144,7 +144,7 @@ them when present.
 
 Proposed parser:
 
-1. Work on the **raw source album titles** stored in `album_sources` (before
+1. Work on the **raw source album titles** from the source rows (before
    `normalizeAlbumName()` strips `// …`).
 2. Require a `+` release-name separator (for example `\s+\+\s+`).
 3. Extract all parenthesized 4-digit years matching `\((\d{4})\)` (or a
@@ -372,7 +372,7 @@ Mockup notes:
   `+` with only one parenthesized year; duplicate years; 3+ albums; years in
   `[brackets]` or after the title; year ranges `(1957-1962)`.
 - **Disc suffix and merged raw titles**: `normalizeAlbumName()` strips
-  ` // …`; parse `album_sources` raw titles and combine all raw sources of a
+  ` // …`; parse the raw source titles and combine all raw sources of a
   merged album.
 - **False positives**: ordinary album titles containing `+` or a parenthesized
   year (`Red Hot + Riot`, `Boca Livre (1981)`, `Elis (1972) [2021 Edition]`).

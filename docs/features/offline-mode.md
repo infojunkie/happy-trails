@@ -240,7 +240,7 @@ minimal changes:
   backend.
 - **Album dialog:** `GET /api/albums/:key/tracks` is live PostgreSQL data, not
   part of the current index. Options: (a) reconstruct most track rows from the
-  cached index (`tracks`, `album_sources`, album metadata) and omit fields the
+  cached index (`tracks`, album metadata) and omit fields the
   index does not store (`bitrate`, `frequency`), accepting that some fields
   differ; (b) cache per-album track responses on demand in the worker/IDB; or
   (c) disable the detailed track list offline in the first phase. The plan

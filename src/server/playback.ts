@@ -10,7 +10,6 @@ import {
   type AudioStream,
   type DsmClient,
 } from './dsm.js';
-import { library } from './library.js';
 import { createTrackMatcher } from './trackSearch.js';
 
 export class PlaybackUnavailableError extends Error {
@@ -85,12 +84,9 @@ export class PlaybackService {
     artist: string,
     query: string | null = null,
   ): Promise<number> {
-    const sources = library.sourceAlbumsFor(album, artist);
-    const sourceAlbums = sources.length > 0 ? sources : [album];
-
     let trackIds: number[];
     if (query && query.trim()) {
-      const rows = await loadTracks(sourceAlbums, album, artist);
+      const rows = await loadTracks(album, artist);
       const matches = createTrackMatcher(album, query);
       trackIds = await loadPlaybackTrackIdsForMusicIds(
         rows.filter((row) => matches(row)).map((row) => row.id),
@@ -101,7 +97,7 @@ export class PlaybackService {
         );
       }
     } else {
-      trackIds = await loadPlaybackTrackIds(sourceAlbums, artist);
+      trackIds = await loadPlaybackTrackIds(album, artist);
       if (trackIds.length === 0) {
         throw new PlaybackUnavailableError(
           'No playable tracks were found for this album',

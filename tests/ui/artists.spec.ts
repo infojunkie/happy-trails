@@ -130,10 +130,10 @@ test('Artists view aggregates cards and appends the album artist query', async (
     'true',
   );
   await expect(page.locator('#search')).toHaveValue(
-    '(album:"songhai") AND albumartist:"Ketama"',
+    '(album:"songhai") AND albumartist:=="Ketama"',
   );
   await expectSummaryFor(page, {
-    q: '(album:"songhai") AND albumartist:"Ketama"',
+    q: '(album:"songhai") AND albumartist:=="Ketama"',
   });
 });
 
@@ -159,10 +159,10 @@ test('artist card counts match albumartist filter results', async ({ page }) => 
     'true',
   );
   await expect(page.locator('#search')).toHaveValue(
-    '(artist:coltrane) AND albumartist:"Miles Davis"',
+    '(artist:coltrane) AND albumartist:=="Miles Davis"',
   );
   const result = await expectSummaryFor(page, {
-    q: '(artist:coltrane) AND albumartist:"Miles Davis"',
+    q: '(artist:coltrane) AND albumartist:=="Miles Davis"',
   });
   expect(result.total).toBe(1);
   expect(result.albums[0]?.album).toBe('Kind of Blue');
@@ -172,9 +172,9 @@ test('artist cards do not duplicate an existing albumartist term', async ({
   page,
 }) => {
   for (const query of [
-    'albumartist:"Ketama"',
-    'album_artist:"Ketama"',
-    '(album:"songhai") AND albumartist:"Ketama"',
+    'albumartist:=="Ketama"',
+    'album_artist:=="Ketama"',
+    '(album:"songhai") AND albumartist:=="Ketama"',
   ]) {
     await page.goto(`/?q=${encodeURIComponent(query)}&view=artists`);
     const card = page
@@ -190,9 +190,22 @@ test('artist cards do not duplicate an existing albumartist term', async ({
     await expectSummaryFor(page, { q: query });
   }
 
+  // A substring albumartist term is not an exact card constraint, so clicking
+  // still adds the == term.
+  const substringQuery = 'albumartist:"Ketama"';
+  await page.goto(`/?q=${encodeURIComponent(substringQuery)}&view=artists`);
+  const substringKetama = page
+    .locator('#artists-view .artist-card', { hasText: 'Ketama' })
+    .first();
+  await expect(substringKetama).toBeVisible();
+  await substringKetama.locator('.album-open').click();
+  await expect(page.locator('#search')).toHaveValue(
+    `(albumartist:"Ketama") AND albumartist:=="Ketama"`,
+  );
+
   // Inside OR the existing term is not a top-level constraint, so clicking the
   // card still narrows the query.
-  const orQuery = 'albumartist:"Ketama" OR album:"Kind of Blue"';
+  const orQuery = 'albumartist:=="Ketama" OR album:"Kind of Blue"';
   await page.goto(`/?q=${encodeURIComponent(orQuery)}&view=artists`);
   const ketama = page
     .locator('#artists-view .artist-card', { hasText: 'Ketama' })
@@ -200,7 +213,7 @@ test('artist cards do not duplicate an existing albumartist term', async ({
   await expect(ketama).toBeVisible();
   await ketama.locator('.album-open').click();
   await expect(page.locator('#search')).toHaveValue(
-    `(${orQuery}) AND albumartist:"Ketama"`,
+    `(${orQuery}) AND albumartist:=="Ketama"`,
   );
 });
 
@@ -229,6 +242,6 @@ test('artist Play queues the current search combined with the album artist', asy
   const request = requests[0];
   expect(request?.searchParams.get('mode')).toBe('albums');
   expect(request?.searchParams.get('q')).toBe(
-    '(album:"songhai") AND albumartist:"Ketama"',
+    '(album:"songhai") AND albumartist:=="Ketama"',
   );
 });

@@ -45,9 +45,10 @@ change alters the indexed output. A rejected or missing file is
 rebuilt from scratch. When the file is accepted, `Library` adopts its stored
 fingerprint, version, counts, and `built_at`, and the normal change checker
 runs immediately so changes made while the server was down are picked up in
-the background. The checker also hashes `ARTIST_ALLOWLIST_FILE` and
-`SERIES_ALLOWLIST_FILE`: a meaningful edit reloads the live allowlists,
-updates the build signature, and triggers the same rebuild. Rebuild reasons
+the background. The checker also hashes `ARTIST_ALLOWLIST_FILE`,
+`ALBUM_ALLOWLIST_FILE`, and `SERIES_ALLOWLIST_FILE`: a meaningful edit reloads
+the live allowlists, updates the build signature, and triggers the same
+rebuild. Rebuild reasons
 are written to the console/build log and exposed as `lastChangeReasons` in
 `/api/status`; whitespace-only edits update the stored hash without a rebuild.
 Missing allowlist files are warnings (`allowlistWarnings` in `/api/status`),
@@ -97,6 +98,7 @@ CREATE TABLE albums (
   id          INTEGER PRIMARY KEY,
   key         TEXT NOT NULL UNIQUE,   -- opaque base64url (album, artist)
   album       TEXT NOT NULL,          -- merged, normalised title
+  title_key   TEXT NOT NULL,          -- foldAlnum(album), for album:==
   artist      TEXT NOT NULL,          -- effective album artist, original text
   year        INTEGER,
   track_count INTEGER NOT NULL,
@@ -107,7 +109,7 @@ CREATE TABLE albums (
   search_text TEXT NOT NULL,          -- space-padded folded album + artist + sources + guests
   search_album TEXT NOT NULL,         -- space-padded folded album title + source titles
   search_artist TEXT NOT NULL,        -- space-padded folded album, parsed, and track artists
-  search_source TEXT NOT NULL,        -- space-padded folded raw source titles
+  search_albumartist TEXT NOT NULL,   -- space-padded folded parsed album artists
   search_composer TEXT NOT NULL,      -- space-padded folded composer tags
   album_rank  INTEGER NOT NULL,       -- Intl.Collator rank for album
   artist_rank INTEGER NOT NULL,       -- Intl.Collator rank for artist
@@ -118,20 +120,12 @@ CREATE TABLE album_artists (           -- parsed names from artist/album_artist
   album_id INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
   position INTEGER NOT NULL,
   artist   TEXT NOT NULL,
-  artist_key TEXT NOT NULL,            -- foldAlnum(artist), used by albumartist:
+  artist_key TEXT NOT NULL,            -- foldAlnum(artist), used by albumartist:==
   PRIMARY KEY (album_id, position)
 ) STRICT;
 
 CREATE INDEX album_artists_by_key
   ON album_artists(artist_key, album_id);
-
-CREATE TABLE album_sources (           -- raw titles merged into an album
-  album_id     INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
-  position     INTEGER NOT NULL,       -- natural display order
-  source_album TEXT NOT NULL,          -- e.g. "X // Bonus Tracks"
-  cover_path   TEXT,
-  PRIMARY KEY (album_id, position)
-) STRICT;
 
 CREATE TABLE album_comments (          -- distinct track comments, sorted
   album_id INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
@@ -189,9 +183,9 @@ CREATE TABLE tracks (
   id              INTEGER PRIMARY KEY,   -- music.id
   album_id        INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
   title           TEXT NOT NULL,
+  title_key       TEXT NOT NULL,         -- foldAlnum(title), for track:==
   artist          TEXT,                  -- raw track artist; NULL -> album artist
   composer        TEXT,                  -- raw composer tag, for display
-  source_album    TEXT NOT NULL,         -- raw title, e.g. "X // Bonus Tracks"
   year            INTEGER,
   disc            INTEGER,
   track           INTEGER,
@@ -204,10 +198,24 @@ CREATE TABLE tracks (
   track_series_keys  TEXT NOT NULL,      -- folded track-series lookup keys
   search_title    TEXT NOT NULL,         -- space-padded folded track title
   search_artist   TEXT NOT NULL,         -- space-padded folded track artist + album artist
-  search_source   TEXT NOT NULL,         -- space-padded folded raw source title
+  search_album    TEXT NOT NULL,         -- space-padded folded display album + raw source title
   search_composer TEXT NOT NULL,         -- space-padded folded composer tags
   artist_rank     INTEGER NOT NULL,      -- visible artist, for sorting
   album_rank      INTEGER NOT NULL       -- copied from albums
+) STRICT;
+
+CREATE TABLE track_artists (           -- parsed track artist identities
+  track_id   INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+  position   INTEGER NOT NULL,
+  artist_key TEXT NOT NULL,            -- foldAlnum(artist)
+  PRIMARY KEY (track_id, position)
+) STRICT;
+
+CREATE TABLE track_composers (         -- parsed composer identities
+  track_id     INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+  position     INTEGER NOT NULL,
+  composer_key TEXT NOT NULL,          -- foldAlnum(composer name)
+  PRIMARY KEY (track_id, position)
 ) STRICT;
 
 CREATE INDEX tracks_artist_order
@@ -227,12 +235,16 @@ CREATE INDEX tracks_year_order
 CREATE INDEX tracks_year_asc
   ON tracks((year IS NULL), year ASC, album_rank, disc, track, id);
 CREATE INDEX tracks_by_album ON tracks(album_id);
+CREATE INDEX tracks_title_key ON tracks(title_key);
+CREATE INDEX albums_title_key ON albums(title_key);
+CREATE INDEX track_artists_by_key ON track_artists(artist_key, track_id);
+CREATE INDEX track_composers_by_key ON track_composers(composer_key, track_id);
 
 CREATE VIRTUAL TABLE album_search USING fts5(
   search_text,
   search_album,
   search_artist,
-  search_source,
+  search_albumartist,
   search_composer,
   content = 'albums',
   content_rowid = 'id',
@@ -242,7 +254,7 @@ CREATE VIRTUAL TABLE album_search USING fts5(
 CREATE VIRTUAL TABLE track_search USING fts5(
   search_title,
   search_artist,
-  search_source,
+  search_album,
   search_composer,
   content = 'tracks',
   content_rowid = 'id',
@@ -265,16 +277,23 @@ inverted index. Triggers are created after the bulk load and each table is
 populated with a single `'rebuild'` command, which is substantially faster than
 indexing row by row.
 
-The separate folded columns are what make fielded search possible. On the album
-side, `album` includes the merged title and all raw source titles; `source`
-contains only the raw titles; `artist` combines the effective album artist,
-parsed artists, and track-level artists; `composer` contains the distinct
-composer tag values from the tracks.
+Album titles are normalized by `normalizeAlbumName()` (and the matching SQL
+expression in `db.ts`): a whitespace-preceded ` // …` suffix is stripped so
+multi-CD titles merge under their base title. Raw titles listed in
+`ALBUM_ALLOWLIST_FILE` are matched case- and whitespace-insensitively
+(punctuation preserved) and keep their trimmed literal title instead; their
+tracks are not merged with the base title and `albumSourceLabel()` returns
+`null`.
 
-The track table stores only per-track text: `title`; `artist` (track artist
-plus album artist); `source` (this track's raw source title); and `composer`.
-Album title and series terms resolve through the album index by `album_id`, so
-~400k track rows do not repeat album-level title text.
+The separate folded columns are what make fielded search possible. On the album
+side, `album` includes the merged title and all raw source titles; `artist`
+combines the effective album artist, parsed artists, and track-level artists;
+`composer` contains the distinct composer tag values from the tracks.
+
+The track table stores per-track text: `title`; `artist` (track artist plus
+album artist); `album` (the album display title plus that track's raw source
+title, so `album:` is evaluated per track in Tracks mode); and `composer`.
+Series terms resolve through the album index by `album_id`.
 
 Each track also stores its own genre and region names and lookup keys as JSON
 arrays (`genre_names`, `region_names`, `genre_keys`, `region_keys`). The names
@@ -385,12 +404,12 @@ not, so a loose track can still open its album dialog.
 `search_text` contains the merged album title, the effective album artist, all
 parsed artists, every raw source title, every distinct track-level artist,
 composer tag, genre tag, region tag, and series value.
-Fielded terms target `search_album`, `search_artist`, `search_source`, or
+Fielded terms target `search_album`, `search_artist`, `search_albumartist`, or
 `search_composer` instead. `track:` is resolved against `track_search` and an
 `EXISTS` over `tracks.album_id`, so it returns albums containing a matching
-track. `albumartist:` is an exact lookup by `album_artists.artist_key`; it
-matches parsed album artists only, excluding track-level guest credits matched
-by `artist:`. `genre:`, `region:`, and `serie:` are categorical and match
+track. `albumartist:` is a substring/whole-word field over parsed album artists
+only (`search_albumartist`), excluding track-level guest credits matched by
+`artist:`. `genre:`, `region:`, and `serie:` are categorical and match
 `album_genres` / `album_regions` / `album_series` exactly, so their totals agree
 with the sidebar facet counts. Bare terms target `search_text`. A plain list of
 keywords is parsed as one quoted phrase; explicit `AND`/`OR` terms stay
@@ -407,14 +426,36 @@ A term prefixed with `=` sets `fullWord` on the AST node. The album and track
 SQL builders pad the folded term with spaces for both FTS and short-`instr`
 paths, and the album-dialog JavaScript matcher checks the same space-bounded
 form in its folded field strings. `AND`/`OR`/`NOT(...)` compose these leaves
-normally; exact fields (`albumartist:`, `genre:`, `region:`, `serie:`)
-already use exact keys and ignore the flag.
+normally; exact fields (`genre:`, `region:`, `serie:`) already use exact keys
+and ignore the flag.
+
+A term prefixed with `==` sets `wholeField` on the AST node and bypasses the
+trigram phrase path:
+
+- `album:==` compares `albums.title_key = ?`; `track:==` compares
+  `tracks.title_key = ?` (Albums mode checks any track of the album).
+- `artist:==` and `composer:==` parse the query value with `parseArtists()` /
+  `parseComposers()` and match when one credit line contains every parsed key.
+  Tracks store `track_artists` from the track artist tag (falling back to
+  `album_artists` only when the track artist is empty) and `track_composers`
+  from the composer tag; album mode also checks `album_artists`. Containment is
+  expressed with a grouped `EXISTS`: the tag's key rows must include every
+  query key (`HAVING COUNT(DISTINCT key) = n`), keeping extra names allowed.
+- `albumartist:==` uses the same containment against `album_artists`, so a
+  multi-name query such as `"Ketama, Toumani Diabaté, Danny Thompson"` matches
+  *Songhai* and a single identity such as `"Ketama"` also matches it.
+- Genre, region, and series `==` terms behave like `=`.
+- Bare/`all` `==` is an OR across each indexed value's own `==` rule.
+
+The album-dialog JavaScript matcher in `trackSearch.ts` keeps per-credit entity
+sets alongside the substring fields and implements the same containment and
+title-equality rules.
 
 ### Genre, region, and series terms
 
-`genre:`, `region:`, `serie:`, and `albumartist:` are exact mapping-table
-lookups, so their totals match the corresponding facet/card counts. OR/AND
-combinations are composed as usual:
+`genre:`, `region:`, and `serie:` are exact mapping-table lookups, so their
+totals match the corresponding facet counts. OR/AND combinations are composed
+as usual:
 
 ```sql
 WHERE EXISTS (
@@ -426,10 +467,10 @@ WHERE EXISTS (
 ```
 
 Region terms use `album_regions`/`region_key` and the folded region key; series
-terms use `album_series`/`serie_key`. `albumartist:` uses
+terms use `album_series`/`serie_key`. `albumartist:==` uses containment over
 `album_artists`/`artist_key`; the Artists view groups by the same key and picks
 a canonical display spelling with `MIN(artist)`, so its card counts agree with
-applying the card's `albumartist:` term to the current search. The sidebar
+applying the card's `albumartist:==` term to the current search. The sidebar
 facet counts come from the grouped queries below.
 
 ### Track search
@@ -437,21 +478,21 @@ facet counts come from the grouped queries below.
 `queryTracks()` reuses the same parser, folding, materialized CTEs, and boolean
 composition against `tracks`. Per-track terms use `track_search` columns:
 `track:` targets `search_title`, `artist:` targets `search_artist` (which
-contains both the track artist and the album artist), `albumartist:` resolves
-the album's parsed album artists through `t.album_id` (all tracks of a matching
-album match), `source:` targets
-`search_source`, and `composer:` targets `search_composer`.
+contains both the track artist and the album artist), `album:` targets
+`search_album` (the display album title plus that track's raw source title),
+and `composer:` targets `search_composer`. `albumartist:` resolves the parsed
+album-artist text from `album_search`/`albums.search_albumartist` through
+`t.album_id`, so the text is stored once per album rather than repeated on
+every track. Whole-field `==` terms use `title_key` columns,
+`track_artists`/`track_composers`/`album_artists` containment, and album-title
+lookups via `album_id`.
 
-Bare/`all` terms are an OR of the four track columns, the album title (via the
-album `search_album` column), the track's own genre/region keys, and
-album-level series keys. The tag/series branches use folded `{key, name}` lists
-cached once per build, which preserves substring matching without storing
-per-track tag text. Album terms are resolved by `t.album_id`:
+Bare/`all` terms are an OR of the four track columns, the track's own
+genre/region keys, and album-level series keys. The tag/series branches use
+folded `{key, name}` lists cached once per build, which preserves substring
+matching without storing per-track tag text.
 
 ```sql
--- album title via the album index
-t.album_id IN (SELECT rowid FROM album_term_0)
-
 -- per-track genre/region tags
 EXISTS (
   SELECT 1 FROM json_each(t.region_keys) tag
@@ -483,7 +524,7 @@ The row query joins the album for identity and display pills:
 SELECT t.id, t.title, al.key AS album_key, al.album,
        COALESCE(NULLIF(trim(t.artist), ''), al.artist) AS artist,
        al.artist AS album_artist,
-       t.source_album, t.year, t.disc, t.track, t.duration,
+       t.year, t.disc, t.track, t.duration,
        t.genre_names, t.region_names
   FROM tracks t
   JOIN albums al ON al.id = t.album_id
@@ -530,7 +571,7 @@ kind first; it determines every other change.
 | Kind | Use for | Matching | Storage |
 | --- | --- | --- | --- |
 | Substring | Free-form text where partial matches are useful: titles, artist names, composer strings | FTS5 trigram phrase/substring | Folded `search_*` column |
-| Exact | Finite, normalized values that are browsed as facets or exact filters: genres, regions, series, parsed album artists | `EXISTS` lookup by key | Values + `album_*` mapping tables |
+| Exact | Finite, normalized values that are browsed as facets or exact filters: genres, regions, series | `EXISTS` lookup by key | Values + `album_*` mapping tables |
 
 The split is encoded in
 [`src/server/searchQuery.ts`](../src/server/searchQuery.ts): only substring
@@ -690,10 +731,6 @@ is cheap for albums but measurably slower for a 410k-track Tracks-mode query.
 ### Album details
 
 ```sql
-SELECT source_album FROM album_sources
- WHERE album_id = ?
- ORDER BY position;
-
 SELECT cover_path FROM albums WHERE key = ?;
 
 SELECT comment FROM album_comments
@@ -721,8 +758,8 @@ then:
    it in the main thread.
 2. Creates a fresh database at the temporary build path (or `:memory:`) and
    the schema.
-3. Inserts genres, regions, series, albums, parsed artists, source titles,
-   comments, and the tag/series mappings in one transaction, yielding to the
+3. Inserts genres, regions, series, albums, parsed artists, comments, and the
+   tag/series mappings in one transaction, yielding to the
    event loop between chunks. It retains an album-key → id/rank map.
 4. Inserts every track row, mapping each raw album title + album artist to its
    merged album, computes the track's own genre/region display names, then
@@ -772,7 +809,8 @@ recomputes the build signature, and triggers the same atomic rebuild.
 Whitespace-only edits update the stored hash without rebuilding; unreadable
 files are logged and retried on the next interval. The rebuild reasons
 (`database fingerprint changed`, `artist allowlist changed (path)`,
-`series allowlist changed (path)`, `no index available`, `no persisted index`,
+`album allowlist changed (path)`, `series allowlist changed (path)`,
+`no index available`, `no persisted index`,
 `persisted index is incomplete or incompatible`, `in-memory index`) are
 written to the console and the build log and exposed as `lastChangeReasons` in
 `/api/status`.
@@ -814,14 +852,12 @@ while the incremental path only re-reads the changed rows and affected albums
 (it still copies the index file before swapping).
 
 Track lists are **not** cached: opening an album issues a parameterized,
-index-backed query against `music` for every raw title merged into it, and
-returns the current rows. The response carries each track's original title,
-composer tag, and source title, so the dialog can group merged CDs under their
-labels (`Main album`, `The Vanilla Tapes`, `CD02 …`) instead of relying on disc
-numbers that often repeat across the sources. Composer tags are surfaced under
-the track artist only when they add information (they are suppressed when
-equal to the track or album artist), and each parsed composer name links to a
-top-level search. The client caches responses for the lifetime of the page.
+index-backed query against `music` matching the normalized album title and
+effective artist, and returns the current rows. The dialog groups tracks by
+disc number. Composer tags are surfaced under the track artist only when they
+add information (they are suppressed when equal to the track or album artist),
+and each parsed composer name links to a top-level search. The client caches
+responses for the lifetime of the page.
 
 ## Artist parsing and allowlists
 

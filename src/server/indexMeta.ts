@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import {
+  currentAlbumAllowlist,
   currentArtistAllowlist,
   currentSeriesAllowlist,
 } from './allowlistState.js';
@@ -12,7 +13,7 @@ import { config } from './config.js';
  * logic alters the indexed data without a schema change. A persisted index is
  * reused until this value or the build-affecting configuration changes.
  */
-export const SCHEMA_VERSION = 24;
+export const SCHEMA_VERSION = 27;
 
 /** Source watermark used for incremental mdate/id change capture. */
 export interface IndexWatermark {
@@ -56,6 +57,7 @@ function buildConfigPayload(): string {
     seriesDenylist: config.seriesDenylist,
     artistSeparatorWords: config.artistSeparatorWords,
     artistAllowlist: currentArtistAllowlist(),
+    albumAllowlist: currentAlbumAllowlist(),
     regionTags: config.regionTags,
   });
 }

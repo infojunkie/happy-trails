@@ -862,13 +862,10 @@ export async function createFixtureContext(
       queryAlbumTracks: (query) => index.queryAlbumTracks(query),
       albumForKey: (key) => index.albumForKey(key),
       albumMatchesQuery: (key, q) => index.albumMatchesQuery(key, q),
-      sourceAlbumsFor: (album, artist) =>
-        index.sourceAlbumsFor(album, artist),
       coverPathFor: (album, artist) => index.coverPathFor(album, artist),
       serieKeysFor: (album, artist) => index.serieKeysFor(album, artist),
     },
-    loadTracks: async (sourceAlbums, album, artist) => {
-      void sourceAlbums;
+    loadTracks: async (album, artist) => {
       return fixtureTracks.get(`${album}\u0000${artist}`) ?? [];
     },
     covers: {

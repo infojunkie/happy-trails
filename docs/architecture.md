@@ -185,9 +185,10 @@ route queues nothing and redirects to `/?login=1&play=…`; the app opens the
 sign-in dialog and continues to playback after a successful sign-in. The dialog Play button
 follows the **Matching tracks / Show all** toggle: matching mode passes the
 current search as `q` and queues only matching tracks, while Show all queues the
-whole album. With a session, the route resolves the album's source titles to
-AudioStation song ids by joining `music` to `track` on `path`, ordered by source
-title, disc, and track.
+whole album. With a session, the route resolves the album's tracks to
+AudioStation song ids by joining `music` to `track` on `path`, matching the
+normalized album title and effective artist and ordering by raw source title,
+disc, and track.
 It uses that user's DSM client to replace the Audio Station web-player queue
 (`web_player.cgi` `method=updateplaylist`) with those `music_<track.id>` songs
 and `play=true`. The existing queue length is read first and passed as

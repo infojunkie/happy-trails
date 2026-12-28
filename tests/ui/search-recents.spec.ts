@@ -91,6 +91,10 @@ test('recent searches recall, deduplicate, and survive reloads', async ({
   // Up/Down walk the saved searches and restore the original draft.
   const input = await openSearch(page);
   await expect(page.locator('#search-history-hint')).toBeVisible();
+  const prevButton = page.locator('#search-history-prev');
+  const nextButton = page.locator('#search-history-next');
+  await expect(prevButton).toBeVisible();
+  await expect(nextButton).toBeVisible();
   await input.fill('draft');
   await page.keyboard.press('ArrowUp');
   await expect(input).toHaveValue('miles');
@@ -101,6 +105,17 @@ test('recent searches recall, deduplicate, and survive reloads', async ({
   await page.keyboard.press('ArrowDown');
   await expect(input).toHaveValue('miles');
   await page.keyboard.press('ArrowDown');
+  await expect(input).toHaveValue('draft');
+
+  // The history buttons mirror the Up/Down keys.
+  await prevButton.click();
+  await expect(input).toHaveValue('miles');
+  await expect(input).toBeFocused();
+  await prevButton.click();
+  await expect(input).toHaveValue('beatles');
+  await nextButton.click();
+  await expect(input).toHaveValue('miles');
+  await nextButton.click();
   await expect(input).toHaveValue('draft');
   await page.keyboard.press('Escape');
 

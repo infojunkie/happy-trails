@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import {
+  parseAlbumAllowlistFile,
   parseArtistAllowlistFile,
   parseSeriesAllowlistFile,
 } from './config.js';
@@ -8,19 +9,23 @@ import type { SeriesAllowlistEntry } from './search.js';
 
 export interface AllowlistWatchPaths {
   artistPath: string | null;
+  albumPath: string | null;
   seriesPath: string | null;
 }
 
 export interface AllowlistWatchState extends AllowlistWatchPaths {
   artistHash: string | null;
+  albumHash: string | null;
   seriesHash: string | null;
   artistMissing: boolean;
+  albumMissing: boolean;
   seriesMissing: boolean;
   artistEntries: string[];
+  albumEntries: string[];
   seriesEntries: SeriesAllowlistEntry[];
 }
 
-export type AllowlistChange = 'artist' | 'series';
+export type AllowlistChange = 'artist' | 'album' | 'series';
 
 export interface AllowlistCheckResult {
   changed: AllowlistChange[];
@@ -33,7 +38,12 @@ export function allowlistChangeReasons(
   paths: AllowlistWatchPaths,
 ): string[] {
   return changed.map((kind) => {
-    const file = kind === 'artist' ? paths.artistPath : paths.seriesPath;
+    const file =
+      kind === 'artist'
+        ? paths.artistPath
+        : kind === 'album'
+          ? paths.albumPath
+          : paths.seriesPath;
     return `${kind} allowlist changed${file ? ` (${file})` : ''}`;
   });
 }
@@ -60,10 +70,12 @@ function readFileState(filePath: string | null): FileState {
 
 function parseEntries(paths: AllowlistWatchPaths): {
   artistEntries: string[];
+  albumEntries: string[];
   seriesEntries: SeriesAllowlistEntry[];
 } {
   return {
     artistEntries: parseArtistAllowlistFile(paths.artistPath ?? undefined),
+    albumEntries: parseAlbumAllowlistFile(paths.albumPath ?? undefined),
     seriesEntries: parseSeriesAllowlistFile(paths.seriesPath ?? undefined),
   };
 }
@@ -74,12 +86,15 @@ export function createAllowlistWatch(
 ): AllowlistWatchState {
   const entries = parseEntries(paths);
   const artist = readFileState(paths.artistPath);
+  const album = readFileState(paths.albumPath);
   const series = readFileState(paths.seriesPath);
   return {
     ...paths,
     artistHash: artist.hash,
+    albumHash: album.hash,
     seriesHash: series.hash,
     artistMissing: artist.missing,
+    albumMissing: album.missing,
     seriesMissing: series.missing,
     ...entries,
   };
@@ -94,9 +109,11 @@ export function checkAllowlists(
   state: AllowlistWatchState,
 ): AllowlistCheckResult {
   const artistFile = readFileState(state.artistPath);
+  const albumFile = readFileState(state.albumPath);
   const seriesFile = readFileState(state.seriesPath);
   const changed: AllowlistChange[] = [];
   let artistEntries = state.artistEntries;
+  let albumEntries = state.albumEntries;
   let seriesEntries = state.seriesEntries;
 
   if (!artistFile.missing) {
@@ -105,6 +122,15 @@ export function checkAllowlists(
       if (JSON.stringify(next) !== JSON.stringify(state.artistEntries)) {
         changed.push('artist');
         artistEntries = next;
+      }
+    }
+  }
+  if (!albumFile.missing) {
+    if (state.albumMissing || albumFile.hash !== state.albumHash) {
+      const next = parseAlbumAllowlistFile(state.albumPath ?? undefined);
+      if (JSON.stringify(next) !== JSON.stringify(state.albumEntries)) {
+        changed.push('album');
+        albumEntries = next;
       }
     }
   }
@@ -123,10 +149,13 @@ export function checkAllowlists(
     state: {
       ...state,
       artistHash: artistFile.hash,
+      albumHash: albumFile.hash,
       seriesHash: seriesFile.hash,
       artistMissing: artistFile.missing,
+      albumMissing: albumFile.missing,
       seriesMissing: seriesFile.missing,
       artistEntries,
+      albumEntries,
       seriesEntries,
     },
   };

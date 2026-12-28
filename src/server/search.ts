@@ -5,6 +5,7 @@
  */
 
 import { foldAlnum, foldSearch } from '../shared/text.js';
+import { currentAlbumAllowlist } from './allowlistState.js';
 
 export { foldAlnum, foldSearch } from '../shared/text.js';
 
@@ -60,14 +61,62 @@ export function decodeAlbumKey(
   }
 }
 
+/** Comparison key for ALBUM_ALLOWLIST_FILE: case/whitespace-insensitive. */
+export function albumAllowlistKey(value: string): string {
+  return value.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+let cachedAllowlistSource: readonly string[] | null = null;
+let cachedAllowlistKeys = new Set<string>();
+
+function albumAllowlistKeySet(): Set<string> {
+  const entries = currentAlbumAllowlist();
+  if (entries !== cachedAllowlistSource) {
+    cachedAllowlistSource = entries;
+    cachedAllowlistKeys = new Set(entries.map(albumAllowlistKey));
+  }
+  return cachedAllowlistKeys;
+}
+
+/** SQL-ready allowlist keys, matching the SQL normalization expression. */
+export function albumAllowlistKeys(): string[] {
+  return [...albumAllowlistKeySet()];
+}
+
+function isAlbumAllowlisted(album: string): boolean {
+  const keys = albumAllowlistKeySet();
+  return keys.size > 0 && keys.has(albumAllowlistKey(album));
+}
+
 /**
  * Collapse multi-CD album titles such as "Album // Bonus Tracks" to "Album".
  * The separator must be preceded by whitespace, so stylised titles that use
- * "//" inline (e.g. "...jazz//techno//triphop") are left untouched.
+ * "//" inline (e.g. "...jazz//techno//triphop") are left untouched. Titles
+ * matching ALBUM_ALLOWLIST_FILE stay literal.
  */
 export function normalizeAlbumName(album: string): string {
+  if (isAlbumAllowlisted(album)) return album.trim();
   const base = album.replace(/\s+\/\/.*$/, '').trim();
   return base.length > 0 ? base : album;
+}
+
+/**
+ * Display-safe label derived from a raw album title such as
+ * "Album // Bonus Tracks": the trimmed text after the whitespace-preceded
+ * "//", but only when the prefix matches the merged album title. Everything
+ * else, including allowlisted literal titles, returns null so the client can
+ * fall back to a disc-number heading.
+ */
+export function albumSourceLabel(
+  rawAlbum: string | null,
+  album: string,
+): string | null {
+  if (rawAlbum === null || isAlbumAllowlisted(rawAlbum)) return null;
+  const match = /^(.*?)\s+\/\/\s*(.*)$/.exec(rawAlbum);
+  if (!match) return null;
+  const base = (match[1] ?? '').trim();
+  const label = (match[2] ?? '').trim();
+  return base === album && label.length > 0 ? label : null;
 }
 
 /** One `SERIES_ALLOWLIST_FILE` entry: a display name and its title substring. */

@@ -902,7 +902,6 @@ test('album Play and track Play use page-size windows', async ({ page }) => {
     composer: null,
     composers: [],
     matches: true,
-    sourceAlbum: 'Abbey Road',
     genre: 'Rock',
     genres: ['Rock'],
     regions: [],
@@ -919,7 +918,6 @@ test('album Play and track Play use page-size windows', async ({ page }) => {
       json: {
         album: 'Abbey Road',
         artist: 'The Beatles',
-        sourceAlbums: ['Abbey Road'],
         tracks,
       },
     }),

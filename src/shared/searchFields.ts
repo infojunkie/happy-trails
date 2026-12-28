@@ -13,7 +13,6 @@ export const SEARCH_FIELDS = [
   'genre',
   'region',
   'serie',
-  'source',
   'composer',
 ] as const;
 
@@ -39,8 +38,6 @@ export const SEARCH_FIELD_ALIASES: Readonly<Record<string, SearchField>> = {
   regions: 'region',
   serie: 'serie',
   label: 'serie',
-  source: 'source',
-  disc: 'source',
   composer: 'composer',
   composers: 'composer',
 };

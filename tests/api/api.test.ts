@@ -894,7 +894,7 @@ test('GET /api/artists aggregates matching album artists', async () => {
   assert.equal(clamped.limit, 200);
 });
 
-test('albumartist: targets parsed album artists and matches artist card counts', async () => {
+test('albumartist: is a substring field and == matches parsed album artists', async () => {
   const readAlbums = (q: string) =>
     albums(main.server.baseUrl, `/api/albums?q=${encodeURIComponent(q)}`);
 
@@ -905,16 +905,41 @@ test('albumartist: targets parsed album artists and matches artist card counts',
   const coltrane = await readAlbums('albumartist:"John Coltrane"');
   assert.equal(coltrane.total, 2);
 
-  // Exact identity, not substring or track-level credit.
-  assert.equal((await readAlbums('albumartist:"Miles"')).total, 0);
-  assert.equal((await readAlbums('albumartist:coltrane')).total, 0);
+  // Substring and whole-word matching.
+  assert.equal((await readAlbums('albumartist:Miles')).total, 1);
+  assert.equal((await readAlbums('albumartist:coltrane')).total, 2);
+  assert.equal((await readAlbums('albumartist:Beatles')).total, 1);
+  assert.equal((await readAlbums('albumartist:=beatles')).total, 1);
+
+  // Exact parsed-identity containment; track-level guest credits excluded.
+  assert.equal((await readAlbums('albumartist:=="Miles"')).total, 0);
+  assert.equal((await readAlbums('albumartist:=="Miles Davis"')).total, 1);
+  assert.equal((await readAlbums('albumartist:=="John Coltrane"')).total, 2);
+  assert.equal((await readAlbums('albumartist:=="Beatles"')).total, 0);
+  assert.equal((await readAlbums('albumartist:=="The Beatles"')).total, 1);
+  assert.equal((await readAlbums('albumartist:clapton')).total, 0);
+  assert.equal((await readAlbums('albumartist:=="Eric Clapton"')).total, 0);
+  assert.deepEqual(
+    (
+      await readAlbums(
+        'albumartist:=="Ketama, Toumani Diabaté, Danny Thompson"',
+      )
+    ).albums.map((album) => album.album),
+    ['Songhai'],
+  );
+  assert.deepEqual(
+    (await readAlbums('albumartist:=="Ketama"')).albums.map(
+      (album) => album.album,
+    ),
+    ['Songhai'],
+  );
 
   const credit = await readAlbums('artist:coltrane');
   assert.equal(credit.total, 3);
   assert.ok(credit.albums.some((album) => album.album === 'Kind of Blue'));
 
   const combined = await readAlbums(
-    'artist:coltrane albumartist:"Miles Davis"',
+    'artist:coltrane albumartist:=="Miles Davis"',
   );
   assert.equal(combined.total, 1);
   assert.equal(combined.albums[0]?.album, 'Kind of Blue');
@@ -931,28 +956,28 @@ test('albumartist: targets parsed album artists and matches artist card counts',
   assert.equal(byName.get('Miles Davis')?.albumCount, 1);
   assert.equal(byName.get('John Coltrane')?.albumCount, 2);
 
-  // Clicking a card adds albumartist: on top of the current search; the
-  // resulting total equals the card's album count.
+  // Clicking a card adds exact albumartist:== on top of the current search;
+  // the resulting total equals the card's album count.
   for (const artist of artistsBody.artists) {
     const clicked = await readAlbums(
-      `(artist:coltrane) AND albumartist:"${artist.name}"`,
+      `(artist:coltrane) AND albumartist:=="${artist.name}"`,
     );
     assert.equal(clicked.total, artist.albumCount);
   }
 
-  const tracks = await trackSearch(
+  const tracksResult = await trackSearch(
     main.server.baseUrl,
-    `/api/tracks?q=${encodeURIComponent('albumartist:"Miles Davis"')}&limit=200`,
+    `/api/tracks?q=${encodeURIComponent('albumartist:=="Miles Davis"')}&limit=200`,
   );
-  assert.equal(tracks.total, 5);
+  assert.equal(tracksResult.total, 5);
   assert.ok(
-    tracks.tracks.every((track) => track.album === 'Kind of Blue'),
+    tracksResult.tracks.every((track) => track.album === 'Kind of Blue'),
   );
 
   const album = await findAlbum(main.server.baseUrl, 'Kind of Blue');
   const dialog = await json<TracksResponse>(
     main.server.baseUrl,
-    `/api/albums/${encodeURIComponent(album.key)}/tracks?q=${encodeURIComponent('albumartist:"Miles Davis"')}`,
+    `/api/albums/${encodeURIComponent(album.key)}/tracks?q=${encodeURIComponent('albumartist:=="Miles Davis"')}`,
   );
   assert.equal(dialog.response.status, 200);
   assert.ok(dialog.body.tracks.length > 0);
@@ -960,10 +985,88 @@ test('albumartist: targets parsed album artists and matches artist card counts',
 
   const wrongDialog = await json<TracksResponse>(
     main.server.baseUrl,
-    `/api/albums/${encodeURIComponent(album.key)}/tracks?q=${encodeURIComponent('albumartist:"John Coltrane"')}`,
+    `/api/albums/${encodeURIComponent(album.key)}/tracks?q=${encodeURIComponent('albumartist:=="John Coltrane"')}`,
   );
   assert.equal(wrongDialog.response.status, 200);
   assert.ok(wrongDialog.body.tracks.every((track) => !track.matches));
+});
+
+test('whole-field == filters albums, tracks, and album-dialog tracks', async () => {
+  const readAlbums = (q: string) =>
+    albums(main.server.baseUrl, `/api/albums?q=${encodeURIComponent(q)}`);
+
+  assert.deepEqual(
+    (await readAlbums('artist:=="The Beatles feat. Eric Clapton"')).albums.map(
+      (album) => album.album,
+    ),
+    ['Abbey Road'],
+  );
+  assert.deepEqual(
+    (await readAlbums('artist:=="Eric Clapton"')).albums.map(
+      (album) => album.album,
+    ),
+    ['Abbey Road'],
+  );
+  assert.equal((await readAlbums('artist:=="Clapton"')).total, 0);
+  assert.equal(
+    (await readAlbums('composer:=="Lennon"')).total,
+    0,
+  );
+  assert.ok((await readAlbums('composer:=="John Lennon"')).total > 0);
+  assert.equal(
+    (await readAlbums('album:=="Kind of Blue"')).total,
+    1,
+  );
+  assert.equal(
+    (await readAlbums('album:=="Kind of Blue // Bonus"')).total,
+    0,
+  );
+  assert.equal(
+    (await readAlbums('track:=="Come Together"')).total,
+    1,
+  );
+  assert.equal((await readAlbums('track:=="Come"')).total, 0);
+  assert.equal((await readAlbums('=="Kind of Blue"')).total, 1);
+
+  const tracksResult = await trackSearch(
+    main.server.baseUrl,
+    `/api/tracks?q=${encodeURIComponent('artist:=="The Beatles feat. Eric Clapton"')}&limit=200`,
+  );
+  assert.deepEqual(
+    tracksResult.tracks.map((track) => track.title),
+    ['While My Guitar Gently Weeps'],
+  );
+  const exactTitle = await trackSearch(
+    main.server.baseUrl,
+    `/api/tracks?q=${encodeURIComponent('track:=="Come Together"')}&limit=200`,
+  );
+  assert.deepEqual(
+    exactTitle.tracks.map((track) => track.title),
+    ['Come Together'],
+  );
+
+  const album = await findAlbum(main.server.baseUrl, 'Abbey Road');
+  const dialog = await json<TracksResponse>(
+    main.server.baseUrl,
+    `/api/albums/${encodeURIComponent(album.key)}/tracks?q=${encodeURIComponent('composer:=="John Lennon"')}`,
+  );
+  assert.equal(dialog.response.status, 200);
+  assert.deepEqual(
+    dialog.body.tracks
+      .filter((track) => track.matches)
+      .map((track) => track.title),
+    ['Come Together', 'Come Together (Take 1)'],
+  );
+  const artistDialog = await json<TracksResponse>(
+    main.server.baseUrl,
+    `/api/albums/${encodeURIComponent(album.key)}/tracks?q=${encodeURIComponent('artist:=="Eric Clapton"')}`,
+  );
+  assert.deepEqual(
+    artistDialog.body.tracks
+      .filter((track) => track.matches)
+      .map((track) => track.title),
+    ['While My Guitar Gently Weeps'],
+  );
 });
 
 test('equals operator matches whole words through the API', async () => {
@@ -1318,7 +1421,6 @@ test('GET /api/tracks lists, searches, sorts, and paginates', async () => {
   assert.equal(track.artist, 'Miles Davis');
   assert.deepEqual(track.artists, ['Miles Davis']);
   assert.equal(track.album, 'Kind of Blue');
-  assert.equal(track.sourceAlbum, 'Kind of Blue');
   assert.equal(track.albumArtist, 'Miles Davis');
   assert.equal(track.duration, 200);
   assert.equal(track.playable, true);
@@ -1725,10 +1827,7 @@ test('GET /api/albums/:key/tracks returns merged tracks and composer metadata', 
     `/api/albums/${encodeURIComponent(abbey.key)}/tracks`,
   );
   assert.equal(response.status, 200);
-  assert.deepEqual(body.sourceAlbums, [
-    'Abbey Road',
-    'Abbey Road // Bonus Tracks',
-  ]);
+  assert.equal('sourceAlbums' in body, false);
   assert.ok(body.tracks.length > 0);
   const guitar = body.tracks.find(
     (track) => track.title === 'While My Guitar Gently Weeps',
@@ -1737,11 +1836,12 @@ test('GET /api/albums/:key/tracks returns merged tracks and composer metadata', 
   assert.deepEqual(guitar?.artists, ['The Beatles', 'Eric Clapton']);
   assert.equal(guitar?.composer, 'George Harrison');
   assert.deepEqual(guitar?.composers, ['George Harrison']);
-  assert.equal(
-    body.tracks.find((track) => track.title === 'Come Together (Take 1)')
-      ?.sourceAlbum,
-    'Abbey Road // Bonus Tracks',
+  assert.equal(guitar?.sourceLabel, null);
+  const bonusTrack = body.tracks.find(
+    (track) => track.title === 'Come Together (Take 1)',
   );
+  assert.equal(bonusTrack?.sourceLabel, 'Bonus Tracks');
+  assert.ok(body.tracks.every((track) => !('sourceAlbum' in track)));
   assert.equal(
     body.tracks.find((track) => track.title === "Maxwell's Silver Hammer")
       ?.playable,
@@ -1753,6 +1853,23 @@ test('GET /api/albums/:key/tracks returns merged tracks and composer metadata', 
       .every((track) => track.playable),
   );
   assert.ok(body.tracks.every((track) => track.matches === true));
+
+  // `album:` is per-track for the album-dialog filter: a raw source title
+  // narrows matching to the tracks from that disc/source.
+  const bonusFiltered = await json<TracksResponse>(
+    main.server.baseUrl,
+    `/api/albums/${encodeURIComponent(abbey.key)}/tracks?q=${encodeURIComponent(
+      'album:"bonus tracks"',
+    )}`,
+  );
+  assert.equal(bonusFiltered.response.status, 200);
+  assert.deepEqual(
+    bonusFiltered.body.tracks
+      .filter((track) => track.matches)
+      .map((track) => track.title),
+    ['Come Together (Take 1)'],
+  );
+  assert.ok(bonusFiltered.body.tracks.some((track) => !track.matches));
 
   const filtered = await json<TracksResponse>(
     main.server.baseUrl,

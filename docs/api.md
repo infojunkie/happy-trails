@@ -109,7 +109,7 @@ not rendered in Albums mode.
 
 | Parameter | Description |
 | --- | --- |
-| `q` | Search expression, up to 200 characters. Supports plain keyword phrases and `album:`, `artist:`, `albumartist:`, `track:`, `genre:`, `region:`, `serie:`, `composer:`, and `source:` fields with quoted phrases, `AND`/`OR`, and `NOT(...)`; see [Search syntax](ui.md#search-syntax). Genre and region facets are expressed here too. |
+| `q` | Search expression, up to 200 characters. Supports plain keyword phrases and `album:`, `artist:`, `albumartist:`, `track:`, `genre:`, `region:`, `serie:`, and `composer:` fields with quoted phrases, `AND`/`OR`, `NOT(...)`, `=` whole-word terms, and `==` whole-field terms; see [Search syntax](ui.md#search-syntax). Genre and region facets are expressed here too. |
 | `sort` | `added` (default), `released`, `artist`, `album`, or `random`. |
 | `order` | `desc` (default) or `asc`. Missing years/dates sort last in both directions. Ignored by `random`. |
 | `seed` | Unsigned 32-bit shuffle seed for `sort=random` (default `0`); ignored for other sorts. The same seed returns the same order across pages. |
@@ -196,7 +196,7 @@ Track-level counterpart to `/api/albums`, used by the Tracks result list.
 
 | Parameter | Description |
 | --- | --- |
-| `q` | The same search syntax. Bare terms match the track title, artists, source title, composer, album title, the track's own genre/region tags, and album series names. `artist:` matches the track or album artist; `genre:` and `region:` are exact per-track tag filters; `serie:` is an exact album-level filter. |
+| `q` | The same search syntax. Bare terms match the track title, artists, composer, the track's own album/source title, the track's own genre/region tags, and album series names. `album:` matches the display album title plus the track's own raw source title; `artist:` matches the track or album artist; `genre:` and `region:` are exact per-track tag filters; `serie:` is an exact album-level filter. |
 | `sort` | `added` (default; per-track upload date), `released`, `artist`, `album`, or `random`. |
 | `order` | `desc` (default) or `asc`. Ignored by `random`. |
 | `seed` | Unsigned 32-bit shuffle seed for `sort=random` (default `0`). |
@@ -205,7 +205,7 @@ Track-level counterpart to `/api/albums`, used by the Tracks result list.
 
 Each row includes the `music.id` (the id `/play/track/:id` accepts), the visible
 `artist` and parsed `artists`, the album artist, the opaque `albumKey` and
-merged `album` title, the raw `sourceAlbum`, disc/track/duration, and this
+merged `album` title, disc/track/duration, and this
 track's own `genres`/`regions`/`series` for the pills. `genre:` and `region:` filter by
 those track tags; `serie:` matches the album's series or the track's folder
 series. Sidebar facet counts are album counts. An empty `q` lists every track.
@@ -225,7 +225,6 @@ series. Sidebar facet counts are album counts. An empty `q` lists every track.
       "albumArtist": "Arat Kilo",
       "albumKey": "WyJEYW5hbWEiLCJBcmF0IEtpbG8iXQ",
       "album": "Danama",
-      "sourceAlbum": "Danama",
       "year": 2025,
       "track": 1,
       "disc": 0,
@@ -381,11 +380,14 @@ album. `refresh=1` bypasses the pin-list cache.
 ## `GET /api/albums/:key/tracks`
 
 Returns the tracks of every raw album title merged into the album, ordered by
-disc, track number, and title. `sourceAlbums` lists the raw titles in display
-order, each track's `sourceAlbum` identifies the title it came from,
-`composer` is the nullable track-level composer tag, `composers` contains the
-individual names parsed from it, and `matches` says whether the track matches
-the optional `q` search expression. `genre` is the raw track genre tag;
+raw source title, disc, track number, and title. `composer` is the nullable
+track-level composer tag, `composers` contains the individual names parsed
+from it, and `matches` says whether the track matches the optional `q` search
+expression. `sourceLabel` is the trimmed text after a whitespace-preceded
+` //` in the track's raw album title when the prefix matches the merged album
+title (for example `CD02 1982` from `Radio Nova 25 Ans // CD02 1982`), or
+`null` when there is no such label. The raw source title itself is not
+returned. `genre` is the raw track genre tag;
 `genres` and `regions` split it on commas, slashes (`/`), and plus signs
 (`+`), then deduplicate the resulting labels into display names using the same
 genre/region classification as the album listing. `key` is the value from
@@ -393,13 +395,14 @@ the album listing.
 
 `q` uses the same syntax as `/api/albums`; filtering is evaluated per track, so
 `composer:beatles` flags only tracks with a matching composer and
-`track:"come together"` flags only matching track titles.
+`track:"come together"` flags only matching track titles. `album:` matches the
+display album title plus that track's own raw source title, so a multi-disc
+raw title can filter to its tracks.
 
 ```json
 {
   "album": "Danama",
   "artist": "Arat Kilo",
-  "sourceAlbums": ["Danama"],
   "tracks": [
     {
       "id": 3644554,
@@ -410,13 +413,13 @@ the album listing.
       "composer": null,
       "composers": [],
       "matches": true,
-      "sourceAlbum": "Danama",
       "genre": "Jazz, Funk, Ethiopia, France",
       "genres": ["Jazz", "Funk"],
       "regions": ["Ethiopia", "France"],
       "year": 2025,
       "track": 1,
       "disc": 0,
+      "sourceLabel": null,
       "duration": 235,
       "bitrate": 873000,
       "frequency": 44100

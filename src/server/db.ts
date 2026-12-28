@@ -10,6 +10,7 @@ import {
   type BuildLogger,
 } from './buildLog.js';
 import type { IndexWatermark } from './indexMeta.js';
+import { albumAllowlistKeys } from './search.js';
 
 const { Pool } = pg;
 
@@ -31,6 +32,25 @@ pool.on('error', (error) => {
  * Must be kept in sync with the expression used in `loadTracks`.
  */
 const ALBUM_ARTIST = `COALESCE(NULLIF(m.album_artist, ''), NULLIF(m.artist, ''), 'Unknown Artist')`;
+
+/**
+ * Normalized album title matching `normalizeAlbumName()` in JS: allowlisted
+ * literal titles keep their trimmed raw text, blank/null becomes
+ * `(Unknown Album)`, and a whitespace-preceded ` // …` suffix is stripped.
+ * The placeholder carries the allowlist keys from `albumAllowlistKeys()`.
+ */
+function normalizedAlbumSql(allowlistPlaceholder: string): string {
+  const allowlistKey = `lower(btrim(regexp_replace(m.album, '[[:space:]]+', ' ', 'g')))`;
+  return `CASE
+    WHEN m.album IS NOT NULL
+      AND ${allowlistKey} = ANY(${allowlistPlaceholder}::text[])
+      THEN btrim(m.album)
+    WHEN m.album IS NULL OR btrim(m.album) = '' THEN '(Unknown Album)'
+    WHEN btrim(regexp_replace(m.album, '[[:space:]]+//.*$', '')) <> ''
+      THEN btrim(regexp_replace(m.album, '[[:space:]]+//.*$', ''))
+    ELSE m.album
+  END`;
+}
 
 /**
  * SQL predicate: the row's path is not under any configured folder prefix.
@@ -189,11 +209,12 @@ const TRACK_QUERY = `
     lower(substring(m.path from '\\.([^./]+)$')) AS format,
     m.path AS path
   FROM ${musicTable} m
-  WHERE (m.album = ANY($1::text[]) OR (m.album IS NULL AND $2 = '(Unknown Album)'))
-    AND ${ALBUM_ARTIST} = $3
+  WHERE ${normalizedAlbumSql('$4')} = $1
+    AND ${ALBUM_ARTIST} = $2
     AND m.fs_online IS NOT FALSE
-    AND ${pathNotUnder('m.path', '$4')}
-  ORDER BY m.disc NULLS LAST, m.track NULLS LAST, lower(m.title), m.id
+    AND ${pathNotUnder('m.path', '$3')}
+  ORDER BY m.album NULLS LAST, m.disc NULLS LAST, m.track NULLS LAST,
+    lower(m.title), m.id
 `;
 
 const TRACK_ID_QUERY = `
@@ -207,13 +228,13 @@ const PLAYBACK_IDS_QUERY = `
   SELECT t.id
   FROM ${musicTable} m
   JOIN ${trackTable} t ON t.path = m.path
-  WHERE m.album = ANY($1::text[])
+  WHERE ${normalizedAlbumSql('$4')} = $1
     AND ${ALBUM_ARTIST} = $2
     AND m.fs_online IS NOT FALSE
     AND ${pathNotUnder('m.path', '$3')}
     AND t.is_virtual = false
   ORDER BY
-    array_position($1::text[], m.album),
+    m.album NULLS LAST,
     m.disc NULLS LAST,
     m.track NULLS LAST,
     lower(m.title),
@@ -458,23 +479,17 @@ const ALBUM_INCREMENTAL_QUERY = `
     BOOL_OR(left(lower(m.album), char_length(m.title)) = lower(m.title))
       AS title_track,
     BOOL_AND(EXISTS (
-      SELECT 1 FROM unnest($5::text[]) AS f(folder)
+      SELECT 1 FROM unnest($4::text[]) AS f(folder)
        WHERE starts_with(m.path, f.folder || '/')
     )) AS track_only,
     MIN(m.path) AS cover_path
   FROM ${musicTable} m
   WHERE m.fs_online IS NOT FALSE
     AND ${pathNotUnder('m.path', '$1')}
-    AND (
-      EXISTS (
-        SELECT 1 FROM unnest($2::text[], $3::text[]) AS target(artist, title)
-         WHERE target.artist = ${ALBUM_ARTIST}
-           AND target.title = m.album
-      )
-      OR (
-        ${ALBUM_ARTIST} = ANY($4::text[])
-        AND (m.album IS NULL OR btrim(m.album) = '')
-      )
+    AND EXISTS (
+      SELECT 1 FROM unnest($2::text[], $3::text[]) AS target(artist, title)
+       WHERE target.artist = ${ALBUM_ARTIST}
+         AND target.title = ${normalizedAlbumSql('$5')}
     )
   GROUP BY 1, 2
 `;
@@ -485,16 +500,10 @@ const TRACKS_INCREMENTAL_QUERY = `
   FROM ${musicTable} m
   WHERE m.fs_online IS NOT FALSE
     AND ${pathNotUnder('m.path', '$1')}
-    AND (
-      EXISTS (
-        SELECT 1 FROM unnest($2::text[], $3::text[]) AS target(artist, title)
-         WHERE target.artist = ${ALBUM_ARTIST}
-           AND target.title = m.album
-      )
-      OR (
-        ${ALBUM_ARTIST} = ANY($4::text[])
-        AND (m.album IS NULL OR btrim(m.album) = '')
-      )
+    AND EXISTS (
+      SELECT 1 FROM unnest($2::text[], $3::text[]) AS target(artist, title)
+       WHERE target.artist = ${ALBUM_ARTIST}
+         AND target.title = ${normalizedAlbumSql('$4')}
     )
   ORDER BY m.id
 `;
@@ -629,10 +638,9 @@ export async function loadTrackRowsByIds(
   }
 }
 
-/** Load album aggregates and tracks for the affected raw album targets. */
+/** Load album aggregates and tracks for the affected normalized album targets. */
 export async function loadIncrementalAlbumRows(
   targets: Array<{ artist: string; title: string }>,
-  unknownArtists: string[],
   expectedFingerprint: string,
 ): Promise<{ albums: AlbumRow[]; tracks: TrackIndexRow[] } | null> {
   const artists = targets.map((target) => target.artist);
@@ -648,20 +656,20 @@ export async function loadIncrementalAlbumRows(
       await client.query('ROLLBACK');
       return null;
     }
-    const albumParams = [
-      config.ignoreFolders,
-      artists,
-      titles,
-      unknownArtists,
-      config.tracksFolders.map((folder) => folder.prefix),
-    ];
+    const allowlist = albumAllowlistKeys();
     const albums = await client.query<AlbumRow>(
       ALBUM_INCREMENTAL_QUERY,
-      albumParams,
+      [
+        config.ignoreFolders,
+        artists,
+        titles,
+        config.tracksFolders.map((folder) => folder.prefix),
+        allowlist,
+      ],
     );
     const tracks = await client.query<TrackIndexRow & { path?: string }>(
       TRACKS_INCREMENTAL_QUERY,
-      albumParams.slice(0, 4),
+      [config.ignoreFolders, artists, titles, allowlist],
     );
     await client.query('COMMIT');
     return {
@@ -753,14 +761,14 @@ export async function loadPlaybackTrackIdsForMusicIds(
 }
 
 export async function loadPlaybackTrackIds(
-  sourceAlbums: string[],
+  album: string,
   artist: string,
 ): Promise<number[]> {
-  if (sourceAlbums.length === 0) return [];
   const result = await pool.query<{ id: number }>(PLAYBACK_IDS_QUERY, [
-    sourceAlbums,
+    album,
     artist,
     config.ignoreFolders,
+    albumAllowlistKeys(),
   ]);
   const seen = new Set<number>();
   const ids: number[] = [];
@@ -773,20 +781,18 @@ export async function loadPlaybackTrackIds(
 }
 
 /**
- * All playable tracks belonging to a (possibly merged) album, ordered by disc
- * and track number. `sourceAlbums` are the raw titles the album was built from,
- * e.g. both "X" and "X // Bonus Tracks".
+ * All playable tracks belonging to a (possibly merged) album, ordered by raw
+ * source title, disc, and track number.
  */
 export async function loadTracks(
-  sourceAlbums: string[],
   album: string,
   artist: string,
 ): Promise<TrackRow[]> {
   const result = await pool.query<TrackRow>(TRACK_QUERY, [
-    sourceAlbums,
     album,
     artist,
     config.ignoreFolders,
+    albumAllowlistKeys(),
   ]);
   return result.rows;
 }

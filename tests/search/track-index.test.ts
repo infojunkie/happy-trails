@@ -64,7 +64,6 @@ test('track rows carry album identity and display metadata', () => {
   assert.deepEqual(track.artists, ['Miles Davis']);
   assert.equal(track.albumArtist, 'Miles Davis');
   assert.equal(track.album, 'Kind of Blue');
-  assert.equal(track.sourceAlbum, 'Kind of Blue');
   assert.equal(track.duration, 200);
   assert.ok(track.genres.includes('Jazz'));
   assert.ok(track.albumKey.length > 0);
@@ -147,11 +146,18 @@ test('fielded track search targets the right per-track field', () => {
   assert.ok(tracks('artist:clapton').total > 0);
   assert.ok(tracks('artist:"joão gilberto"').total > 0);
 
-  assert.deepEqual(titles(tracks('source:"bonus tracks"').tracks), [
+  // `album:` is per-track in Tracks mode: the display album title matches
+  // every track, while a raw source title narrows to that disc's tracks.
+  assert.deepEqual(titles(tracks('album:"bonus tracks"').tracks), [
     'Come Together (Take 1)',
     'Abbey Road // Bonus Tracks Track 2',
     'Abbey Road // Bonus Tracks Track 3',
   ]);
+  assert.ok(
+    tracks('album:"abbey road"').tracks.some(
+      (track) => track.title === 'Come Together',
+    ),
+  );
 
   assert.equal(
     tracks('album:"kind of blue"').total,
@@ -160,7 +166,7 @@ test('fielded track search targets the right per-track field', () => {
   assert.ok(tracks('composer:monk').total > 0);
 });
 
-test('albumartist filters tracks by exact parsed album artist', () => {
+test('albumartist is a substring field and == filters by parsed identities', () => {
   const miles = tracks('albumartist:"Miles Davis"');
   assert.equal(miles.total, 5);
   assert.ok(miles.tracks.every((track) => track.album === 'Kind of Blue'));
@@ -175,19 +181,94 @@ test('albumartist filters tracks by exact parsed album artist', () => {
     ),
   );
 
-  assert.equal(tracks('albumartist:coltrane').total, 0);
-  assert.equal(tracks('albumartist:"Miles"').total, 0);
+  // Substring and whole-word matching.
+  assert.equal(tracks('albumartist:Miles').total, 5);
+  assert.equal(tracks('albumartist:coltrane').total, 9);
+  assert.equal(tracks('albumartist:=coltrane').total, 9);
+
+  // Exact parsed-identity containment.
+  assert.equal(tracks('albumartist:=="Miles Davis"').total, 5);
+  assert.equal(tracks('albumartist:=="Miles"').total, 0);
+  assert.equal(tracks('albumartist:=="John Coltrane"').total, 9);
+  assert.equal(tracks('albumartist:=="Beatles"').total, 0);
+  assert.equal(tracks('albumartist:=="Eric Clapton"').total, 0);
+
+  const songhai = tracks('albumartist:=="Ketama"');
+  assert.equal(songhai.total, 7);
+  assert.ok(songhai.tracks.every((track) => track.album === 'Songhai'));
+  assert.equal(
+    tracks(
+      'albumartist:=="Ketama, Toumani Diabaté, Danny Thompson"',
+    ).total,
+    7,
+  );
 
   const accented = tracks('albumartist:"michal urbaniak"');
   assert.equal(accented.total, 9);
   assert.ok(accented.tracks.every((track) => track.album === 'Ask Me Now'));
+  assert.equal(tracks('albumartist:=="michal urbaniak"').total, 9);
 
   const beatles = tracks('albumartist:"the beatles"');
   assert.equal(
     beatles.total,
-    albums('albumartist:"The Beatles"').albums[0]?.trackCount,
+    albums('albumartist:=="The Beatles"').albums[0]?.trackCount,
   );
   assert.ok(beatles.tracks.every((track) => track.album === 'Abbey Road'));
+});
+
+test('whole-field == filters tracks by parsed entities and exact titles', () => {
+  assert.deepEqual(
+    titles(tracks('artist:=="The Beatles feat. Eric Clapton"').tracks),
+    ['While My Guitar Gently Weeps'],
+  );
+  assert.deepEqual(
+    titles(tracks('artist:=="Eric Clapton"').tracks),
+    ['While My Guitar Gently Weeps'],
+  );
+  assert.equal(tracks('artist:=="Clapton"').total, 0);
+
+  const songhai = tracks('artist:=="Ketama"');
+  assert.equal(songhai.total, 7);
+  assert.ok(songhai.tracks.every((track) => track.album === 'Songhai'));
+  // Only the explicit track carries the full three-name track credit;
+  // generated tracks have the one-name track artist and match via Ketama.
+  assert.deepEqual(
+    titles(
+      tracks('artist:=="Ketama, Toumani Diabaté, Danny Thompson"').tracks,
+    ),
+    ['Songhai'],
+  );
+
+  assert.ok(tracks('composer:=="John Lennon"').total > 0);
+  assert.equal(tracks('composer:=="Lennon"').total, 0);
+  assert.equal(
+    tracks('composer:=="John Lennon, Paul McCartney"').total,
+    tracks('composer:=="John Lennon"').total,
+  );
+
+  assert.deepEqual(titles(tracks('album:=="Kind of Blue"').tracks), [
+    'So What',
+    'Freddie Freeloader',
+    'Kind of Blue Track 3',
+    'Kind of Blue Track 4',
+    'Kind of Blue Track 5',
+  ]);
+  assert.equal(tracks('album:=="Kind of Blue // Bonus"').total, 0);
+
+  assert.deepEqual(titles(tracks('track:=="Come Together"').tracks), [
+    'Come Together',
+  ]);
+  assert.deepEqual(titles(tracks('track:=="Come"').tracks), []);
+
+  assert.deepEqual(titles(tracks('=="Come Together"').tracks), [
+    'Come Together',
+  ]);
+  assert.deepEqual(
+    titles(tracks('=="The Beatles feat. Eric Clapton"').tracks),
+    ['While My Guitar Gently Weeps'],
+  );
+  assert.ok(tracks('==Rock').total > 0);
+  assert.equal(tracks('=="Lennon"').total, 0);
 });
 
 test('genre and region filters use the track tags; series stays album-level', () => {

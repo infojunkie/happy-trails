@@ -15,6 +15,7 @@ import {
   type AllowlistWatchState,
 } from './allowlistWatch.js';
 import {
+  setAlbumAllowlist,
   setArtistAllowlist,
   setSeriesAllowlist,
 } from './allowlistState.js';
@@ -26,6 +27,7 @@ import {
   type BuildLogger,
 } from './buildLog.js';
 import { config } from './config.js';
+import { normalizeAlbumName } from './search.js';
 import {
   INCREMENTAL_MAX_CHANGED_ROWS,
   loadIncludedTrackIds,
@@ -118,9 +120,11 @@ export class Library {
     this.prepareIndexStorage();
     this.allowlistWatch = createAllowlistWatch({
       artistPath: config.artistAllowlistPath,
+      albumPath: config.albumAllowlistPath,
       seriesPath: config.seriesAllowlistPath,
     });
     setArtistAllowlist(this.allowlistWatch.artistEntries);
+    setAlbumAllowlist(this.allowlistWatch.albumEntries);
     setSeriesAllowlist(this.allowlistWatch.seriesEntries);
     reloadArtistAllowlist();
     this.buildSignature = indexBuildSignature();
@@ -197,6 +201,11 @@ export class Library {
         `artist allowlist not found${watch.artistPath ? ` (${watch.artistPath})` : ''}`,
       );
     }
+    if (watch.albumMissing) {
+      warnings.push(
+        `album allowlist not found${watch.albumPath ? ` (${watch.albumPath})` : ''}`,
+      );
+    }
     if (watch.seriesMissing) {
       warnings.push(
         `series allowlist not found${watch.seriesPath ? ` (${watch.seriesPath})` : ''}`,
@@ -216,11 +225,6 @@ export class Library {
   /** Detected and embedded series, ordered by album count. */
   series(): GenreFacet[] {
     return this.index?.series() ?? [];
-  }
-
-  /** Raw album titles that were merged into this album, for track lookup. */
-  sourceAlbumsFor(album: string, artist: string): string[] {
-    return this.index?.sourceAlbumsFor(album, artist) ?? [album];
   }
 
   /** Representative file path for the album cover, or null if unknown. */
@@ -626,24 +630,20 @@ export class Library {
         string,
         { artist: string; title: string }
       >();
-      const unknownArtists = new Set<string>();
       for (const row of includedRows) {
         const newKey = incrementalTrackAlbumKey(row);
         affectedKeys.add(newKey);
         const old = locations.get(row.id);
         if (old) affectedKeys.add(old.albumKey);
-        const sourceAlbum = row.source_album;
-        if (
-          typeof sourceAlbum === 'string' &&
-          sourceAlbum.trim().length > 0
-        ) {
-          targets.set(`${row.album_artist}\u0000${sourceAlbum}`, {
-            artist: row.album_artist,
-            title: sourceAlbum,
-          });
-        } else {
-          unknownArtists.add(row.album_artist);
-        }
+        const rawAlbum = row.source_album;
+        const title =
+          rawAlbum === null || rawAlbum.trim() === ''
+            ? '(Unknown Album)'
+            : normalizeAlbumName(rawAlbum);
+        targets.set(`${row.album_artist}\u0000${title}`, {
+          artist: row.album_artist,
+          title,
+        });
       }
       for (const id of removedIds) {
         const old = locations.get(id);
@@ -651,19 +651,15 @@ export class Library {
         affectedKeys.add(old.albumKey);
       }
 
-      // Existing albums contribute their stored raw-title targets; newly
-      // created album keys get their targets from the changed rows above.
+      // Existing albums contribute their normalized display-title targets;
+      // newly created album keys get their targets from the changed rows above.
       const oldInfo = index.albumKeyInfo([...affectedKeys]);
       for (const target of oldInfo.targets) {
         targets.set(`${target.artist}\u0000${target.title}`, target);
       }
-      for (const artist of oldInfo.unknownArtists) {
-        unknownArtists.add(artist);
-      }
 
       const albums = await loadIncrementalAlbumRows(
         [...targets.values()],
-        [...unknownArtists],
         snapshot.fingerprint,
       );
       if (!albums) return fallback('source changed while loading affected albums');
@@ -874,6 +870,21 @@ export class Library {
             `${previous.artistPath ? ` (${previous.artistPath})` : ''}.`,
         );
       }
+      if (allowlistCheck.state.albumMissing && !previous?.albumMissing) {
+        console.warn(
+          `[library] album allowlist not found` +
+            `${previous?.albumPath ? ` (${previous.albumPath})` : ''}; ` +
+            'keeping the previously loaded list.',
+        );
+      } else if (
+        !allowlistCheck.state.albumMissing &&
+        previous?.albumMissing
+      ) {
+        console.log(
+          `[library] album allowlist found again` +
+            `${previous.albumPath ? ` (${previous.albumPath})` : ''}.`,
+        );
+      }
       if (allowlistCheck.state.seriesMissing && !previous?.seriesMissing) {
         console.warn(
           `[library] series allowlist not found` +
@@ -896,6 +907,7 @@ export class Library {
         this.allowlistWatch = allowlistCheck.state;
       } else {
         setArtistAllowlist(allowlistCheck.state.artistEntries);
+        setAlbumAllowlist(allowlistCheck.state.albumEntries);
         setSeriesAllowlist(allowlistCheck.state.seriesEntries);
         reloadArtistAllowlist();
         this.buildSignature = indexBuildSignature();
