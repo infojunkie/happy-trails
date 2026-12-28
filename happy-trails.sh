@@ -26,9 +26,11 @@
 #
 # No image is built. HAPPY_TRAILS_IMAGE wins when set. Otherwise the newest
 # happy-trails-X.Y.Z.tar.gz beside this script is imported with
-# `docker load -i` and the resulting happy-trails:vX.Y.Z image is run. When no
-# archive exists, the newest local image is used: happy-trails:latest first,
-# otherwise the highest happy-trails:vX.Y.Z tag.
+# `docker load -i` and the resulting happy-trails:vX.Y.Z image is selected.
+# When no archive exists, the highest local happy-trails:vX.Y.Z tag is used,
+# falling back to happy-trails:latest. The selected image is then tagged
+# happy-trails:latest (which removes that tag from any other image) and the
+# container runs happy-trails:latest.
 
 set -eu
 
@@ -62,14 +64,10 @@ select_release_archive() {
     '
 }
 
-# Prefer the moving `latest` tag, then the newest local happy-trails:vX.Y.Z
-# image. Prints nothing when no tagged image is available.
+# Prefer the highest local happy-trails:vX.Y.Z image, falling back to the
+# moving happy-trails:latest tag. Prints nothing when no image is available.
 select_local_image() {
-  if docker image inspect happy-trails:latest >/dev/null 2>&1; then
-    echo happy-trails:latest
-    return 0
-  fi
-  docker images --format '{{.Repository}} {{.Tag}}' 2>/dev/null |
+  image=$(docker images --format '{{.Repository}} {{.Tag}}' 2>/dev/null |
     awk '
       $1 == "happy-trails" && $2 ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/ {
         split(substr($2, 2), version, ".")
@@ -77,7 +75,12 @@ select_local_image() {
         if (tag == "" || key > best) { best = key; tag = $2 }
       }
       END { if (tag != "") print "happy-trails:" tag }
-    '
+    ')
+  if [ -n "$image" ]; then
+    printf '%s\n' "$image"
+  elif docker image inspect happy-trails:latest >/dev/null 2>&1; then
+    echo happy-trails:latest
+  fi
 }
 
 SHARED_FILE_HOST=${HAPPY_TRAILS_SMART_PLAYLIST_FILE:-/etc/mt-daapd.playlist}
@@ -125,6 +128,20 @@ else
     echo "Using existing image $IMAGE"
   fi
 fi
+
+if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
+  echo "error: image not found: $IMAGE" >&2
+  exit 1
+fi
+
+# Move the happy-trails:latest tag to the selected image. Docker can only
+# attach a tag to one image, so this also removes the label from any other
+# image that previously carried happy-trails:latest.
+if [ "$IMAGE" != "happy-trails:latest" ]; then
+  docker tag "$IMAGE" happy-trails:latest
+  echo "Tagged $IMAGE as happy-trails:latest"
+fi
+IMAGE=happy-trails:latest
 
 mkdir -p "$DATA_DIR"
 if [ ! -w "$DATA_DIR" ]; then
