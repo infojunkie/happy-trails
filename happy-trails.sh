@@ -9,14 +9,15 @@
 #   <parent>/happy-trails-X.Y.Z.tar.gz          release archive (newest is loaded)
 #   <parent>/happy-trails/
 #     happy-trails.env.txt                      -> /app/.env
-#     artist-allowlist.txt, series-allowlist.txt } read from /config
+#     artist-allowlist.txt, album-allowlist.txt, series-allowlist.txt } read from /config
 #     index/                                     -> /data/index
 #       happy-trails-index.sqlite                search index
 #       happy-trails-sessions.json               token-only persisted sessions
 #
 # The whole app directory is mounted read-only at /config so allowlist edits
 # are visible to the container as directory changes; the server is pointed at
-# /config/artist-allowlist.txt and /config/series-allowlist.txt.
+# /config/artist-allowlist.txt, /config/album-allowlist.txt, and
+# /config/series-allowlist.txt.
 #
 # The two default NAS smart-playlist paths can be overridden on the host with
 # HAPPY_TRAILS_SMART_PLAYLIST_FILE and HAPPY_TRAILS_SMART_PLAYLIST_FOLDER.
@@ -161,6 +162,12 @@ if [ -f "$APP_DIR/artist-allowlist.txt" ] && [ -r "$APP_DIR/artist-allowlist.txt
   set -- "$@" -e ARTIST_ALLOWLIST_FILE=/config/artist-allowlist.txt
 else
   echo "warning: artist allowlist file not found/readable: $APP_DIR/artist-allowlist.txt" >&2
+fi
+
+if [ -f "$APP_DIR/album-allowlist.txt" ] && [ -r "$APP_DIR/album-allowlist.txt" ]; then
+  set -- "$@" -e ALBUM_ALLOWLIST_FILE=/config/album-allowlist.txt
+else
+  echo "warning: album allowlist file not found/readable: $APP_DIR/album-allowlist.txt" >&2
 fi
 
 if [ -f "$APP_DIR/series-allowlist.txt" ] && [ -r "$APP_DIR/series-allowlist.txt" ]; then
