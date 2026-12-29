@@ -169,4 +169,20 @@ test('ArtworkService lists PDFs recursively and finds folder covers', async () =
 
   await service.openArtwork('/volume1/music/Box/track.flac', 'CD2/Booklet.pdf');
   assert.deepEqual(opened.at(-1), '/music/Box/CD2/Booklet.pdf');
+
+  assert.equal(
+    await service.originalCoverFile('/volume1/music/Box/CD2/01.flac'),
+    null,
+  );
+  assert.equal(
+    await service.originalCoverFile('/volume1/music/Box/track.flac'),
+    '/music/Box/Folder.jpg',
+  );
+  assert.equal(
+    await service.coverFilesEqual(
+      '/music/Box/Folder.jpg',
+      '/music/Box/Folder.jpg',
+    ),
+    true,
+  );
 });

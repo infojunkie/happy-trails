@@ -125,13 +125,16 @@ cleanup.
 The server injects per-URL metadata into the SPA shell before sending it, so
 link unfurlers see the right title and image without running JavaScript:
 
-- `/album/<key>`: `Album — Artist`, a description from year, track count, and
-  genres, `og:type=music.album`, and the album cover as `og:image` (falling back
-  to the bundled `share-default.png` when the album has no cover).
-- `/?q=…`: a search title, `og:type=website`, and a canonical URL built from the
-  known search parameters (transient parameters such as `login` and tracking
-  values are dropped).
-- `/playlist/<key>`: for shared playlists, the resolved playlist name. Personal
+- `/album/<key>`: `Album — Artist — Happy Trails`, a description from year,
+  track count, and genres, `og:type=music.album`, and the album cover as
+  `og:image` (falling back to the bundled `share-default.png` when the album has
+  no cover).
+- `/?q=…`: the query title, `og:type=website`, and a canonical URL built from
+  the known search parameters (transient parameters such as `login` and
+  tracking values are dropped). `/?view=pins` uses `Pins — Happy Trails`.
+- `/playlist/<key>`: for shared playlists, the resolved playlist name with the
+  `— Happy Trails` suffix; generic/personal playlists use
+  `Playlist — Happy Trails`. Personal
   playlists are not shareable: anonymous requests (including crawlers) get a
   `404`, and the signed-in owner's page has a generic title with no Open
   Graph/Twitter tags and `noindex`.

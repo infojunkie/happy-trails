@@ -950,6 +950,25 @@ export async function createFixtureContext(
           },
         };
       },
+      originalCoverFile: async (filePath) => {
+        if (options.originalCoverImages?.has(filePath)) return filePath;
+        if (fixtureOriginalCover(filePath)) return fixtureParentFolder(filePath);
+        return null;
+      },
+      coverFilesEqual: async (left, right) => {
+        if (left === right) return true;
+        const leftImage =
+          options.originalCoverImages?.get(left) ??
+          options.originalCoverImages?.get(fixtureParentFolder(left));
+        const rightImage =
+          options.originalCoverImages?.get(right) ??
+          options.originalCoverImages?.get(fixtureParentFolder(right));
+        return (
+          leftImage !== undefined &&
+          rightImage !== undefined &&
+          leftImage.body.equals(rightImage.body)
+        );
+      },
     },
     userSessions,
     playback: {

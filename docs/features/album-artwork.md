@@ -124,7 +124,9 @@ share root; otherwise fall back to the current representative-path behavior.
 
 1. **Disc click target:** confirmed — the disc cover opens the existing cover
    lightbox for that disc.
-2. **Missing per-disc cover:** confirmed — omit the thumbnail altogether.
+2. **Missing or duplicate per-disc cover:** confirmed — omit the thumbnail
+   altogether when the disc has no distinct cover or its cover matches the
+   album cover.
 3. **PDF child label:** confirmed — `CD02 1982 — Booklet`, using the relative
    subfolder path for nested folders.
 4. **Common-parent guard:** confirmed — skip the derived root when it is only

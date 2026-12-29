@@ -281,9 +281,11 @@ Screenshots (desktop and mobile) are shown alongside the main features in the
   the Matching tracks and Show all views whenever the album has more than one
   section, or when a single labeled source spans multiple discs. When a disc
   or source heading is shown and that disc has its own cover file, a clickable
-  cover thumbnail appears immediately before the heading label; clicking it
-  opens the cover lightbox for that disc (`Album — Disc label`). A disc without
-  a distinct cover file omits the thumbnail altogether.
+  cover thumbnail appears immediately before the heading label, but only when
+  that disc's cover differs from the main album cover; clicking it opens the
+  cover lightbox for that disc (`Album — Disc label`). A disc without a
+  distinct cover file, or whose cover matches the album cover, omits the
+  thumbnail altogether.
 - The album dialog header shows a pill for each series the album belongs to,
   on the same wrapping row as the genre/region tags, after the regions.
   Clicking a pill activates the series facet, adding `serie:"<name>"` to the
@@ -355,6 +357,15 @@ with no app entry behind it), closing replaces the entry with the underlying
 search list instead of leaving the app. Searches and filter changes started
 from inside the dialog close it for navigation but keep the dialog entry behind
 the new state, so Back reopens the album.
+
+The browser tab title follows the current view and appends `— Happy Trails` to
+every non-front-page title: the open album dialog shows
+`Album — Artist — Happy Trails`, a shared playlist detail shows
+`<name> — Happy Trails` (generic/personal playlists show
+`Playlist — Happy Trails`), Pins mode always shows `Pins — Happy Trails`, a
+search shows `<query> — Happy Trails`, and the front page/default listing stays
+`Happy Trails`. Closing the album dialog, clearing the search, or resetting
+with the brand updates the title immediately.
 
 Playlist details live at `/playlist/<key>`, where `<key>` is the URL-safe
 base64url form of the playlist id. Legacy

@@ -388,8 +388,9 @@ expression. `sourceLabel` is the trimmed text after a whitespace-preceded
 title (for example `CD02 1982` from `Radio Nova 25 Ans // CD02 1982`), or
 `null` when there is no such label. `discCoverKey` is an opaque key for the
 track's raw album source, used with `GET /api/albums/:key/cover?disc=…` to
-request that disc's cover; the raw source title and filesystem path are not
-returned. `genre` is the raw track genre tag;
+request that disc's cover; it is `null` when the index shows that the source
+shares the album folder/main cover, so the client does not request a duplicate
+cover. The raw source title and filesystem path are not returned. `genre` is the raw track genre tag;
 `genres` and `regions` split it on commas, slashes (`/`), and plus signs
 (`+`), then deduplicate the resulting labels into display names using the same
 genre/region classification as the album listing. `key` is the value from
@@ -444,9 +445,10 @@ album has no artwork, covers are not configured, or no cover can be resolved;
 
 With `?disc=<discCoverKey>`, returns only the cover file in that raw source's
 folder (from the track's `discCoverKey`). If that disc folder has no cover
-file, the endpoint returns `404` rather than falling back to the album cover,
-so the client can omit the disc thumbnail. An empty or invalid `disc` value
-returns `400`.
+file, or its cover file is identical to the album cover (same file or same
+bytes), the endpoint returns `404` rather than falling back to the album
+cover, so the client can omit the disc thumbnail. An empty or invalid `disc`
+value returns `400`.
 
 ## `GET /api/albums/:key/cover/original`
 

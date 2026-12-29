@@ -1892,6 +1892,11 @@ test('box-set root and per-disc artwork use the common parent folder', async () 
         { body: Buffer.from('root-cover'), contentType: 'image/jpeg' },
       ],
       [
+        // Same bytes as the root cover: its thumbnail must be omitted.
+        '/volume1/music/Box/CD1',
+        { body: Buffer.from('root-cover'), contentType: 'image/jpeg' },
+      ],
+      [
         '/volume1/music/Box/CD2',
         { body: Buffer.from('disc-2-cover'), contentType: 'image/jpeg' },
       ],
@@ -1945,6 +1950,7 @@ test('box-set root and per-disc artwork use the common parent folder', async () 
     assert.equal(discTwoOriginal.status, 200);
     assert.equal(await discTwoOriginal.text(), 'disc-2-cover');
 
+    // CD1 has a cover file, but it is identical to the album cover.
     const discOneCover = await fetch(
       `${base}/cover?disc=${encodeURIComponent(one.discCoverKey)}`,
     );
@@ -1973,6 +1979,78 @@ test('box-set root and per-disc artwork use the common parent folder', async () 
       download.headers.get('content-disposition') ?? '',
       /filename="Booklet\.pdf"/,
     );
+  } finally {
+    await closeFixture(fixture);
+  }
+});
+
+test('single-folder multi-disc albums omit disc cover keys', async () => {
+  const extraRows: AlbumRow[] = [
+    {
+      album: 'Single Folder',
+      artist: 'Folder Artist',
+      year: 2020,
+      track_count: 2,
+      duration: 240,
+      latest: '2024-01-01T00:00:00',
+      genres: 'Pop',
+      track_artists: ['Folder Artist'],
+      composers: [],
+      comments: [],
+      title_track: false,
+      cover_path: '/volume1/music/Single Folder/1-01.flac',
+    },
+  ];
+  const extraTracks = new Map<string, TrackRow[]>([
+    [
+      'Single Folder\u0000Folder Artist',
+      [
+        {
+          id: 9101,
+          title: 'Disc One',
+          artist: 'Folder Artist',
+          album_artist: 'Folder Artist',
+          composer: null,
+          source_album: 'Single Folder',
+          genre: 'Pop',
+          year: 2020,
+          track: 1,
+          disc: 1,
+          duration: 120,
+          bitrate: 320000,
+          frequency: 44100,
+          format: 'flac',
+          path: '/volume1/music/Single Folder/1-01.flac',
+        },
+        {
+          id: 9102,
+          title: 'Disc Two',
+          artist: 'Folder Artist',
+          album_artist: 'Folder Artist',
+          composer: null,
+          source_album: 'Single Folder',
+          genre: 'Pop',
+          year: 2020,
+          track: 1,
+          disc: 2,
+          duration: 120,
+          bitrate: 320000,
+          frequency: 44100,
+          format: 'flac',
+          path: '/volume1/music/Single Folder/2-01.flac',
+        },
+      ],
+    ],
+  ]);
+  const fixture = await runFixture({ extraRows, extraTracks });
+  try {
+    const album = await findAlbum(fixture.server.baseUrl, 'Single Folder');
+    const tracks = await json<TracksResponse>(
+      fixture.server.baseUrl,
+      `/api/albums/${encodeURIComponent(album.key)}/tracks`,
+    );
+    assert.equal(tracks.body.tracks.length, 2);
+    assert.ok(tracks.body.tracks.every((track) => track.discCoverKey === null));
   } finally {
     await closeFixture(fixture);
   }
@@ -2346,7 +2424,7 @@ test('album share pages expose Open Graph metadata', async () => {
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('cache-control'), 'no-cache');
   const html = await response.text();
-  assert.ok(html.includes('<title>Abbey Road — The Beatles</title>'));
+  assert.ok(html.includes('<title>Abbey Road — The Beatles — Happy Trails</title>'));
   assert.ok(html.includes('property="og:type" content="music.album"'));
   assert.ok(
     html.includes(
@@ -2375,7 +2453,7 @@ test('search share pages canonicalize parameters', async () => {
   const html = await response.text();
   assert.ok(
     html.includes(
-      '<title>Search: album:&quot;abbey road&quot; — Happy Trails</title>',
+      '<title>album:&quot;abbey road&quot; — Happy Trails</title>',
     ),
   );
 
@@ -2392,7 +2470,7 @@ test('shared playlist share pages use the resolved name', async () => {
   const response = await fetch(`${main.server.baseUrl}/playlist/${key}`);
   assert.equal(response.status, 200);
   const html = await response.text();
-  assert.ok(html.includes('<title>Boogie Nite — Playlist</title>'));
+  assert.ok(html.includes('<title>Boogie Nite — Happy Trails</title>'));
   assert.ok(html.includes('property="og:type" content="music.playlist"'));
   assert.ok(
     html.includes(
@@ -2467,7 +2545,7 @@ test('album share pages stay generic while the library is not ready', async () =
     const response = await fetch(`${fixture.server.baseUrl}/album/${key}`);
     assert.equal(response.status, 200);
     const html = await response.text();
-    assert.ok(html.includes('<title>Happy Trails</title>'));
+    assert.ok(html.includes('<title>Album — Happy Trails</title>'));
     assert.ok(html.includes('property="og:url"'));
     assert.ok(html.includes('/share-default.png'));
   } finally {

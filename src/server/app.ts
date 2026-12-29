@@ -209,7 +209,11 @@ export interface AppDependencies {
   covers: Pick<typeof covers, 'getCover'>;
   artwork: Pick<
     typeof artwork,
-    'listArtworks' | 'openArtwork' | 'openOriginalCover'
+    | 'listArtworks'
+    | 'openArtwork'
+    | 'openOriginalCover'
+    | 'originalCoverFile'
+    | 'coverFilesEqual'
   >;
   userSessions: Pick<
     typeof userSessions,
@@ -422,6 +426,13 @@ function rejectDsmSession(
   );
 }
 
+function withPageTitleBrand(title: string): string {
+  if (title === 'Happy Trails' || title.endsWith(' — Happy Trails')) {
+    return title;
+  }
+  return `${title} — Happy Trails`;
+}
+
 function playErrorPage(
   title: string,
   message: string,
@@ -436,7 +447,7 @@ function playErrorPage(
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
-<title>${escapeHtml(title)}</title>
+<title>${escapeHtml(withPageTitleBrand(title))}</title>
 <style>
   :root { color-scheme: light dark; }
   body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #f5f4f0; color: #1d1c19; font-family: ui-sans-serif, system-ui, sans-serif; }
@@ -1002,6 +1013,82 @@ export function createApp(
         res.status(404).end();
         return;
       }
+      let discCoverFile: string | null = null;
+      try {
+        discCoverFile = await dependencies.artwork.originalCoverFile(
+          discCoverPath,
+        );
+      } catch (error) {
+        console.error('[cover] could not find disc cover:', error);
+      }
+      if (!discCoverFile) {
+        res.setHeader('Cache-Control', 'private, max-age=300');
+        res.status(404).end();
+        return;
+      }
+
+      // Hide a disc cover that is the same as the album cover. This keeps
+      // box sets whose discs reuse the main artwork free of duplicate
+      // thumbnails, while still showing genuinely distinct disc covers.
+      const albumCoverPath = dependencies.library.coverPathFor(
+        decoded.album,
+        decoded.artist,
+      );
+      if (albumCoverPath) {
+        const albumFolder =
+          dependencies.library.albumFolderFor(decoded.album, decoded.artist) ??
+          parentFolderPath(albumCoverPath);
+        const trackFolder = parentFolderPath(albumCoverPath);
+        let rootCoverFile: string | null = null;
+        if (albumFolder && trackFolder && albumFolder !== trackFolder) {
+          const probe = artworkFolderProbe(albumFolder);
+          if (probe) {
+            try {
+              rootCoverFile =
+                await dependencies.artwork.originalCoverFile(probe);
+            } catch {
+              rootCoverFile = null;
+            }
+          }
+        }
+        let sameAsMain = false;
+        if (rootCoverFile) {
+          sameAsMain = await dependencies.artwork.coverFilesEqual(
+            rootCoverFile,
+            discCoverFile,
+          );
+        } else {
+          const representativeFolder = trackFolder;
+          const discFolder = parentFolderPath(discCoverPath);
+          if (
+            representativeFolder &&
+            discFolder &&
+            representativeFolder.replaceAll('\\', '/').replace(/\/+$/, '') ===
+              discFolder.replaceAll('\\', '/').replace(/\/+$/, '')
+          ) {
+            sameAsMain = true;
+          } else {
+            try {
+              const representativeCoverFile =
+                await dependencies.artwork.originalCoverFile(albumCoverPath);
+              if (representativeCoverFile) {
+                sameAsMain = await dependencies.artwork.coverFilesEqual(
+                  representativeCoverFile,
+                  discCoverFile,
+                );
+              }
+            } catch {
+              sameAsMain = false;
+            }
+          }
+        }
+        if (sameAsMain) {
+          res.setHeader('Cache-Control', 'private, max-age=300');
+          res.status(404).end();
+          return;
+        }
+      }
+
       let discFile;
       try {
         discFile = await dependencies.artwork.openOriginalCover(discCoverPath);
@@ -1299,6 +1386,40 @@ export function createApp(
       }
     }
 
+    const albumCoverPath = dependencies.library.coverPathFor(
+      decoded.album,
+      decoded.artist,
+    );
+    const albumFolder =
+      dependencies.library.albumFolderFor(decoded.album, decoded.artist) ??
+      (albumCoverPath ? parentFolderPath(albumCoverPath) : null);
+    const normalizeFolder = (value: string | null): string | null => {
+      if (!value) return null;
+      const normalized = value.trim().replaceAll('\\', '/').replace(/\/+$/, '');
+      return normalized.length > 0 ? normalized : null;
+    };
+    const normalizedAlbumFolder = normalizeFolder(albumFolder);
+    const pathDuplicateCache = new Map<string, boolean>();
+    const discCoverKeyFor = (sourceAlbum: string | null): string | null => {
+      const sourceKey = albumSourceKey(sourceAlbum ?? '(Unknown Album)');
+      let duplicate = pathDuplicateCache.get(sourceKey);
+      if (duplicate === undefined) {
+        const sourcePath = dependencies.library.discCoverPathFor(
+          decoded.album,
+          decoded.artist,
+          sourceKey,
+        );
+        const sourceFolder = normalizeFolder(
+          sourcePath ? parentFolderPath(sourcePath) : null,
+        );
+        duplicate =
+          normalizedAlbumFolder !== null &&
+          sourceFolder === normalizedAlbumFolder;
+        pathDuplicateCache.set(sourceKey, duplicate);
+      }
+      return duplicate ? null : sourceKey;
+    };
+
     const body: TracksResponse = {
       album: decoded.album,
       artist: decoded.artist,
@@ -1313,9 +1434,7 @@ export function createApp(
           composer: row.composer,
           composers: parseComposers(row.composer),
           matches: matches[index] ?? false,
-          discCoverKey: albumSourceKey(
-            row.source_album ?? '(Unknown Album)',
-          ),
+          discCoverKey: discCoverKeyFor(row.source_album),
           genre: row.genre,
           genres: [...new Set(tags.genres)],
           regions: [...new Set(tags.regions)],
@@ -1741,9 +1860,14 @@ export function createApp(
     const query = (stringParam(req.query.q) ?? '')
       .trim()
       .slice(0, MAX_SEARCH_LENGTH);
+    const pinsView = stringParam(req.query.view) === 'pins';
     const params = new URL(req.originalUrl, 'http://localhost').searchParams;
     sendSharePage(res, {
-      title: query ? `Search: ${query} — Happy Trails` : 'Happy Trails',
+      title: pinsView
+        ? 'Pins — Happy Trails'
+        : query
+          ? withPageTitleBrand(query)
+          : 'Happy Trails',
       description: query
         ? 'Matching albums, tracks, and artists in the Happy Trails music library.'
         : siteDescription,
@@ -1777,7 +1901,7 @@ export function createApp(
     // Until the index is ready, keep the link usable with generic metadata.
     if (!dependencies.library.status().ready) {
       sendSharePage(res, {
-        title: 'Happy Trails',
+        title: 'Album — Happy Trails',
         description: siteDescription,
         canonicalUrl,
         type: 'website',
@@ -1798,7 +1922,7 @@ export function createApp(
     );
     const hasCover = coverPath !== null && coverPath.length > 0;
     sendSharePage(res, {
-      title: `${album.album} — ${album.artist}`,
+      title: withPageTitleBrand(`${album.album} — ${album.artist}`),
       description: albumShareDescription(album),
       canonicalUrl,
       type: 'music.album',
@@ -1854,7 +1978,7 @@ export function createApp(
     }
 
     sendSharePage(res, {
-      title: `${playlist.name} — Playlist`,
+      title: withPageTitleBrand(playlist.name),
       description: 'A shared playlist in the Happy Trails music library.',
       canonicalUrl,
       type: 'music.playlist',

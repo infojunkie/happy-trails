@@ -2718,6 +2718,54 @@ interface SyncUrlOptions {
   album?: AlbumSummary | null;
 }
 
+function withPageTitleBrand(title: string): string {
+  if (title === 'Happy Trails' || title.endsWith(' — Happy Trails')) {
+    return title;
+  }
+  return `${title} — Happy Trails`;
+}
+
+function pageTitle(): string {
+  if (currentAlbum) {
+    return withPageTitleBrand(
+      `${currentAlbum.album} — ${currentAlbum.artist}`,
+    );
+  }
+  if (state.searchMode === 'pins') {
+    return 'Pins — Happy Trails';
+  }
+  if (state.searchMode === 'playlists' && state.selectedPlaylistId !== null) {
+    const playlist = state.selectedPlaylist;
+    return playlist?.library === 'shared'
+      ? withPageTitleBrand(playlist.name)
+      : 'Playlist — Happy Trails';
+  }
+  const query = state.q.trim();
+  return query ? withPageTitleBrand(query) : 'Happy Trails';
+}
+
+function updateDocumentTitle(): void {
+  const title = pageTitle();
+  if (document.title !== title) document.title = title;
+}
+
+/**
+ * Chromium can restore a stale browser tab title from the session-history
+ * entry during a same-document traversal, while `document.title` keeps the
+ * value we set before calling `history.back()`. Assigning the same string to
+ * `document.title` is a no-op in Blink, so replace the <title> text to force
+ * the browser tab title to refresh from the current page title.
+ */
+function syncDocumentTitleAfterTraversal(): void {
+  const title = pageTitle();
+  const titleElement = document.querySelector('title');
+  if (document.title !== title) {
+    document.title = title;
+    return;
+  }
+  if (titleElement !== null) titleElement.textContent = title;
+}
+
 function syncUrl(options: SyncUrlOptions = {}): void {
   const url = buildFilterUrl();
   let nextState: unknown = history.state;
@@ -2731,14 +2779,19 @@ function syncUrl(options: SyncUrlOptions = {}): void {
     history.replaceState(nextState, '', url);
   }
   lastSyncedUrl = currentUrl();
+  updateDocumentTitle();
 }
 
 /** Record a search/filter/sort state without changing the open album modal. */
 function pushFilterState(): boolean {
   const url = buildFilterUrl();
-  if (url === currentUrl() && albumFromHistoryState() === null) return false;
+  if (url === currentUrl() && albumFromHistoryState() === null) {
+    updateDocumentTitle();
+    return false;
+  }
   history.pushState(null, '', url);
   lastSyncedUrl = currentUrl();
+  updateDocumentTitle();
   return true;
 }
 
@@ -2776,6 +2829,7 @@ function handlePopState(): void {
     window.scrollTo({ top: 0 });
     void loadResults(true);
   }
+  syncDocumentTitleAfterTraversal();
 }
 
 async function loadLibrary(): Promise<void> {
@@ -4077,6 +4131,7 @@ async function loadPlaylistTracks(
       ? response.tracks
       : [...state.playlistTracks, ...response.tracks];
     renderPlaylistDetail();
+    updateDocumentTitle();
     hideError();
     return null;
   } catch (error) {
@@ -4088,6 +4143,7 @@ async function loadPlaylistTracks(
         state.playlistTracks = [];
         state.playlistTotal = 0;
         renderPlaylists();
+        updateDocumentTitle();
       }
     }
     return null;
@@ -4827,7 +4883,16 @@ function artistNodes(
 function closeDialogWithoutHistory(): void {
   if (!dialog.open) return;
   currentAlbum = null;
+  updateDocumentTitle();
   suppressDialogCloseHistory = true;
+  dialog.close();
+}
+
+/** Dismiss the album dialog from a UI gesture and restore the page title. */
+function dismissAlbumDialog(): void {
+  if (!dialog.open) return;
+  currentAlbum = null;
+  updateDocumentTitle();
   dialog.close();
 }
 
@@ -5652,6 +5717,7 @@ async function openAlbum(
   options: { recordHistory?: boolean; query?: string } = {},
 ): Promise<void> {
   currentAlbum = album;
+  updateDocumentTitle();
   if (options.recordHistory !== false) {
     syncUrl({ push: true, album });
   }
@@ -5755,7 +5821,7 @@ function renderDialog(
     },
     '×',
   );
-  closeButton.addEventListener('click', () => dialog.close());
+  closeButton.addEventListener('click', dismissAlbumDialog);
 
   const metaText = albumMeta(album);
   const addedText = album.latest
@@ -5888,7 +5954,7 @@ function renderDialog(
     );
     playLink.addEventListener('click', (event) => {
       handlePlayLink(event, () => {
-        dialog.close();
+        dismissAlbumDialog();
         return playAlbumNatively(album, playQuery);
       });
     });
@@ -6897,13 +6963,14 @@ function bindEvents(): void {
   });
 
   dialog.addEventListener('click', (event) => {
-    if (event.target === dialog) dialog.close();
+    if (event.target === dialog) dismissAlbumDialog();
   });
   dialog.addEventListener('close', () => {
     // Resume the full-screen Cover Flow slideshow paused by openCoverflowAlbum.
     ensureCoverflowSlideTimer();
     dialogSequence += 1;
     currentAlbum = null;
+    updateDocumentTitle();
     if (suppressDialogCloseHistory) {
       suppressDialogCloseHistory = false;
       return;

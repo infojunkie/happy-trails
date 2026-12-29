@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { AlbumPdf } from '../shared/types.js';
 import { config } from './config.js';
 import { DsmClient, type FileStream } from './dsm.js';
@@ -119,6 +120,11 @@ interface OriginalCoverEntry {
   expiresAt: number;
 }
 
+interface CoverDigestEntry {
+  digest: string;
+  expiresAt: number;
+}
+
 /**
  * Lists and streams the PDF booklets in an album folder through the optional
  * Synology service account. The folder listing is cached briefly so opening
@@ -129,6 +135,7 @@ export class ArtworkService {
   private readonly pdfLists = new Map<string, PdfListEntry>();
   private readonly pendingLists = new Map<string, Promise<AlbumPdf[]>>();
   private readonly originalCovers = new Map<string, OriginalCoverEntry>();
+  private readonly coverDigests = new Map<string, CoverDigestEntry>();
   private lastErrorLog = 0;
 
   constructor(dsmOverride?: DsmClient | null) {
@@ -219,6 +226,80 @@ export class ArtworkService {
       this.originalCovers.delete(folder);
       this.logError(error);
       throw error;
+    }
+  }
+
+  /**
+   * Resolve the FileStation path of the cover file in a folder without opening
+   * it. Used to compare a disc cover with the album's root cover.
+   */
+  async originalCoverFile(filePath: string): Promise<string | null> {
+    const dsm = this.dsm;
+    if (!dsm) return null;
+    const folder = albumFolderPathFor(filePath);
+    if (!folder) return null;
+    return this.findOriginalCover(dsm, folder);
+  }
+
+  /** Whether two FileStation image files have identical contents. */
+  async coverFilesEqual(left: string, right: string): Promise<boolean> {
+    if (left === right) return true;
+    const [leftDigest, rightDigest] = await Promise.all([
+      this.coverDigest(left),
+      this.coverDigest(right),
+    ]);
+    return (
+      leftDigest !== null &&
+      rightDigest !== null &&
+      leftDigest === rightDigest
+    );
+  }
+
+  private async coverDigest(filePath: string): Promise<string | null> {
+    const dsm = this.dsm;
+    if (!dsm) return null;
+    const now = Date.now();
+    const cached = this.coverDigests.get(filePath);
+    if (cached && cached.expiresAt > now) {
+      this.coverDigests.delete(filePath);
+      this.coverDigests.set(filePath, cached);
+      return cached.digest;
+    }
+    this.coverDigests.delete(filePath);
+
+    let file;
+    try {
+      file = await dsm.openFile(filePath, undefined, {
+        accept: 'image/*',
+        contentTypes: ['image/jpeg', 'image/png', 'image/webp'],
+      });
+    } catch (error) {
+      this.logError(error);
+      return null;
+    }
+    if (!file) return null;
+
+    try {
+      const hash = createHash('sha256');
+      for await (const chunk of file.stream) {
+        hash.update(chunk as Buffer);
+      }
+      const digest = hash.digest('hex');
+      this.coverDigests.delete(filePath);
+      this.coverDigests.set(filePath, {
+        digest,
+        expiresAt: now + AVAILABLE_TTL_MS,
+      });
+      while (this.coverDigests.size > MAX_CACHE_ENTRIES) {
+        const oldest = this.coverDigests.keys().next().value;
+        if (oldest === undefined) break;
+        this.coverDigests.delete(oldest);
+      }
+      return digest;
+    } catch (error) {
+      file.stream.destroy();
+      this.logError(error);
+      return null;
     }
   }
 
