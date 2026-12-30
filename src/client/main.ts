@@ -1,6 +1,6 @@
 import '@northstarxyzz/coverflow/style.css';
 import 'leaflet/dist/leaflet.css';
-import { Coverflow, type CoverflowItem } from '@northstarxyzz/coverflow';
+import { Coverflow, type CoverflowItem, type CoverflowOptions } from '@northstarxyzz/coverflow';
 import { unsupportedFormatBadge } from './badges.js';
 import { createCover, hashString } from './cover.js';
 import { openCoverLightbox } from './lightbox.js';
@@ -67,6 +67,12 @@ import {
 import { shareLink, type ShareOutcome } from './share.js';
 import { buildTrackSections, sectionCoverKey } from './trackSections.js';
 import { loadPages } from './pageLoader.js';
+import { appendUniqueAlbums, uniqueAlbums } from './albumPages.js';
+import {
+  applyCoverflowItems,
+  isDuplicateCoverIdError,
+  uniqueCoverflowItems,
+} from './coverflowItems.js';
 import {
   buildFacetGroups,
   buildFacetQuery,
@@ -256,6 +262,8 @@ const state: State = {
 
 /** Live Cover Flow instance, or null when the grid is active. */
 let coverflow: Coverflow | null = null;
+/** IDs currently accepted by the live Cover Flow instance. */
+let coverflowIds: string[] = [];
 /** Live world map instance, or null before the map view is opened. */
 let albumMap: AlbumMapHandle | null = null;
 let albumMapLoading = false;
@@ -263,6 +271,10 @@ let albumMapLoading = false;
 let mapNeedsFit = true;
 /** True while an album page request is in flight. */
 let albumsLoading = false;
+/** Raw number of album rows consumed by pagination, including duplicates. */
+let albumPageOffset = 0;
+/** True after the server returns an empty page before its total is reached. */
+let albumPagesExhausted = false;
 
 const searchInput = $<HTMLInputElement>('#search');
 const searchTrigger = $<HTMLInputElement>('#search-trigger');
@@ -1603,6 +1615,7 @@ async function reloadLibrary(): Promise<void> {
       state.pinTotal = response.allTotal ?? response.pins.length;
       pinsLoadedAt = Date.now();
     } else {
+      let albumRawLoaded = 0;
       const loaded = await loadPages<AlbumSummary>(
         async (offset, limit) => {
           const response = await api.albums(
@@ -1616,6 +1629,7 @@ async function reloadLibrary(): Promise<void> {
             },
             controller.signal,
           );
+          albumRawLoaded = offset + response.albums.length;
           fallback = response.fallback ?? null;
           return {
             items: response.albums,
@@ -1626,8 +1640,10 @@ async function reloadLibrary(): Promise<void> {
         { pageSize, target: state.albums.length, signal: controller.signal },
       );
       if (controller.signal.aborted) return;
-      state.albums = loaded.items;
+      state.albums = uniqueAlbums(loaded.items);
       state.total = loaded.total;
+      albumPageOffset = albumRawLoaded;
+      albumPagesExhausted = loaded.items.length === 0;
       dataVersion = loaded.version;
     }
 
@@ -1662,6 +1678,7 @@ async function reloadLibrary(): Promise<void> {
 
     closeDialogForReload();
     trackCache.clear();
+    hideError();
     renderFacets();
     renderRegions();
     renderSeries();
@@ -1669,7 +1686,6 @@ async function reloadLibrary(): Promise<void> {
     renderSearchMode();
     albumGrid.removeAttribute('aria-busy');
     trackList.removeAttribute('aria-busy');
-    hideError();
     window.scrollTo({ top: scrollY });
     void pollStatus();
   } catch (error) {
@@ -2917,6 +2933,15 @@ function renderStats(status: StatusResponse): void {
 /* Albums                                                              */
 /* ------------------------------------------------------------------ */
 
+/** Whether another album page is worth requesting. */
+function albumHasMore(): boolean {
+  return (
+    state.albums.length > 0 &&
+    !albumPagesExhausted &&
+    albumPageOffset < state.total
+  );
+}
+
 async function loadAlbums(reset: boolean): Promise<number | null> {
   albumAbort?.abort();
   const controller = new AbortController();
@@ -2937,6 +2962,7 @@ async function loadAlbums(reset: boolean): Promise<number | null> {
   }
   setSummary(reset ? 'Loading…' : `Loading more of ${formatCount(state.total)}…`);
   loadMoreButton.disabled = true;
+  const offset = reset ? 0 : albumPageOffset;
 
   try {
     const response = await api.albums(
@@ -2945,7 +2971,7 @@ async function loadAlbums(reset: boolean): Promise<number | null> {
         sort: state.sort,
         order: state.order,
         seed: state.seed,
-        offset: reset ? 0 : state.albums.length,
+        offset,
         limit: state.pageSize,
       },
       controller.signal,
@@ -2955,8 +2981,10 @@ async function loadAlbums(reset: boolean): Promise<number | null> {
     state.total = response.total;
     state.fallback = response.fallback ?? null;
     state.albums = reset
-      ? response.albums
-      : [...state.albums, ...response.albums];
+      ? uniqueAlbums(response.albums)
+      : appendUniqueAlbums(state.albums, response.albums);
+    albumPageOffset = offset + response.albums.length;
+    albumPagesExhausted = response.albums.length === 0;
     state.libraryReady = true;
     if (
       state.serverVersion === null ||
@@ -2964,8 +2992,8 @@ async function loadAlbums(reset: boolean): Promise<number | null> {
     ) {
       state.serverVersion = response.libraryVersion;
     }
-    renderAlbums();
     hideError();
+    renderAlbums();
     updateRefreshControl();
     return response.libraryVersion;
   } catch (error) {
@@ -2976,6 +3004,8 @@ async function loadAlbums(reset: boolean): Promise<number | null> {
     if (reset) {
       state.albums = [];
       state.total = 0;
+      albumPageOffset = 0;
+      albumPagesExhausted = false;
       renderAlbums();
       // An API failure is not the same thing as an empty result set.
       emptyState.hidden = true;
@@ -3355,15 +3385,14 @@ function ensureCoverflowSlideTimer(): void {
 }
 
 function maybePrefetchCoverflow(): void {
-  if (
-    !canRunCoverflowSlideshow() ||
-    albumsLoading ||
-    state.albums.length >= state.total
-  ) {
+  if (!canRunCoverflowSlideshow() || albumsLoading || !albumHasMore()) {
     return;
   }
-  const index = coverflow?.state.selectedIndex ?? 0;
-  if (index >= state.albums.length - COVERFLOW_PREFETCH_AHEAD) {
+  const flow = coverflow;
+  if (!flow) return;
+  const index = flow.state.selectedIndex;
+  const count = flow.state.itemCount;
+  if (count > 0 && index >= count - COVERFLOW_PREFETCH_AHEAD) {
     void loadAlbums(false);
   }
 }
@@ -3378,9 +3407,13 @@ async function advanceCoverflowSlide(): Promise<void> {
 
   const flow = coverflow;
   const index = flow.state.selectedIndex;
-  if (index < 0) return;
+  if (index < 0) {
+    scheduleCoverflowSlide();
+    return;
+  }
+  const count = flow.state.itemCount;
 
-  if (index + 1 < state.albums.length) {
+  if (index + 1 < count) {
     flow.next();
     maybePrefetchCoverflow();
     scheduleCoverflowSlide();
@@ -3388,13 +3421,13 @@ async function advanceCoverflowSlide(): Promise<void> {
   }
 
   // At the end of the loaded pages: fetch the next page, then advance.
-  if (state.albums.length < state.total) {
-    const before = state.albums.length;
+  if (albumHasMore()) {
+    const before = count;
     await loadAlbums(false);
     if (flow !== coverflow || !canRunCoverflowSlideshow()) return;
     if (
-      state.albums.length > before &&
-      flow.state.selectedIndex + 1 < state.albums.length
+      flow.state.itemCount > before &&
+      flow.state.selectedIndex + 1 < flow.state.itemCount
     ) {
       flow.next();
       maybePrefetchCoverflow();
@@ -3404,8 +3437,8 @@ async function advanceCoverflowSlide(): Promise<void> {
   }
 
   // The whole query has been traversed; loop back to the first album.
-  const first = state.albums[0];
-  if (first) flow.select(first.key, true);
+  const firstId = coverflowIds[0];
+  if (firstId) flow.select(firstId, true);
   scheduleCoverflowSlide();
 }
 
@@ -3447,7 +3480,7 @@ function setCoverflowExpanded(value: boolean): void {
  */
 function refreshCoverflowCardSize(): void {
   if (!coverflow) return;
-  const selectedKey = state.albums[coverflow.state.selectedIndex]?.key;
+  const selectedKey = coverflow.state.selectedId ?? undefined;
   disposeCoverflow();
   renderCoverflow(selectedKey);
 }
@@ -3549,6 +3582,7 @@ function renderCoverflowCaption(album: AlbumSummary | undefined): void {
 function disposeCoverflow(): void {
   coverflow?.dispose();
   coverflow = null;
+  coverflowIds = [];
   coverflowEl.replaceChildren();
   coverflowEl.removeAttribute('aria-busy');
   renderCoverflowCaption(undefined);
@@ -3577,24 +3611,17 @@ function renderAlbumSkeletons(count = SKELETON_COUNT): void {
   renderSkeletons(count);
 }
 
-function renderCoverflow(selectedKey?: string): void {
-  coverflowEl.removeAttribute('aria-busy');
-  if (state.albums.length === 0) {
-    disposeCoverflow();
-    stopCoverflowSlideshow();
-    return;
-  }
+function selectedCoverflowAlbum(): AlbumSummary | undefined {
+  const selectedId = coverflow?.state.selectedId;
+  if (!selectedId) return undefined;
+  return state.albums.find((album) => album.key === selectedId);
+}
 
-  const items = coverflowItems();
-  if (coverflow) {
-    coverflow.setItems(items);
-    renderCoverflowCaption(state.albums[coverflow.state.selectedIndex]);
-    ensureCoverflowSlideTimer();
-    return;
-  }
-
-  coverflowEl.replaceChildren();
-  coverflow = new Coverflow(coverflowEl, {
+function coverflowOptions(
+  items: readonly CoverflowItem[],
+  selectedKey?: string,
+): CoverflowOptions {
+  return {
     items,
     ...(selectedKey ? { selectedId: selectedKey } : {}),
     label: 'Album covers',
@@ -3615,16 +3642,67 @@ function renderCoverflow(selectedKey?: string): void {
       const album = state.albums.find((candidate) => candidate.key === item.id);
       if (album) openCoverflowAlbum(album);
     },
-  });
-  renderCoverflowCaption(state.albums[coverflow.state.selectedIndex]);
+  };
+}
+
+function reportCoverflowError(error: unknown): void {
+  showError(describe(error));
+}
+
+function renderCoverflow(selectedKey?: string): void {
+  coverflowEl.removeAttribute('aria-busy');
+  if (state.albums.length === 0) {
+    disposeCoverflow();
+    stopCoverflowSlideshow();
+    return;
+  }
+
+  const items = coverflowItems();
+  if (coverflow) {
+    const applied = applyCoverflowItems(
+      coverflow,
+      items,
+      reportCoverflowError,
+    );
+    if (applied !== null) {
+      coverflowIds = applied.map((item) => item.id);
+    }
+    renderCoverflowCaption(selectedCoverflowAlbum());
+    ensureCoverflowSlideTimer();
+    return;
+  }
+
+  coverflowEl.replaceChildren();
+  let accepted: CoverflowItem[] = items;
+  try {
+    coverflow = new Coverflow(
+      coverflowEl,
+      coverflowOptions(items, selectedKey),
+    );
+  } catch (error) {
+    if (!isDuplicateCoverIdError(error)) reportCoverflowError(error);
+    const unique = uniqueCoverflowItems(items);
+    coverflowEl.replaceChildren();
+    try {
+      coverflow = new Coverflow(
+        coverflowEl,
+        coverflowOptions(unique, selectedKey),
+      );
+      accepted = unique;
+    } catch {
+      coverflow = null;
+      return;
+    }
+  }
+  coverflowIds = accepted.map((item) => item.id);
+  renderCoverflowCaption(selectedCoverflowAlbum());
   ensureCoverflowSlideTimer();
 }
 
 function renderAlbums(): void {
   if (state.searchMode === 'albums' && state.albumView === 'map') {
     emptyState.hidden = state.albums.length > 0;
-    loadMoreButton.hidden =
-      state.albums.length === 0 || state.albums.length >= state.total;
+    loadMoreButton.hidden = !albumHasMore();
     updateSummary();
     renderActiveFilters();
     if (albumMap) {
@@ -3643,8 +3721,7 @@ function renderAlbums(): void {
     albumGrid.replaceChildren(...state.albums.map(renderAlbumCard));
   }
   emptyState.hidden = state.albums.length > 0;
-  loadMoreButton.hidden =
-    state.albums.length === 0 || state.albums.length >= state.total;
+  loadMoreButton.hidden = !albumHasMore();
   updateSummary();
   renderActiveFilters();
 }

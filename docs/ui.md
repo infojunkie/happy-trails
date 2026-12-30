@@ -121,7 +121,10 @@ Screenshots (desktop and mobile) are shown alongside the main features in the
   or 57% of the height). Its **Full screen** button starts an automatic
   slideshow: each album stays for `COVERFLOW_INTERVAL_MS`, later result pages
   load before the current album ends, and the query loops back to the first
-  album after the last. Opening an
+  album after the last. Album pages are merged by key so overlapping pages
+  never produce duplicate cover IDs; repeated IDs are dropped silently as
+  normal pagination drift, while genuinely invalid items are reported in the
+  header banner and skipped so the slideshow continues. Opening an
   album pauses the slideshow; closing the dialog resumes it. Exiting
   full-screen stops it. The choice is remembered in
   `localStorage` (`happy-trails.album-view`) and recorded in the URL as

@@ -170,6 +170,117 @@ test('full-screen slideshow advances, loads later pages, and loops', async ({
   expect(observed.looped).toBe(true);
 });
 
+test('overlapping album pages keep unique covers and continue the slideshow', async ({
+  page,
+}) => {
+  test.setTimeout(45_000);
+  await shortSlideshow(page, { intervalMs: 200, pageSize: 3 });
+  const pages = new Map<number, Array<Record<string, unknown>>>();
+  await page.route('**/api/albums?*', async (route) => {
+    const url = new URL(route.request().url());
+    const offset = Number(url.searchParams.get('offset') ?? '0');
+    const limit = Number(url.searchParams.get('limit') ?? '60');
+    const response = await route.fetch();
+    const json = (await response.json()) as {
+      albums: Array<Record<string, unknown>>;
+    };
+    const previous = pages.get(offset - limit);
+    const lastPrevious = previous?.[previous.length - 1];
+    if (offset > 0 && lastPrevious && json.albums.length > 0) {
+      json.albums = [
+        lastPrevious,
+        ...json.albums.slice(0, Math.max(0, json.albums.length - 1)),
+      ];
+    }
+    pages.set(offset, json.albums);
+    await route.fulfill({ response, json });
+  });
+
+  await page.goto('/');
+  await expect(page.locator('#album-grid .album-card').first()).toBeVisible();
+  await page.locator('#view-switch button[data-view="coverflow"]').click();
+  await expect(page.locator('.cf-root')).toBeVisible();
+  await expect(page.locator('#error-banner')).toBeHidden();
+
+  // Load more returns a page that repeats the previous page's last album.
+  await page.locator('#load-more').click();
+  await expect(page.locator('#error-banner')).toBeHidden();
+  await expect(page.locator('.cf-sr-only')).toContainText('of 5');
+
+  await page.locator('#coverflow-fullscreen').click();
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const wrap = document.querySelector('.album-coverflow-wrap');
+        return (
+          document.fullscreenElement === wrap ||
+          wrap?.classList.contains('is-expanded') === true
+        );
+      }),
+    )
+    .toBe(true);
+  // The slideshow prefetches later overlapping pages and keeps advancing.
+  await expect
+    .poll(
+      async () => {
+        const text = (await page.locator('.cf-sr-only').textContent()) ?? '';
+        const match = /of (\d+)$/.exec(text);
+        return Number(match?.[1] ?? 0);
+      },
+      { timeout: 10_000 },
+    )
+    .toBeGreaterThan(5);
+  await expect(page.locator('#error-banner')).toBeHidden();
+
+  // Dedupe leaves fewer unique albums than the server total. Pagination still
+  // exhausts normally instead of retrying forever, and the slideshow loops.
+  await expect(page.locator('#load-more')).toBeHidden({ timeout: 10_000 });
+  const lastTitle = (await captionTitle(page).textContent()) ?? '';
+  await expect
+    .poll(async () => (await captionTitle(page).textContent()) ?? '', {
+      timeout: 10_000,
+    })
+    .not.toBe(lastTitle);
+  await expect(page.locator('#error-banner')).toBeHidden();
+});
+
+test('an invalid cover item reports an error without stopping the slideshow', async ({
+  page,
+}) => {
+  test.setTimeout(45_000);
+  await shortSlideshow(page, { intervalMs: 200, pageSize: 3 });
+  let mutated = false;
+  await page.route('**/api/albums?*', async (route) => {
+    const url = new URL(route.request().url());
+    const offset = Number(url.searchParams.get('offset') ?? '0');
+    const response = await route.fetch();
+    const json = (await response.json()) as {
+      albums: Array<Record<string, unknown>>;
+    };
+    if (offset > 0 && !mutated) {
+      // Keep the first page valid, then force a validation error on page two.
+      mutated = true;
+      json.albums = json.albums.map((album, index) =>
+        index === 0 ? { ...album, album: '' } : album,
+      );
+    }
+    await route.fulfill({ response, json });
+  });
+
+  await page.goto('/');
+  await expect(page.locator('#album-grid .album-card').first()).toBeVisible();
+  await openFullscreenCoverflow(page);
+  const initialTitle = (await captionTitle(page).textContent()) ?? '';
+
+  await expect
+    .poll(async () => (await captionTitle(page).textContent()) ?? '', {
+      timeout: 10_000,
+    })
+    .not.toBe(initialTitle);
+  await expect(page.locator('#error-banner')).toBeVisible();
+  await expect(page.locator('.cf-root')).toBeVisible();
+});
+
 test('a dialog pauses the slideshow and exiting full screen stops it', async ({
   page,
 }) => {
