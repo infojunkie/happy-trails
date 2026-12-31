@@ -25,7 +25,7 @@ playback, and Play all result sources). Stage 4 (polish and hardening) remains.
 | Deleting the playing item | Advance to the next queue item; stop if the queue becomes empty. |
 | Persistence | Restore the queue/current item/position after a reload, paused. |
 | Crossfade | Not implemented. Use an instant switch between two preloaded `<audio>` elements. |
-| Screen wake lock | Automatic while playing, gated by `SCREEN_WAKE_LOCK_ENABLED`; released on pause/end/error/hide and re-acquired when visible. Best-effort. |
+| Screen wake lock | Shared automatically by the native player while playing and full-screen animated Cover Flow, gated by `SCREEN_WAKE_LOCK_ENABLED`; released on pause/end/error/hide and re-acquired when visible while any consumer still holds it. Best-effort. |
 | Audio Station fallback | Retained as an optional handoff, gated by `AUDIO_STATION_LINK_ENABLED` (default `false`) and the existing frontend target. |
 | Unsupported formats | WMA is ignored for native playback. No transcoding or special-case detection; the generic error state can offer the Audio Station fallback. |
 
@@ -148,7 +148,7 @@ Responses use `Cache-Control: private, max-age=3600` and
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `AUDIO_STATION_LINK_ENABLED` | `false` | Enables Audio Station handoff links (modifier/middle-click Play, dialog/error links, and `/play` routes). Requires a resolved frontend target (`DSM_FRONTEND_URL` or `DSM_URL`). The legacy `AUDIO_STATION_FALLBACK_ENABLED` name is accepted when this variable is unset. |
-| `SCREEN_WAKE_LOCK_ENABLED` | `true` | Holds a screen wake lock while the player is playing. Best-effort: only while the page is visible, and browsers may deny or release the lock. |
+| `SCREEN_WAKE_LOCK_ENABLED` | `true` | Holds a shared screen wake lock while the player is playing or full-screen animated Cover Flow is active. Best-effort: only while the page is visible, and browsers may deny or release the lock. |
 
 In-app playback is always available when `DSM_URL` is configured; there is no
 separate native-playback feature flag.
@@ -262,7 +262,9 @@ Already included:
 - A screen wake lock while playing, gated by `SCREEN_WAKE_LOCK_ENABLED`. It is
   acquired when playback starts (including buffering), released on
   pause/end/error/clear/sign-out, and re-acquired when the page becomes visible
-  again. The browser may deny or release it (power saving, insecure context),
+  again. Full-screen Cover Flow holds the same shared, reference-counted lock
+  while active, so leaving one consumer never releases it while the other still
+  needs it. The browser may deny or release it (power saving, insecure context),
   and it cannot survive the user locking the phone or switching apps. It is a
   workaround for browsers refusing to start the next track while the page is
   hidden, not a substitute for a compliant foreground service.

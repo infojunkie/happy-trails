@@ -126,7 +126,9 @@ Screenshots (desktop and mobile) are shown alongside the main features in the
   normal pagination drift, while genuinely invalid items are reported in the
   header banner and skipped so the slideshow continues. Opening an
   album pauses the slideshow; closing the dialog resumes it. Exiting
-  full-screen stops it. The choice is remembered in
+  full-screen stops it. While full screen, the carousel holds the shared
+  screen wake lock (when `SCREEN_WAKE_LOCK_ENABLED` is true), independent of
+  the player's hold. The choice is remembered in
   `localStorage` (`happy-trails.album-view`) and recorded in the URL as
   `layout=coverflow` or `layout=map` (grid is the unparameterized default), so
   Back/Forward restore it; the switch is hidden in Tracks mode.

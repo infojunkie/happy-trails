@@ -1599,6 +1599,81 @@ test('the player holds a screen wake lock while playing', async ({ page }) => {
     .toBeGreaterThanOrEqual(1);
 });
 
+test('full-screen Cover Flow holds a screen wake lock while active', async ({
+  page,
+}) => {
+  await installWakeLockMock(page);
+  await page.goto('/');
+  await expect(page.locator('#album-grid .album-card').first()).toBeVisible();
+  await page.locator('#view-switch button[data-view="coverflow"]').click();
+  await expect(page.locator('.cf-root')).toBeVisible();
+  await page.locator('#coverflow-fullscreen').click();
+  await expect.poll(async () => (await wakeLockCalls(page)).requests).toBe(1);
+  expect((await wakeLockCalls(page)).lastType).toBe('screen');
+
+  await page.locator('#coverflow-fullscreen').click();
+  await expect
+    .poll(async () => (await wakeLockCalls(page)).releases)
+    .toBe(1);
+});
+
+test('the player and full-screen Cover Flow share one screen wake lock', async ({
+  page,
+}) => {
+  await installWakeLockMock(page);
+  await signIn(page);
+  await routeAudio(page);
+  await page.goto('/');
+  await expect(page.locator('#album-grid .album-card').first()).toBeVisible();
+  await albumCard(page, 'Abbey Road').first().locator('.album-play').click();
+  await expectPlaying(page);
+  await expect.poll(async () => (await wakeLockCalls(page)).requests).toBe(1);
+
+  const fullscreen = () =>
+    page.evaluate(() => {
+      const wrap = document.querySelector('.album-coverflow-wrap');
+      return (
+        document.fullscreenElement === wrap ||
+        wrap?.classList.contains('is-expanded') === true
+      );
+    });
+
+  await page.locator('#view-switch button[data-view="coverflow"]').click();
+  await expect(page.locator('.cf-root')).toBeVisible();
+  await page.locator('#coverflow-fullscreen').click();
+  await expect.poll(fullscreen).toBe(true);
+  expect(await wakeLockCalls(page)).toMatchObject({
+    requests: 1,
+    releases: 0,
+  });
+
+  // Leaving full screen keeps the lock while the player is still playing.
+  await page.locator('#coverflow-fullscreen').click();
+  await expect.poll(fullscreen).toBe(false);
+  expect((await wakeLockCalls(page)).releases).toBe(0);
+
+  // Re-entering reuses the still-active sentinel without a second request.
+  await page.locator('#coverflow-fullscreen').click();
+  await expect.poll(fullscreen).toBe(true);
+  expect((await wakeLockCalls(page)).requests).toBe(1);
+
+  // Pausing the player keeps the lock while full-screen Cover Flow is active.
+  await page.evaluate(() => {
+    document.querySelector<HTMLButtonElement>('#player-toggle')?.click();
+  });
+  await expect(page.locator('#player-toggle')).toHaveAttribute(
+    'aria-label',
+    'Play',
+  );
+  expect((await wakeLockCalls(page)).releases).toBe(0);
+
+  // Releasing the final hold releases the shared sentinel.
+  await page.locator('#coverflow-fullscreen').click();
+  await expect
+    .poll(async () => (await wakeLockCalls(page)).releases)
+    .toBe(1);
+});
+
 test('Media Session position state follows playback', async ({ page }) => {
   await signIn(page);
   await routeAudio(page);

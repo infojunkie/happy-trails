@@ -91,6 +91,10 @@ import {
 } from './urlState.js';
 import { showToast } from './toast.js';
 import {
+  acquireScreenWakeLock,
+  releaseScreenWakeLock,
+} from './wakeLock.js';
+import {
   formatCount,
   formatDate,
   formatDateTime,
@@ -1982,6 +1986,7 @@ function syncPlayerConfig(): void {
     playerRestored = true;
     player.restore();
   }
+  syncCoverflowWakeLock();
 }
 
 function queueNoticeMessage(notice: QueueNotice): string {
@@ -3326,6 +3331,7 @@ function coverflowCardSizeLimit(): number {
 
 let coverflowExpanded = false;
 let coverflowSlideshowActive = false;
+let coverflowWakeLockHeld = false;
 let coverflowSlideshowTimer: number | null = null;
 
 function isCoverflowNativeFullscreen(): boolean {
@@ -3334,6 +3340,23 @@ function isCoverflowNativeFullscreen(): boolean {
 
 function isCoverflowFullscreen(): boolean {
   return isCoverflowNativeFullscreen() || coverflowExpanded;
+}
+
+function shouldHoldCoverflowWakeLock(): boolean {
+  return (
+    state.screenWakeLockEnabled &&
+    state.searchMode === 'albums' &&
+    state.albumView === 'coverflow' &&
+    isCoverflowFullscreen()
+  );
+}
+
+function syncCoverflowWakeLock(): void {
+  const hold = shouldHoldCoverflowWakeLock();
+  if (hold === coverflowWakeLockHeld) return;
+  coverflowWakeLockHeld = hold;
+  if (hold) acquireScreenWakeLock();
+  else releaseScreenWakeLock();
 }
 
 function syncCoverflowFullscreenButton(): void {
@@ -3471,6 +3494,7 @@ function setCoverflowExpanded(value: boolean): void {
     if (!isCoverflowNativeFullscreen()) stopCoverflowSlideshow();
     refreshCoverflowCardSize();
   }
+  syncCoverflowWakeLock();
 }
 
 /**
@@ -3508,6 +3532,7 @@ function exitCoverflowFullscreen(): void {
   if (isCoverflowNativeFullscreen()) void document.exitFullscreen();
   if (coverflowExpanded) setCoverflowExpanded(false);
   stopCoverflowSlideshow();
+  syncCoverflowWakeLock();
 }
 
 function handleCoverflowFullscreenChange(): void {
@@ -3518,11 +3543,13 @@ function handleCoverflowFullscreenChange(): void {
     syncCoverflowFullscreenButton();
     refreshCoverflowCardSize();
     startCoverflowSlideshow();
+    syncCoverflowWakeLock();
     return;
   }
   if (!coverflowExpanded) stopCoverflowSlideshow();
   refreshCoverflowCardSize();
   syncCoverflowFullscreenButton();
+  syncCoverflowWakeLock();
 }
 
 function handleCoverflowVisibilityChange(): void {

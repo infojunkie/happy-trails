@@ -291,8 +291,9 @@ export interface LibraryStatus {
   /** True when Audio Station handoff links/routes are enabled. */
   audioStationLinkEnabled: boolean;
   /**
-   * True when the player may hold a screen wake lock while it is playing. The
-   * browser may still deny or release the lock (visible pages only).
+   * True when the native player or full-screen Cover Flow may hold a screen
+   * wake lock while active. The browser may still deny or release the lock
+   * (visible pages only).
    */
   screenWakeLockEnabled: boolean;
 }

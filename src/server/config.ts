@@ -634,9 +634,10 @@ export const config = {
       ? booleanFromEnv('AUDIO_STATION_LINK_ENABLED', false)
       : booleanFromEnv('AUDIO_STATION_FALLBACK_ENABLED', false)),
   /**
-   * Keep the screen awake while the native player is playing. Best-effort: the
-   * browser may deny or release the lock, and it is only held while the page is
-   * visible. Set SCREEN_WAKE_LOCK_ENABLED=false to disable.
+   * Keep the screen awake while the native player is playing or the animated
+   * Cover Flow is full screen. Best-effort: the browser may deny or release
+   * the lock, and it is only held while the page is visible. Set
+   * SCREEN_WAKE_LOCK_ENABLED=false to disable.
    */
   screenWakeLockEnabled: booleanFromEnv('SCREEN_WAKE_LOCK_ENABLED', true),
   dsmFrontendUrl: frontendTarget.url,

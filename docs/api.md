@@ -43,11 +43,12 @@ and `allowlistWarnings` lists missing allowlist files.
 configured, i.e. when users can sign in and use the native Play controls.
 `audioStationLinkEnabled` reports whether the optional Audio Station handoff
 links/routes are enabled (`AUDIO_STATION_LINK_ENABLED`, off by default).
-`screenWakeLockEnabled` controls whether the native player may hold a screen
-wake lock while it is playing. `authenticated` and `account` report whether
-this request carries a server session; the frontend uses them as its session
-watchdog. Sessions have no local expiry and are dropped on logout or when
-Synology rejects the DSM token and renewal fails.
+`screenWakeLockEnabled` controls whether the native player (while playing) or
+full-screen animated Cover Flow may hold a screen wake lock. `authenticated`
+and `account` report whether this request carries a server session; the
+frontend uses them as its session watchdog. Sessions have no local expiry and
+are dropped on logout or when Synology rejects the DSM token and renewal
+fails.
 
 ```json
 {

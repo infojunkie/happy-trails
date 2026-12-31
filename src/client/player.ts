@@ -13,6 +13,10 @@ import {
   type QueueSourceState,
 } from './queueSource.js';
 import { fixedBottomPlacement } from './visualViewport.js';
+import {
+  acquireScreenWakeLock,
+  releaseScreenWakeLock,
+} from './wakeLock.js';
 
 /** One queue entry. `musicId` is the id consumed by `/api/stream/:id`. */
 export interface PlayerTrack {
@@ -317,8 +321,7 @@ class Player {
   private refillAbort: AbortController | null = null;
   private refillToken = 0;
   private saveTimer: number | undefined;
-  private wakeLock: WakeLockSentinel | null = null;
-  private wakeLockPending = false;
+  private wakeLockHeld = false;
   private config: PlayerConfig = {
     nativeEnabled: false,
     audioStationLinkEnabled: false,
@@ -473,7 +476,6 @@ class Player {
     window.visualViewport?.addEventListener('resize', syncPlayerViewport);
     window.visualViewport?.addEventListener('scroll', syncPlayerViewport);
     syncPlayerViewport();
-    document.addEventListener('visibilitychange', () => this.syncWakeLock());
     this.saveTimer = window.setInterval(() => {
       if (this.mode === 'playing') this.save();
     }, SAVE_INTERVAL_MS);
@@ -1148,20 +1150,17 @@ class Player {
   }
 
   /**
-   * Hold a screen wake lock while the player is actively playing and the page
-   * is visible. This keeps Android browsers in the foreground so their media
-   * session is not suspended at a track boundary. It is best-effort: browsers
-   * may not support the API, may deny the request (battery saver, insecure
-   * context), or release the lock when the page becomes hidden.
+   * Hold a screen wake lock while the player is actively playing. This keeps
+   * Android browsers in the foreground so their media session is not
+   * suspended at a track boundary. The shared manager handles visibility and
+   * browser support; it is still best-effort if the browser denies the lock.
    */
   private shouldHoldWakeLock(): boolean {
     return (
       this.config.screenWakeLockEnabled &&
       this.config.nativeEnabled &&
       this.config.signedIn &&
-      (this.mode === 'playing' || this.mode === 'loading') &&
-      document.visibilityState === 'visible' &&
-      'wakeLock' in navigator
+      (this.mode === 'playing' || this.mode === 'loading')
     );
   }
 
@@ -1170,40 +1169,15 @@ class Player {
       this.releaseWakeLock();
       return;
     }
-    if (this.wakeLock !== null || this.wakeLockPending) return;
-
-    this.wakeLockPending = true;
-    let pending: Promise<WakeLockSentinel>;
-    try {
-      pending = navigator.wakeLock.request('screen');
-    } catch {
-      this.wakeLockPending = false;
-      return;
-    }
-
-    void pending
-      .then((sentinel) => {
-        this.wakeLockPending = false;
-        // The player may have paused or the page may have been hidden while
-        // the request was in flight; do not keep a lock nobody needs.
-        if (!this.shouldHoldWakeLock()) {
-          void sentinel.release().catch(() => {});
-          return;
-        }
-        this.wakeLock = sentinel;
-        sentinel.addEventListener('release', () => {
-          if (this.wakeLock === sentinel) this.wakeLock = null;
-        });
-      })
-      .catch(() => {
-        this.wakeLockPending = false;
-      });
+    if (this.wakeLockHeld) return;
+    this.wakeLockHeld = true;
+    acquireScreenWakeLock();
   }
 
   private releaseWakeLock(): void {
-    const sentinel = this.wakeLock;
-    this.wakeLock = null;
-    if (sentinel) void sentinel.release().catch(() => {});
+    if (!this.wakeLockHeld) return;
+    this.wakeLockHeld = false;
+    releaseScreenWakeLock();
   }
 
   private startCurrent(position: number, autoplay: boolean): void {
