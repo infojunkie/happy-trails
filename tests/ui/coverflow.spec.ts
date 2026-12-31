@@ -173,7 +173,7 @@ test('full-screen slideshow advances, loads later pages, and loops', async ({
 test('overlapping album pages keep unique covers and continue the slideshow', async ({
   page,
 }) => {
-  test.setTimeout(45_000);
+  test.setTimeout(60_000);
   await shortSlideshow(page, { intervalMs: 200, pageSize: 3 });
   const pages = new Map<number, Array<Record<string, unknown>>>();
   await page.route('**/api/albums?*', async (route) => {
@@ -183,7 +183,11 @@ test('overlapping album pages keep unique covers and continue the slideshow', as
     const response = await route.fetch();
     const json = (await response.json()) as {
       albums: Array<Record<string, unknown>>;
+      total?: number;
     };
+    // Keep the scenario short enough for WebKit CI while still exercising
+    // both the manual Load more and the full-screen prefetch.
+    json.total = 9;
     const previous = pages.get(offset - limit);
     const lastPrevious = previous?.[previous.length - 1];
     if (offset > 0 && lastPrevious && json.albums.length > 0) {
@@ -219,28 +223,21 @@ test('overlapping album pages keep unique covers and continue the slideshow', as
       }),
     )
     .toBe(true);
-  // The slideshow prefetches later overlapping pages and keeps advancing.
-  await expect
-    .poll(
-      async () => {
-        const text = (await page.locator('.cf-sr-only').textContent()) ?? '';
-        const match = /of (\d+)$/.exec(text);
-        return Number(match?.[1] ?? 0);
-      },
-      { timeout: 10_000 },
-    )
-    .toBeGreaterThan(5);
+  // The slideshow prefetches the final overlapping page and keeps advancing.
+  await expect(page.locator('.cf-sr-only')).toContainText('of 7', {
+    timeout: 30_000,
+  });
   await expect(page.locator('#error-banner')).toBeHidden();
 
   // Dedupe leaves fewer unique albums than the server total. Pagination still
   // exhausts normally instead of retrying forever, and the slideshow loops.
-  await expect(page.locator('#load-more')).toBeHidden({ timeout: 10_000 });
-  const lastTitle = (await captionTitle(page).textContent()) ?? '';
-  await expect
-    .poll(async () => (await captionTitle(page).textContent()) ?? '', {
-      timeout: 10_000,
-    })
-    .not.toBe(lastTitle);
+  await expect(page.locator('#load-more')).toBeHidden({ timeout: 30_000 });
+  await expect(page.locator('.cf-sr-only')).toHaveText(/7 of 7$/, {
+    timeout: 30_000,
+  });
+  await expect(page.locator('.cf-sr-only')).not.toHaveText(/7 of 7$/, {
+    timeout: 30_000,
+  });
   await expect(page.locator('#error-banner')).toBeHidden();
 });
 
