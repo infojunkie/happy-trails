@@ -1,27 +1,19 @@
 import { test, expect } from '@playwright/test';
 import { expectSummaryFor } from './helpers.js';
 
-const FALLBACK_NOTE =
-  'No exact phrase matches — showing results containing all words.';
-
-test('freeform phrases fall back to all words and show a notice', async ({
+test('freeform phrases fall back to all words', async ({
   page,
 }) => {
   await page.goto(`/?q=${encodeURIComponent('miles coltrane')}`);
   await expect(page.locator('.album-card').first()).toBeVisible();
-  await expect(page.locator('#search-fallback-note')).toBeVisible();
-  await expect(page.locator('#search-fallback-note')).toHaveText(
-    FALLBACK_NOTE,
-  );
   await expect(page.locator('#search')).toHaveValue('miles coltrane');
   const result = await expectSummaryFor(page, { q: 'miles coltrane' });
   expect(result.fallback).toBe('all-words');
   expect(result.total).toBe(1);
 
-  // Explicit quotes stay phrase-only and do not show the fallback notice.
+  // Explicit quotes stay phrase-only.
   await page.goto(`/?q=${encodeURIComponent('"miles coltrane"')}`);
   await expect(page.locator('#empty-state')).toBeVisible();
-  await expect(page.locator('#search-fallback-note')).toBeHidden();
   await expectSummaryFor(page, { q: '"miles coltrane"' });
 });
 
@@ -33,7 +25,6 @@ test('Tracks, Artists, and Pins modes use mode-specific phrase fallback', async 
   await expect(page.locator('.track-result-title')).toHaveText([
     'While My Guitar Gently Weeps',
   ]);
-  await expect(page.locator('#search-fallback-note')).toBeVisible();
 
   await page.goto(
     `/?q=${encodeURIComponent('miles coltrane')}&view=artists`,
@@ -42,7 +33,6 @@ test('Tracks, Artists, and Pins modes use mode-specific phrase fallback', async 
   await expect(page.locator('#artists-view .album-title')).toHaveText([
     'Miles Davis',
   ]);
-  await expect(page.locator('#search-fallback-note')).toBeVisible();
 
   const login = await page.request.post('/api/session/login', {
     data: { username: 'alice', password: 'secret' },
@@ -55,7 +45,6 @@ test('Tracks, Artists, and Pins modes use mode-specific phrase fallback', async 
   await expect(page.locator('#result-summary')).toHaveText(
     'Showing 2 of 3 pins',
   );
-  await expect(page.locator('#search-fallback-note')).toBeVisible();
 });
 
 test('album dialog shows the phrase fallback notice and matching tracks', async ({

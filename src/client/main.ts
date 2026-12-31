@@ -309,7 +309,6 @@ const modePinsButton = $<HTMLButtonElement>('#mode-pins');
 const statsEl = $('#library-stats');
 const resultsHeader = $('.results-header');
 const resultSummary = $('#result-summary');
-const searchFallbackNote = $('#search-fallback-note');
 const playAllButton = $<HTMLButtonElement>('#play-all');
 const playAllLabel = $('#play-all-label');
 const albumGrid = $('#album-grid');
@@ -471,22 +470,6 @@ function describe(error: unknown): string {
 
 function setSummary(text: string): void {
   resultSummary.textContent = text;
-}
-
-function renderFallbackNote(): void {
-  const activeMode =
-    state.searchMode === 'albums' ||
-    state.searchMode === 'tracks' ||
-    state.searchMode === 'artists' ||
-    state.searchMode === 'pins';
-  const show =
-    activeMode &&
-    state.fallback === 'all-words' &&
-    state.q.trim().length > 0;
-  searchFallbackNote.hidden = !show;
-  searchFallbackNote.textContent = show
-    ? 'No exact phrase matches — showing results containing all words.'
-    : '';
 }
 
 interface FacetDisclosure {
@@ -972,7 +955,6 @@ function renderSearchMode(): void {
   renderSearchTrigger();
   syncAlbumViewVisibility();
   updateSearchShareControl();
-  renderFallbackNote();
 }
 
 /** Reflect the applied query in the header trigger and the mobile icon. */
@@ -2959,7 +2941,6 @@ async function loadAlbums(reset: boolean): Promise<number | null> {
   if (reset) {
     state.albums = [];
     state.fallback = null;
-    renderFallbackNote();
     loadMoreButton.hidden = true;
     emptyState.hidden = true;
     mapNeedsFit = true;
@@ -3045,7 +3026,6 @@ async function loadArtists(reset: boolean): Promise<number | null> {
   if (reset) {
     state.artists = [];
     state.fallback = null;
-    renderFallbackNote();
     loadMoreButton.hidden = true;
     emptyState.hidden = true;
     renderArtistSkeletons();
@@ -3764,7 +3744,6 @@ async function loadTrackResults(reset: boolean): Promise<number | null> {
   if (reset) {
     state.tracks = [];
     state.fallback = null;
-    renderFallbackNote();
     loadMoreButton.hidden = true;
     emptyState.hidden = true;
     renderTrackSkeletons();
@@ -3840,7 +3819,6 @@ function renderTrackResults(): void {
 }
 
 function updateSummary(): void {
-  renderFallbackNote();
   if (state.searchMode === 'pins') {
     resultSummary.hidden = false;
     setSummary(
@@ -4785,7 +4763,6 @@ async function loadPins(
     updatePlayAllButton();
     state.pins = [];
     state.fallback = null;
-    renderFallbackNote();
     renderPinSkeletons();
     setSummary('Loading pins…');
   }
