@@ -269,7 +269,16 @@ Screenshots (desktop and mobile) are shown alongside the main features in the
 - Album dialog with the full track list and duration. Each track's Play
   control follows its duration. Composer tags appear as a separate italic
   **Composer** line whenever the tag exists; each composer name is a link that
-  runs a top-level search. When a track has genre or region tags beyond the set shared
+  runs a top-level search. Track titles in the dialog, Tracks results, and
+  playlist rows are links that run whole-word `track:="…"` searches using the
+  title text before the first complete `[…]` group; unclosed brackets or a
+  bracketed-only opening fall back to the full title so every title remains
+  clickable. Each title is also split into separate clickable parts around the
+  exact separators ` = `, ` / `, and `: ` (spaces included, and not inside
+  brackets), with the separators kept as plain display text. Parentheses also
+  separate parts and their enclosed text is clickable. In Tracks results
+  the cover and album name still open the album dialog. When a track has genre
+  or region tags beyond the set shared
   by every track in the album, those specific tags appear as clickable pills
   under the track title, while the album header keeps the full union. When a
   search narrows the tracks, the dialog defaults to matching tracks and offers

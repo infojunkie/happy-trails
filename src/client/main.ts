@@ -67,6 +67,7 @@ import {
 import { shareLink, type ShareOutcome } from './share.js';
 import { buildTrackSections, sectionCoverKey } from './trackSections.js';
 import { loadPages } from './pageLoader.js';
+import { trackTitleParts } from './trackSearchLink.js';
 import { appendUniqueAlbums, uniqueAlbums } from './albumPages.js';
 import {
   applyCoverflowItems,
@@ -4247,7 +4248,7 @@ function playlistTrackRow(
   const titleRow = el(
     'span',
     { class: 'track-title-row' },
-    el('span', { class: 'track-title', text: track.title }),
+    el('span', { class: 'track-title' }, ...trackTitleNodes(track.title)),
     ...(track.playable ? [] : [unsupportedFormatBadge()]),
   );
 
@@ -4836,6 +4837,27 @@ function createSearchButton(
   return button;
 }
 
+/**
+ * Track title split into clickable parts around ` = `, ` / `, and `: `.
+ * Separators stay as plain text so the visible title is unchanged.
+ */
+function trackTitleNodes(title: string): Array<Node | string> {
+  return trackTitleParts(title).map((part) => {
+    if (part.kind === 'text') return part.text;
+    const button = el('button', {
+      class: 'track-title-link',
+      type: 'button',
+      text: part.text,
+      title: `Search tracks for ${part.name}`,
+      'aria-label': `Search tracks for ${part.name}`,
+    });
+    button.addEventListener('click', () =>
+      navigateToSearch(part.query),
+    );
+    return button;
+  });
+}
+
 function composerQueryFor(name: string): string {
   return `composer:"${name.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}"`;
 }
@@ -5345,14 +5367,11 @@ function renderTrackResult(track: TrackSummary, index: number): HTMLElement {
   );
   coverButton.addEventListener('click', () => void openAlbumFromTrack(track));
 
-  const titleButton = el('button', {
-    class: 'track-result-title',
-    type: 'button',
-    text: track.title,
-    'aria-haspopup': 'dialog',
-    'aria-label': openLabel,
-  });
-  titleButton.addEventListener('click', () => void openAlbumFromTrack(track));
+  const titleContent = el(
+    'span',
+    { class: 'track-result-title' },
+    ...trackTitleNodes(track.title),
+  );
 
   const albumButton = el('button', {
     class: 'track-result-album link-like',
@@ -5367,7 +5386,7 @@ function renderTrackResult(track: TrackSummary, index: number): HTMLElement {
   const titleLine = el(
     'span',
     { class: 'track-result-title-line' },
-    titleButton,
+    titleContent,
     ...(track.playable ? [] : [unsupportedFormatBadge()]),
   );
 
@@ -6334,7 +6353,7 @@ function renderTrackRow(
   context: AlbumTrackContext,
 ): HTMLElement {
   const titleRow: Array<Node | string> = [
-    el('span', { class: 'track-title', text: track.title }),
+    el('span', { class: 'track-title' }, ...trackTitleNodes(track.title)),
   ];
   if (!track.playable) titleRow.push(unsupportedFormatBadge());
 

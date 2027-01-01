@@ -140,7 +140,7 @@ test('track queries open albums from Tracks and Album modes', async ({ page }) =
   await submitSearch(page, 'track:"so what"');
   await expect(page.locator('.track-result')).toHaveCount(1);
 
-  await page.locator('.track-result-title').click();
+  await page.locator('.track-result-album').click();
   await expect(page.locator('#album-dialog')).toBeVisible();
   await expect(page.locator('#dialog-title')).toHaveText('Kind of Blue');
   await expect(

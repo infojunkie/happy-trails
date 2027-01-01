@@ -61,7 +61,7 @@ test('closing an album dialog keeps the underlying results and scroll position',
   const scrollBeforeOpen = await page.evaluate(() => window.scrollY);
   expect(scrollBeforeOpen).toBeGreaterThan(0);
 
-  await page.locator('.track-result-title').nth(12).click();
+  await page.locator('.track-result-album').nth(12).click();
   await expect(page.locator('#album-dialog')).toBeVisible();
   await expect(page.locator('.dialog-title')).not.toBeEmpty();
   const scrollWhileOpen = await page.evaluate(() => window.scrollY);

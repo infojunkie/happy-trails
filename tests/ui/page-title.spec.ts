@@ -127,7 +127,7 @@ test('dismissing the album dialog in Tracks mode restores the search title', asy
   const query = 'composer:"George Harrison"';
   await page.goto(`/?q=${encodeURIComponent(query)}&view=tracks`);
   await expect(page).toHaveTitle(`${query} — Happy Trails`);
-  await page.locator('.track-result-title').first().click();
+  await page.locator('.track-result-album').first().click();
   await expect(page.locator('#album-dialog')).toBeVisible();
   await page.mouse.click(5, 5);
   await expect(page.locator('#album-dialog')).toBeHidden();
