@@ -3492,7 +3492,10 @@ function refreshCoverflowCardSize(): void {
 
 function toggleCoverflowFullscreen(): void {
   if (isCoverflowNativeFullscreen()) {
-    void document.exitFullscreen();
+    void document.exitFullscreen().then(
+      () => syncCoverflowWakeLock(),
+      () => syncCoverflowWakeLock(),
+    );
     return;
   }
   if (coverflowExpanded) {
@@ -3503,14 +3506,22 @@ function toggleCoverflowFullscreen(): void {
 
   const request = coverflowWrap.requestFullscreen?.();
   if (request) {
-    request.catch(() => setCoverflowExpanded(true));
+    request.then(
+      () => syncCoverflowWakeLock(),
+      () => setCoverflowExpanded(true),
+    );
   } else {
     setCoverflowExpanded(true);
   }
 }
 
 function exitCoverflowFullscreen(): void {
-  if (isCoverflowNativeFullscreen()) void document.exitFullscreen();
+  if (isCoverflowNativeFullscreen()) {
+    void document.exitFullscreen().then(
+      () => syncCoverflowWakeLock(),
+      () => syncCoverflowWakeLock(),
+    );
+  }
   if (coverflowExpanded) setCoverflowExpanded(false);
   stopCoverflowSlideshow();
   syncCoverflowWakeLock();
